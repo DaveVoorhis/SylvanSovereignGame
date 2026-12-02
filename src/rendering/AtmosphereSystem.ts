@@ -769,6 +769,63 @@ const DIVINE_MOTES_FRAGMENT_SHADER = /* glsl */ `
   }
 `;
 
+const WEATHER_WRAP_SPAN = 160;
+const WEATHER_WRAP_HALF = WEATHER_WRAP_SPAN * 0.5;
+const FIREFLY_WRAP_SPAN = 128;
+const FIREFLY_WRAP_HALF = FIREFLY_WRAP_SPAN * 0.5;
+
+function wrapAroundCenter(worldCoord: number, center: number, span: number, halfSpan: number): number {
+  const delta = worldCoord - center;
+  const wrapped = (((delta + halfSpan) % span) + span) % span - halfSpan;
+  return center + wrapped;
+}
+
+const AMBIENT_MOTE_VERTEX_SHADER = /* glsl */ `
+  uniform float uSize;
+  uniform float uMaxPointSize;
+  uniform float uOpacity;
+  uniform float uNearFadeStart;
+  uniform float uNearFadeEnd;
+  uniform float uHalfSpan;
+  uniform vec2 uFocusXZ;
+  varying float vAlpha;
+
+  void main() {
+    vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+    float camDist = max(0.05, -mvPos.z);
+    float nearFade = smoothstep(uNearFadeStart, uNearFadeEnd, camDist);
+    float edgeDist = length(position.xz - uFocusXZ);
+    float edgeFade = 1.0 - smoothstep(uHalfSpan * 0.72, uHalfSpan * 0.98, edgeDist);
+    vAlpha = uOpacity * nearFade * edgeFade;
+    gl_PointSize = clamp(uSize * (160.0 / max(1.8, camDist)), 1.4, uMaxPointSize);
+    gl_Position = projectionMatrix * mvPos;
+  }
+`;
+
+const AMBIENT_MOTE_FRAGMENT_SHADER = /* glsl */ `
+  uniform vec3 uColor;
+  uniform float uIsFirefly;
+  varying float vAlpha;
+
+  void main() {
+    if (vAlpha <= 0.004) discard;
+    vec2 p = gl_PointCoord - vec2(0.5);
+    float d = length(p);
+    if (d > 0.5) discard;
+
+    if (uIsFirefly > 0.5) {
+      float core = exp(-d * d * 24.0);
+      float halo = smoothstep(0.5, 0.05, d) * 0.55;
+      float shape = clamp(core + halo, 0.0, 1.0);
+      vec3 col = mix(uColor, vec3(1.0, 0.99, 0.88), core * 0.55);
+      gl_FragColor = vec4(col, shape * vAlpha);
+    } else {
+      float softDisc = smoothstep(0.5, 0.08, d);
+      gl_FragColor = vec4(uColor, softDisc * softDisc * vAlpha);
+    }
+  }
+`;
+
 const SKY_VERTEX_SHADER = /* glsl */ `
   varying vec3 vWorldDirection;
   void main() {
@@ -1030,8 +1087,10 @@ export class AtmosphereSystem {
   };
 
   private readonly weatherPoints: THREE.Points;
+  private readonly weatherWorldPositions: Float32Array;
   private readonly weatherPositions: Float32Array;
-  private readonly weatherMat: THREE.PointsMaterial;
+  private readonly weatherMat: THREE.ShaderMaterial;
+  private weatherOpacity = 0.22;
   private readonly weatherSinPhase: Float32Array;
   private readonly weatherCosPhase: Float32Array;
 
@@ -1039,7 +1098,7 @@ export class AtmosphereSystem {
   private readonly fireflyBase: Float32Array;
   private readonly fireflyPositions: Float32Array;
   private readonly fireflyTrig: Float32Array;
-  private readonly fireflyMat: THREE.PointsMaterial;
+  private readonly fireflyMat: THREE.ShaderMaterial;
 
   private readonly divineGroup = new THREE.Group();
   private readonly divineLightGroup = new THREE.Group();
@@ -1124,7 +1183,7 @@ export class AtmosphereSystem {
     private readonly scene: THREE.Scene,
     renderer: THREE.WebGLRenderer,
     shadowMapSize: number,
-    softParticleTex?: THREE.Texture,
+    _softParticleTex?: THREE.Texture,
   ) {
     this.shadowMapSize = Math.max(256, shadowMapSize);
     this.fog = new THREE.FogExp2(0xc4d3cc, 0.00062);
@@ -1219,47 +1278,58 @@ export class AtmosphereSystem {
       miasmaIntensity: this.currentMiasma,
     };
 
-    // Weather particles distributed in a wide circular canopy
+    // Weather particles anchored in world space and seamlessly wrapped around the viewer's focus
     const weatherCount = 1500;
+    this.weatherWorldPositions = new Float32Array(weatherCount * 3);
     this.weatherPositions = new Float32Array(weatherCount * 3);
     this.weatherSinPhase = new Float32Array(weatherCount);
     this.weatherCosPhase = new Float32Array(weatherCount);
     for (let i = 0; i < weatherCount; i++) {
-      const a = Math.random() * Math.PI * 2;
-      const r = Math.sqrt(Math.random()) * 128;
-      this.weatherPositions[i * 3] = Math.cos(a) * r;
-      this.weatherPositions[i * 3 + 1] = Math.random() * 68;
-      this.weatherPositions[i * 3 + 2] = Math.sin(a) * r;
+      const wx = (Math.random() - 0.5) * WEATHER_WRAP_SPAN;
+      const wy = Math.random() * 64;
+      const wz = (Math.random() - 0.5) * WEATHER_WRAP_SPAN;
+      this.weatherWorldPositions[i * 3] = wx;
+      this.weatherWorldPositions[i * 3 + 1] = wy;
+      this.weatherWorldPositions[i * 3 + 2] = wz;
+      this.weatherPositions[i * 3] = wx;
+      this.weatherPositions[i * 3 + 1] = wy;
+      this.weatherPositions[i * 3 + 2] = wz;
       this.weatherSinPhase[i] = Math.sin(i);
       this.weatherCosPhase[i] = Math.cos(i);
     }
     const weatherGeo = new THREE.BufferGeometry();
     weatherGeo.setAttribute('position', new THREE.BufferAttribute(this.weatherPositions, 3));
-    this.weatherMat = new THREE.PointsMaterial({
-      color: 0xffffff,
-      size: 0.42,
-      map: softParticleTex ?? null,
+    this.weatherMat = new THREE.ShaderMaterial({
+      vertexShader: AMBIENT_MOTE_VERTEX_SHADER,
+      fragmentShader: AMBIENT_MOTE_FRAGMENT_SHADER,
+      uniforms: {
+        uColor: { value: new THREE.Color(0xf5e8be) },
+        uSize: { value: 0.24 },
+        uMaxPointSize: { value: 10.0 },
+        uOpacity: { value: 0.22 },
+        uNearFadeStart: { value: 1.5 },
+        uNearFadeEnd: { value: 4.2 },
+        uHalfSpan: { value: WEATHER_WRAP_HALF },
+        uFocusXZ: { value: new THREE.Vector2(0, 0) },
+        uIsFirefly: { value: 0.0 },
+      },
       transparent: true,
-      opacity: 0.6,
-      alphaTest: 0.01,
       depthWrite: false,
     });
     this.weatherPoints = new THREE.Points(weatherGeo, this.weatherMat);
     this.weatherPoints.frustumCulled = false;
     this.scene.add(this.weatherPoints);
 
-    // Soft glowing golden fireflies hovering above moss and water at dusk/night
+    // Soft glowing golden fireflies anchored in world space above local terrain/water at dusk/night
     const fireflyCount = 260;
     this.fireflyBase = new Float32Array(fireflyCount * 3);
     const fireflyPos = new Float32Array(fireflyCount * 3);
     this.fireflyPositions = fireflyPos;
     this.fireflyTrig = new Float32Array(fireflyCount * 6);
     for (let i = 0; i < fireflyCount; i++) {
-      const a = Math.random() * Math.PI * 2;
-      const r = Math.sqrt(Math.random()) * 96;
-      const fx = Math.cos(a) * r;
-      const fy = 1.2 + Math.random() * 6.2;
-      const fz = Math.sin(a) * r;
+      const fx = (Math.random() - 0.5) * FIREFLY_WRAP_SPAN;
+      const fy = 0.85 + Math.random() * 4.6;
+      const fz = (Math.random() - 0.5) * FIREFLY_WRAP_SPAN;
       this.fireflyBase[i * 3] = fx;
       this.fireflyBase[i * 3 + 1] = fy;
       this.fireflyBase[i * 3 + 2] = fz;
@@ -1276,13 +1346,21 @@ export class AtmosphereSystem {
     }
     const fireflyGeo = new THREE.BufferGeometry();
     fireflyGeo.setAttribute('position', new THREE.BufferAttribute(fireflyPos, 3));
-    this.fireflyMat = new THREE.PointsMaterial({
-      color: 0xffdf7a,
-      size: 0.54,
-      map: softParticleTex ?? null,
+    this.fireflyMat = new THREE.ShaderMaterial({
+      vertexShader: AMBIENT_MOTE_VERTEX_SHADER,
+      fragmentShader: AMBIENT_MOTE_FRAGMENT_SHADER,
+      uniforms: {
+        uColor: { value: new THREE.Color(0xffdf7a) },
+        uSize: { value: 0.34 },
+        uMaxPointSize: { value: 12.5 },
+        uOpacity: { value: 0.0 },
+        uNearFadeStart: { value: 1.4 },
+        uNearFadeEnd: { value: 3.8 },
+        uHalfSpan: { value: FIREFLY_WRAP_HALF },
+        uFocusXZ: { value: new THREE.Vector2(0, 0) },
+        uIsFirefly: { value: 1.0 },
+      },
       transparent: true,
-      opacity: 0.0,
-      alphaTest: 0.01,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
@@ -1386,9 +1464,9 @@ export class AtmosphereSystem {
         focusDist = Math.max(25, camera.position.y * 1.4);
       }
     }
-    // Keep ambient weather particles & fireflies centered on the observer's region across the larger world
-    this.weatherPoints.position.set(focusX, 0, focusZ);
-    this.fireflyPoints.position.set(focusX, 0, focusZ);
+    // Particle clouds remain at world origin; individual motes stay anchored in world space and wrap seamlessly
+    this.weatherMat.uniforms.uFocusXZ.value.set(focusX, focusZ);
+    this.fireflyMat.uniforms.uFocusXZ.value.set(focusX, focusZ);
 
     // 1. Sun & Moon orbit
     const angle = (world.timeOfDay - 0.25) * Math.PI * 2;
@@ -1589,13 +1667,14 @@ export class AtmosphereSystem {
     }
 
     // 2. Weather particles
-    this.updateWeatherParticles(world, dt);
+    this.updateWeatherParticles(world, dt, focusX, focusZ);
 
     // 3. Soft glowing fireflies (present softly at dusk/golden hour and radiant at night)
     const nightAmt = Math.max(1 - daylight, goldenHour * 0.25);
     const twinkle = 0.80 + Math.sin(world.elapsedSeconds * 3.1) * 0.20;
-    this.fireflyMat.opacity = Math.max(0, nightAmt * 0.82 * twinkle - (world.weather === 'storm' ? 0.5 : 0));
-    if (this.fireflyMat.opacity > 0.02) {
+    const fireflyOpacity = Math.max(0, nightAmt * 0.82 * twinkle - (world.weather === 'storm' ? 0.5 : 0));
+    this.fireflyMat.uniforms.uOpacity.value = fireflyOpacity;
+    if (fireflyOpacity > 0.02) {
       const posAttr = this.fireflyPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
       const t = world.elapsedSeconds;
       const sin07 = Math.sin(t * 0.7);
@@ -1607,14 +1686,22 @@ export class AtmosphereSystem {
       const base = this.fireflyBase;
       const pos = this.fireflyPositions;
       const trig = this.fireflyTrig;
+      const waterFloor = world.getEffectiveWaterLevel();
       const count = posAttr.count;
       for (let i = 0; i < count; i++) {
         const j = i * 3;
         const k = i * 6;
-        // Angle-addition identities match sin(t*0.7+i), sin(t*1.3+i*1.7), cos(t*0.6+i*1.3) with zero per-particle trig
-        pos[j] = base[j] + (sin07 * trig[k] + cos07 * trig[k + 1]) * 1.8;
-        pos[j + 1] = base[j + 1] + (sin13 * trig[k + 2] + cos13 * trig[k + 3]) * 0.65;
-        pos[j + 2] = base[j + 2] + (cos06 * trig[k + 4] - sin06 * trig[k + 5]) * 1.8;
+        // World-space wrapped position so fireflies remain fixed in the environment as the camera moves
+        const wx =
+          wrapAroundCenter(base[j], focusX, FIREFLY_WRAP_SPAN, FIREFLY_WRAP_HALF) +
+          (sin07 * trig[k] + cos07 * trig[k + 1]) * 1.6;
+        const wz =
+          wrapAroundCenter(base[j + 2], focusZ, FIREFLY_WRAP_SPAN, FIREFLY_WRAP_HALF) +
+          (cos06 * trig[k + 4] - sin06 * trig[k + 5]) * 1.6;
+        const groundY = Math.max(world.terrain.getHeightAt(wx, wz), waterFloor);
+        pos[j] = wx;
+        pos[j + 1] = groundY + base[j + 1] + (sin13 * trig[k + 2] + cos13 * trig[k + 3]) * 0.55;
+        pos[j + 2] = wz;
       }
       posAttr.needsUpdate = true;
     }
@@ -1698,74 +1785,78 @@ export class AtmosphereSystem {
     }
   }
 
-  private updateWeatherParticles(world: WorldState, dt: number): void {
+  private updateWeatherParticles(world: WorldState, dt: number, focusX: number, focusZ: number): void {
     const posAttr = this.weatherPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
-    let fallSpeed = 1.2;
-    let windX = 0.6;
-    let targetOpacity = 0.22;
+    let fallSpeed: number;
+    let windX: number;
+    let targetOpacity: number;
+    const colorUniform = this.weatherMat.uniforms.uColor.value as THREE.Color;
 
     if (world.miasmaIntensity > 0.35 && world.weather !== 'storm' && world.weather !== 'snow') {
       fallSpeed = 0.75;
       windX = 1.9;
-      this.weatherMat.color.setHex(0x9a9484);
-      this.weatherMat.size = 0.38;
+      colorUniform.setHex(0x9a9484);
+      this.weatherMat.uniforms.uSize.value = 0.32;
+      this.weatherMat.uniforms.uMaxPointSize.value = 11.0;
       targetOpacity = 0.45 + world.miasmaIntensity * 0.32;
     } else if (world.weather === 'rain' || world.weather === 'storm') {
       fallSpeed = world.weather === 'storm' ? 28 : 18;
       windX = world.weather === 'storm' ? 7 : 2.5;
-      this.weatherMat.color.setHex(0xb8cad8);
-      this.weatherMat.size = 0.24;
+      colorUniform.setHex(0xb8cad8);
+      this.weatherMat.uniforms.uSize.value = 0.22;
+      this.weatherMat.uniforms.uMaxPointSize.value = 7.5;
       targetOpacity = 0.56;
     } else if (world.weather === 'snow') {
       fallSpeed = 3.0;
       windX = 1.4;
-      this.weatherMat.color.setHex(0xedf2f7);
-      this.weatherMat.size = 0.44;
+      colorUniform.setHex(0xedf2f7);
+      this.weatherMat.uniforms.uSize.value = 0.34;
+      this.weatherMat.uniforms.uMaxPointSize.value = 11.5;
       targetOpacity = 0.78;
     } else if (world.weather === 'blossom') {
       fallSpeed = 1.6;
       windX = 1.8;
-      this.weatherMat.color.setHex(0xf2cad4);
-      this.weatherMat.size = 0.42;
+      colorUniform.setHex(0xf2cad4);
+      this.weatherMat.uniforms.uSize.value = 0.32;
+      this.weatherMat.uniforms.uMaxPointSize.value = 11.0;
       targetOpacity = 0.72;
     } else {
       fallSpeed = 0.36;
       windX = 0.45;
-      this.weatherMat.color.setHex(0xf5e8be);
-      this.weatherMat.size = 0.28;
-      targetOpacity = world.weather === 'sunbeams' ? 0.38 : 0.14;
+      colorUniform.setHex(0xf5e8be);
+      this.weatherMat.uniforms.uSize.value = 0.2;
+      this.weatherMat.uniforms.uMaxPointSize.value = 8.5;
+      targetOpacity = world.weather === 'sunbeams' ? 0.34 : 0.12;
     }
 
-    this.weatherMat.opacity += (targetOpacity - this.weatherMat.opacity) * Math.min(1, dt * 2.5);
+    this.weatherOpacity += (targetOpacity - this.weatherOpacity) * Math.min(1, dt * 2.5);
+    this.weatherMat.uniforms.uOpacity.value = this.weatherOpacity;
 
-    const wrapRadius = 128;
-    const wrapRadiusSq = wrapRadius * wrapRadius;
     const dx = windX * dt;
     const dy = fallSpeed * dt;
     const swayScale = 0.28 * dt;
     const sinT = Math.sin(world.elapsedSeconds);
     const cosT = Math.cos(world.elapsedSeconds);
+    const focusGroundY = Math.max(world.terrain.getHeightAt(focusX, focusZ), world.getEffectiveWaterLevel());
+    const wWorld = this.weatherWorldPositions;
     const wPos = this.weatherPositions;
     const wSin = this.weatherSinPhase;
     const wCos = this.weatherCosPhase;
     const count = posAttr.count;
     for (let i = 0; i < count; i++) {
       const j = i * 3;
-      let x = wPos[j] + dx;
-      let y = wPos[j + 1] - dy;
-      let z = wPos[j + 2] + (sinT * wCos[i] + cosT * wSin[i]) * swayScale;
+      const wx = wWorld[j] + dx;
+      let wy = wWorld[j + 1] - dy;
+      const wz = wWorld[j + 2] + (sinT * wCos[i] + cosT * wSin[i]) * swayScale;
 
-      if (y < 0) y = 68;
-      const rSq = x * x + z * z;
-      if (rSq > wrapRadiusSq) {
-        const inv = wrapRadius / Math.sqrt(rSq);
-        x = -x * inv * 0.94;
-        z = -z * inv * 0.94;
-      }
+      if (wy < 0) wy = (wy % 64) + 64;
+      wWorld[j] = wx;
+      wWorld[j + 1] = wy;
+      wWorld[j + 2] = wz;
 
-      wPos[j] = x;
-      wPos[j + 1] = y;
-      wPos[j + 2] = z;
+      wPos[j] = wrapAroundCenter(wx, focusX, WEATHER_WRAP_SPAN, WEATHER_WRAP_HALF);
+      wPos[j + 1] = focusGroundY + wy;
+      wPos[j + 2] = wrapAroundCenter(wz, focusZ, WEATHER_WRAP_SPAN, WEATHER_WRAP_HALF);
     }
     posAttr.needsUpdate = true;
   }

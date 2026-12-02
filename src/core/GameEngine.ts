@@ -80,7 +80,6 @@ export class GameEngine {
   private povCreatureId: string | null = null;
   private povBobPhase = 0;
   private zenMode = false;
-  private enteredFullscreenForZen = false;
   private isRebuilding = false;
   private rafId: number | null = null;
   private lastFrameMs = 0;
@@ -142,8 +141,9 @@ export class GameEngine {
       await nextPaintFrame();
     }
 
-    const initialQuality: QualityPreset = isQualityPreset(loadedAutosave?.view?.qualityPreset)
-      ? loadedAutosave.view.qualityPreset
+    const savedView = loadedAutosave?.view;
+    const initialQuality: QualityPreset = isQualityPreset(savedView?.qualityPreset)
+      ? savedView.qualityPreset
       : readStoredQualityPreset() ?? 'high';
 
     const engine = new GameEngine(canvas, hudRoot, {
@@ -159,8 +159,8 @@ export class GameEngine {
       (pct, label) => splash?.setProgress(pct, label),
       true,
     );
-    if (loadedAutosave?.view) {
-      engine.applyViewState(loadedAutosave.view);
+    if (savedView) {
+      engine.applyViewState(savedView);
     } else if (!loadedAutosave && explicitSeed === null) {
       void engine.persistAutosaveQuietly();
     }
@@ -403,10 +403,6 @@ export class GameEngine {
       this.sceneManager.resize();
       const isFs = this.isDocumentFullscreen();
       this.hud.setFullscreenActive(isFs);
-      if (this.zenMode && this.enteredFullscreenForZen && !isFs) {
-        this.enteredFullscreenForZen = false;
-        this.exitZenMode();
-      }
     };
     document.addEventListener('fullscreenchange', this.onFullscreenChangeBound);
     document.addEventListener('webkitfullscreenchange', this.onFullscreenChangeBound);
@@ -486,28 +482,16 @@ export class GameEngine {
     }
 
     document.body.classList.add('zen-mode');
-    this.hud.setZenMode(true);
-
-    if (!this.isDocumentFullscreen()) {
-      this.enteredFullscreenForZen = this.requestDocumentFullscreen(() => {
-        this.enteredFullscreenForZen = false;
-      });
-    }
+    this.hud.setZenMode(true, this.isDocumentFullscreen());
   }
 
   exitZenMode(): void {
     if (!this.zenMode) return;
     this.zenMode = false;
-    const shouldExitFs = this.enteredFullscreenForZen && this.isDocumentFullscreen();
-    this.enteredFullscreenForZen = false;
 
     document.body.classList.remove('zen-mode');
-    this.hud.setZenMode(false);
+    this.hud.setZenMode(false, this.isDocumentFullscreen());
     this.refreshHudNow();
-
-    if (shouldExitFs) {
-      this.exitDocumentFullscreen();
-    }
   }
 
   private requestDocumentFullscreen(onRejected?: () => void): boolean {
@@ -630,11 +614,11 @@ export class GameEngine {
     const isSwimmingInWater =
       !c.def.strictlyAquatic && Boolean(c.def.aquatic) && groundY < waterLevel - 0.02;
 
-    let bobOffset = 0;
+    let bobOffset: number;
     let swayOffset = 0;
     if (c.activity !== 'resting') {
       if (c.def.strictlyAquatic || isSwimmingInWater) {
-        bobOffset = Math.sin(phase * 1.0) * 0.012 * (0.35 + 0.65 * move);
+        bobOffset = Math.sin(phase) * 0.012 * (0.35 + 0.65 * move);
         swayOffset = lateralShift * 0.006 * move;
       } else if (c.def.locomotion === 'hop') {
         // Gentle hop rise scaled naturally from calm stroll hops to brisk bounding runs
@@ -643,7 +627,7 @@ export class GameEngine {
         swayOffset = lateralShift * 0.005 * move;
       } else if (c.def.locomotion === 'fly') {
         if (c.flightAltitude > 0.3) {
-          bobOffset = Math.sin(phase * 1.0) * 0.03;
+          bobOffset = Math.sin(phase) * 0.03;
           swayOffset = Math.sin(phase * 0.5) * 0.008;
         } else {
           // Avian ground walking: crisp subtle step bob synced to feet
@@ -651,7 +635,7 @@ export class GameEngine {
           swayOffset = lateralShift * (0.006 + pace * 0.008) * move;
         }
       } else if (c.def.locomotion === 'slither') {
-        bobOffset = Math.sin(phase * 1.0) * 0.008 * move;
+        bobOffset = Math.sin(phase) * 0.008 * move;
         swayOffset = lateralShift * (0.008 + pace * 0.009) * move;
       } else {
         // Walking / strolling / running head-bob: gentle vertical step arc + subtle left-right weight shift

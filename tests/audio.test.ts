@@ -80,13 +80,12 @@ function createMockAudioContext(): { ctx: AudioContext; stats: MockAudioStats } 
     createGain() {
       const isMaster = !masterGainCreated;
       masterGainCreated = true;
-      const node = {
+      return {
         ...makeNode(),
         gain: makeParam(1, (v) => {
           if (isMaster) stats.lastMasterTarget = v;
         }),
       };
-      return node;
     },
     createStereoPanner() {
       return {
@@ -184,7 +183,7 @@ function makeListener(overrides?: Partial<AudioListenerFrame>): AudioListenerFra
 }
 
 describe('Woodland Procedural Audio System', () => {
-  it('synthesizes realistic animal vocalizations cleanly for all 24 species across moods and life stages', () => {
+  it('synthesizes realistic animal vocalizations cleanly for all 25 species across moods and life stages', () => {
     const { ctx, stats } = createMockAudioContext();
     const white = createSeamlessNoiseBuffer(ctx, 1.0, 'white', 11);
     const pink = createSeamlessNoiseBuffer(ctx, 1.0, 'pink', 22);
@@ -194,7 +193,7 @@ describe('Woodland Procedural Audio System', () => {
     const moods: VocalMood[] = ['friendly', 'playful', 'affectionate', 'excited', 'aggressive', 'alarmed', 'solemn'];
     const stages: LifeStage[] = ['young', 'juvenile', 'adult', 'elder'];
 
-    expect(ALL_SPECIES_IDS.length).toBe(24);
+    expect(ALL_SPECIES_IDS.length).toBe(25);
     for (let i = 0; i < ALL_SPECIES_IDS.length; i++) {
       const species = ALL_SPECIES_IDS[i];
       expect(hasSpeciesVoiceSynth(species)).toBe(true);
@@ -410,5 +409,25 @@ describe('Woodland Procedural Audio System', () => {
 
     engine.dispose();
     expect(stats.closed).toBe(true);
+  });
+
+  it('synthesizes mallard duck quacks/duckling peeps and sports whistle/kick foley cleanly', () => {
+    const { ctx, stats } = createMockAudioContext();
+    const white = createSeamlessNoiseBuffer(ctx, 1.0, 'white', 33);
+    const pink = createSeamlessNoiseBuffer(ctx, 1.0, 'pink', 44);
+    const bus = ctx.createGain();
+    const synth = new AnimalVoiceSynth(ctx, bus, bus, white, pink);
+
+    expect(hasSpeciesVoiceSynth('duck')).toBe(true);
+    expect(interactionKindToMood('sport')).toBe('excited');
+
+    const beforeDuck = stats.oscillatorsStarted + stats.buffersStarted;
+    synth.playVoice({ species: 'duck', mood: 'playful', lifeStage: 'adult', gain: 0.7, pan: 0 });
+    synth.playVoice({ species: 'duck', mood: 'friendly', lifeStage: 'young', gain: 0.7, pan: 0.1 });
+    expect(stats.oscillatorsStarted + stats.buffersStarted).toBeGreaterThan(beforeDuck);
+
+    const beforeSport = stats.oscillatorsStarted + stats.buffersStarted;
+    synth.playInteractionFoley('sport', 0.65, 0);
+    expect(stats.oscillatorsStarted + stats.buffersStarted).toBeGreaterThan(beforeSport);
   });
 });

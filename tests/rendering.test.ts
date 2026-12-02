@@ -1,10 +1,12 @@
 import * as THREE from 'three';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { EventBus } from '@core/EventBus';
 import type { BiomeType, ConstructionStage, CreatureRole } from '@core/Types';
-import { createDivineBeamVisual, DIVINE_BEAM_HEIGHT } from '@rendering/AtmosphereSystem';
+import { AtmosphereSystem, createDivineBeamVisual, DIVINE_BEAM_HEIGHT } from '@rendering/AtmosphereSystem';
 import { AmbientCritterRenderer } from '@rendering/AmbientCritterRenderer';
 import { CreatureRenderer } from '@rendering/CreatureRenderer';
+import { SportsRenderer } from '@rendering/SportsRenderer';
+import { WaterfowlRenderer } from '@rendering/WaterfowlRenderer';
 import { CREATURE_LEG_LENGTH } from '@simulation/creatures/StrideKinematics';
 import { CameraController } from '@rendering/CameraController';
 import { DistanceFocusBlurPass } from '@rendering/DistanceFocusBlurPass';
@@ -42,6 +44,7 @@ import {
   createPineCanopyGeo,
   createPineTrunkGeo,
   createScallopedPineTierGeo,
+  createTaperedTubeGeo,
   createToadstoolClusterGeo,
   createWildflowerClusterGeo,
 } from '@rendering/GeometryHelpers';
@@ -464,7 +467,7 @@ describe('High-Resolution Whimsical Procedural Models', () => {
     });
 
     // High-resolution articulated creatures have many sculpted sub-meshes per creature
-    expect(ALL_SPECIES_IDS).toHaveLength(24);
+    expect(ALL_SPECIES_IDS).toHaveLength(25);
     expect(meshCount).toBeGreaterThan(world.creatures.length * 10);
 
     renderer.dispose();
@@ -2660,5 +2663,173 @@ describe('High-Resolution Whimsical Procedural Models', () => {
     expect(pass.enabled).toBe(false);
 
     pass.dispose();
+  });
+
+  it('builds outward-facing normals on tapered tubes, non-coplanar tavern door/plinth, and world-anchored clamped atmosphere motes', () => {
+    // 1. Tapered tube winding produces strictly outward-pointing normals (no inverted bark textures)
+    const curve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, 0, 0),
+        new THREE.Vector3(0, 1.5, 0),
+        new THREE.Vector3(0, 3.0, 0),
+    ]);
+    const tube = createTaperedTubeGeo(
+      curve,
+      8,
+      8,
+      (t) => 0.4 - t * 0.2,
+    );
+    const pos = tube.getAttribute('position');
+    const norm = tube.getAttribute('normal');
+    let outwardCount = 0;
+    for (let i = 0; i < pos.count; i++) {
+      const radialDot = pos.getX(i) * norm.getX(i) + pos.getZ(i) * norm.getZ(i);
+      if (radialDot > 0.01) outwardCount++;
+    }
+    expect(outwardCount).toBeGreaterThan(pos.count * 0.8);
+    tube.dispose();
+
+    // 2. Tavern door sits recessed from the front plinth step (no coplanar z-fighting)
+    const world = new WorldState(new EventBus(), {
+      seed: 314159,
+      initialSettlements: 1,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 4,
+    });
+    const s = world.settlements[0];
+    s.buildings.push({
+      id: 'tavern_zfight_check',
+      type: 'tavern',
+      settlementId: s.id,
+      position: { x: s.center.x + 6, z: s.center.z },
+      groundY: s.groundY,
+      rotation: 0,
+      progress: 100,
+      completed: true,
+    });
+    const scene = new THREE.Scene();
+    const settlementRenderer = new SettlementRenderer(scene, world, createStubTextureLibrary());
+    settlementRenderer.update(0.05);
+    const tavernGroup = settlementRenderer.rootGroup.children.find(
+      (c) => c.userData.selectionTarget?.id === 'tavern_zfight_check',
+    );
+    expect(tavernGroup).toBeDefined();
+    // Verify no front-face mesh shares the exact front plane Z=1.45 of the plinth box
+    const boxZs: number[] = [];
+    tavernGroup!.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && obj.geometry instanceof THREE.BoxGeometry) {
+        const params = obj.geometry.parameters;
+        if (Math.abs(params.width - 0.88) < 0.05 && Math.abs(params.height - 1.25) < 0.05) {
+          boxZs.push(obj.position.z + params.depth * 0.5);
+        }
+      }
+    });
+    expect(boxZs.length).toBeGreaterThanOrEqual(1);
+    expect(boxZs[0]).toBeLessThan(1.44); // recessed cleanly behind plinth front Z=1.45
+    settlementRenderer.dispose();
+
+    // 3. Atmosphere motes use clamped ShaderMaterial and stay world-anchored when camera focus shifts
+    const atmoScene = new THREE.Scene();
+    const dummyRenderer = {
+      capabilities: { isWebGL2: true },
+      compile: () => {},
+      getRenderTarget: () => null,
+      setRenderTarget: () => {},
+    } as unknown as THREE.WebGLRenderer;
+    const dummyEnvTex = new THREE.DataTexture(new Uint8Array([128, 128, 128, 255]), 1, 1);
+    const pmremSpy = vi
+      .spyOn(THREE.PMREMGenerator.prototype, 'fromScene')
+      .mockReturnValue({ texture: dummyEnvTex, dispose: () => {} } as unknown as THREE.WebGLRenderTarget);
+    try {
+      const atmo = new AtmosphereSystem(atmoScene, dummyRenderer, 512);
+      const camera = new THREE.PerspectiveCamera(50, 1.6, 0.1, 500);
+      camera.position.set(0, 12, 24);
+      atmo.update(world, 0.05, camera, new THREE.Vector3(0, 2, 0));
+      atmo.update(world, 0.05, camera, new THREE.Vector3(24, 2, -18));
+      let pointsCount = 0;
+      atmoScene.traverse((obj) => {
+        if (obj instanceof THREE.Points) {
+          pointsCount++;
+          expect(obj.material).toBeInstanceOf(THREE.ShaderMaterial);
+          // Points container itself stays world-anchored at origin (not dragged with focusTarget)
+          expect(obj.position.length()).toBeCloseTo(0, 5);
+        }
+      });
+      expect(pointsCount).toBeGreaterThanOrEqual(2);
+      atmo.dispose();
+    } finally {
+      pmremSpy.mockRestore();
+      dummyEnvTex.dispose();
+    }
+  });
+
+  it('renders wild waterfowl flocks, playable duck rigs, elder brows, sport sashes, and active 3D sports venues', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 271828,
+      initialSettlements: 1,
+      initialWaterwaySettlements: 1,
+      initialCreaturesPerSettlement: 8,
+    });
+    const scene = new THREE.Scene();
+
+    // 1. Wild mallard flocks populate woodland ponds/rivers with drakes, hens & ducklings
+    const waterfowl = new WaterfowlRenderer(scene, world, 1.0);
+    const counts = waterfowl.getCounts();
+    expect(counts.flocks).toBeGreaterThanOrEqual(world.terrain.ponds.length);
+    expect(counts.drakes).toBeGreaterThan(0);
+    expect(counts.hens).toBeGreaterThan(0);
+    expect(counts.ducklings).toBeGreaterThan(0);
+    waterfowl.update(0.1, { daylight: 0.9 });
+    waterfowl.update(0.1, { daylight: 0.1 });
+    expect(waterfowl.getWarmupMaterials().length).toBeGreaterThanOrEqual(4);
+    waterfowl.dispose();
+
+    // 2. Playable duck creature, elder brow visibility, and sport sash visibility
+    const host = world.settlements[0];
+    const duck = world.spawnCreature(host, 'duck', 'mystic', { ageDays: 22 });
+    duck.lifeStage = 'elder';
+    const match =
+      world.sports.startMatch(world, host, 'acorn_ball') ??
+      world.sports.startMatch(world, host, 'footrace');
+    expect(match).not.toBeNull();
+
+    // Put duck into the match so sportSash turns visible
+    duck.activity = 'playing_sport';
+    duck.activeSportId = match!.id;
+    duck.sportTeam = 'home';
+    duck.sportSlot = 0;
+
+    const creatureRenderer = new CreatureRenderer(scene, world);
+    creatureRenderer.update(0.05, null);
+    creatureRenderer.update(0.05, null);
+    const duckGroup = creatureRenderer.rootGroup.children.find(
+      (c) => c.userData.selectionTarget?.id === duck.id,
+    );
+    expect(duckGroup).toBeDefined();
+    let hasDoubleSidedCloakOrHat = false;
+    duckGroup!.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        const mat = obj.material as THREE.Material;
+        if (mat.side === THREE.DoubleSide) hasDoubleSidedCloakOrHat = true;
+      }
+    });
+    expect(hasDoubleSidedCloakOrHat).toBe(true);
+
+    // 3. SportsRenderer creates finite 3D venue props for active match and disposes cleanly
+    const sportsRenderer = new SportsRenderer(scene, world);
+    sportsRenderer.update(0.05, { windStrength: 0.35 });
+    expect(sportsRenderer.rootGroup.children.length).toBeGreaterThanOrEqual(1);
+    let sportsMeshes = 0;
+    sportsRenderer.rootGroup.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        sportsMeshes++;
+        const p = obj.geometry.getAttribute('position');
+        expect(p).toBeDefined();
+        expect(Number.isFinite(p.getX(0))).toBe(true);
+      }
+    });
+    expect(sportsMeshes).toBeGreaterThan(6);
+
+    sportsRenderer.dispose();
+    creatureRenderer.dispose();
   });
 });

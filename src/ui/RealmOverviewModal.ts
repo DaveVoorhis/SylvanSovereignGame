@@ -5,8 +5,58 @@ import {
   buildPioneersSummary,
   buildTradeSummary,
   buildYoungSummary,
+  type BuildingRow,
   type RealmOverviewTab,
 } from './RealmOverviewLogic';
+
+export type BuildingSortKey =
+  | 'name'
+  | 'settlement'
+  | 'status'
+  | 'housing'
+  | 'prosperity'
+  | 'devotion';
+export type SortDirection = 'asc' | 'desc';
+
+export function sortBuildingRows(
+  rows: readonly BuildingRow[],
+  sortKey: BuildingSortKey,
+  sortDir: SortDirection,
+): BuildingRow[] {
+  const dir = sortDir === 'asc' ? 1 : -1;
+  return [...rows].sort((a, b) => {
+    let cmp = 0;
+    switch (sortKey) {
+      case 'name':
+        cmp = a.displayName.localeCompare(b.displayName);
+        break;
+      case 'settlement':
+        cmp = a.settlementName.localeCompare(b.settlementName);
+        break;
+      case 'status': {
+        const aScore = a.completed ? 101 : a.progress;
+        const bScore = b.completed ? 101 : b.progress;
+        cmp = aScore - bScore;
+        break;
+      }
+      case 'housing':
+        cmp = a.housingCapacity - b.housingCapacity;
+        break;
+      case 'prosperity':
+        cmp = a.prosperityValue - b.prosperityValue;
+        break;
+      case 'devotion':
+        cmp = a.devotionValue - b.devotionValue;
+        break;
+    }
+    if (cmp !== 0) return cmp * dir;
+    return (
+      a.settlementName.localeCompare(b.settlementName) ||
+      a.displayName.localeCompare(b.displayName) ||
+      a.id.localeCompare(b.id)
+    );
+  });
+}
 
 export interface RealmOverviewCallbacks {
   onClose: () => void;
@@ -71,6 +121,8 @@ export class RealmOverviewModal {
   private youngVillageFilter = 'all';
   private buildingVillageFilter = 'all';
   private buildingStatusFilter: 'all' | 'active' | 'completed' = 'all';
+  private buildingSortKey: BuildingSortKey = 'settlement';
+  private buildingSortDir: SortDirection = 'asc';
 
   private lastWorld: WorldState | null = null;
   private refreshAccumSec = 0;
@@ -271,8 +323,16 @@ export class RealmOverviewModal {
     if (nextHtml === this.lastRenderedHtml) return;
     this.lastRenderedHtml = nextHtml;
     const prevScroll = this.bodyEl.scrollTop;
+    const prevTableScrolls = Array.from(
+      this.bodyEl.querySelectorAll<HTMLElement>('.cmodal-table-wrap'),
+    ).map((el) => ({ top: el.scrollTop, left: el.scrollLeft }));
     this.bodyEl.innerHTML = nextHtml;
     this.bodyEl.scrollTop = prevScroll;
+    const nextTables = this.bodyEl.querySelectorAll<HTMLElement>('.cmodal-table-wrap');
+    for (let i = 0; i < nextTables.length && i < prevTableScrolls.length; i++) {
+      nextTables[i].scrollTop = prevTableScrolls[i].top;
+      nextTables[i].scrollLeft = prevTableScrolls[i].left;
+    }
   }
 
   /* =========================================================================
@@ -515,14 +575,29 @@ export class RealmOverviewModal {
       this.buildingVillageFilter = 'all';
     }
 
-    const filteredBuildings = snap.buildings.filter((b) => {
-      if (this.buildingVillageFilter !== 'all' && b.settlementId !== this.buildingVillageFilter) {
-        return false;
-      }
-      if (this.buildingStatusFilter === 'active') return !b.completed;
-      if (this.buildingStatusFilter === 'completed') return b.completed;
-      return true;
-    });
+    const filteredBuildings = sortBuildingRows(
+      snap.buildings.filter((b) => {
+        if (this.buildingVillageFilter !== 'all' && b.settlementId !== this.buildingVillageFilter) {
+          return false;
+        }
+        if (this.buildingStatusFilter === 'active') return !b.completed;
+        if (this.buildingStatusFilter === 'completed') return b.completed;
+        return true;
+      }),
+      this.buildingSortKey,
+      this.buildingSortDir,
+    );
+
+    const renderSortTh = (
+      key: BuildingSortKey,
+      label: string,
+      extraClass = '',
+    ): string => {
+      const isSorted = this.buildingSortKey === key;
+      const ind = isSorted ? (this.buildingSortDir === 'asc' ? '▲' : '▼') : '⇅';
+      const cls = ['sortable', extraClass, isSorted ? 'is-sorted' : ''].filter(Boolean).join(' ');
+      return `<th class="${cls}" data-action="sort-bldg" data-sort-key="${key}" title="Sort by ${escapeHtml(label)}">${escapeHtml(label)} <span class="sort-ind">${ind}</span></th>`;
+    };
 
     const villageOptions = [
       `<option value="all"${this.buildingVillageFilter === 'all' ? ' selected' : ''}>All Villages</option>`,
@@ -579,11 +654,11 @@ export class RealmOverviewModal {
                 <span>🛏 ${s.population}/${s.housingCapacity}</span>
                 <span>✨ ${s.prosperity} prosp.</span>
               </div>
-              ${
+              <div class="ro-card-foot">${
                 s.nextPlannedName
-                  ? `<div class="ro-card-foot">Next planned: <strong>${escapeHtml(s.nextPlannedName)}</strong></div>`
-                  : ''
-              }
+                  ? `Next planned: <strong>${escapeHtml(s.nextPlannedName)}</strong>`
+                  : '<span class="ro-muted">Civic plan steady</span>'
+              }</div>
             </div>
           `,
             )
@@ -681,12 +756,12 @@ export class RealmOverviewModal {
               <table class="creature-table">
                 <thead>
                   <tr>
-                    <th>Structure</th>
-                    <th>Settlement</th>
-                    <th>Status / Stage</th>
-                    <th class="col-num">Housing</th>
-                    <th class="col-num">Prosperity</th>
-                    <th class="col-num">Devotion</th>
+                    ${renderSortTh('name', 'Structure')}
+                    ${renderSortTh('settlement', 'Settlement')}
+                    ${renderSortTh('status', 'Status / Stage')}
+                    ${renderSortTh('housing', 'Housing', 'col-num')}
+                    ${renderSortTh('prosperity', 'Prosperity', 'col-num')}
+                    ${renderSortTh('devotion', 'Devotion', 'col-num')}
                     <th class="col-actions">View</th>
                   </tr>
                 </thead>
@@ -785,10 +860,10 @@ export class RealmOverviewModal {
     return `
       ${kpiHtml}
       ${settlementCardsHtml}
-      ${activeWorksHtml}
       ${catalogChipsHtml}
       ${buildingsTableHtml}
       ${bridgesHtml}
+      ${activeWorksHtml}
     `;
   }
 
@@ -1280,6 +1355,22 @@ export class RealmOverviewModal {
         if (Number.isFinite(x) && Number.isFinite(z)) {
           this.close();
           this.callbacks.onFocusPosition({ x, z });
+        }
+        break;
+      }
+      case 'sort-bldg': {
+        const key = actionEl.dataset.sortKey as BuildingSortKey | undefined;
+        if (key) {
+          if (this.buildingSortKey === key) {
+            this.buildingSortDir = this.buildingSortDir === 'asc' ? 'desc' : 'asc';
+          } else {
+            this.buildingSortKey = key;
+            this.buildingSortDir =
+              key === 'housing' || key === 'prosperity' || key === 'devotion' ? 'desc' : 'asc';
+          }
+          if (this.lastWorld) {
+            this.render(this.lastWorld);
+          }
         }
         break;
       }

@@ -21,6 +21,7 @@ import { Creature, type CreatureSnapshot } from './creatures/Creature';
 import { CreatureAI } from './creatures/CreatureAI';
 import {
   SPECIES_CATALOG,
+  SPECIES_BASE_LIFESPAN_DAYS,
   extractSurname,
   generateCreatureName,
   generateOffspringName,
@@ -32,6 +33,7 @@ import { Chronicle, type ChronicleSnapshot } from './society/Chronicle';
 import { DiplomacySystem, type DiplomacySnapshot } from './society/DiplomacySystem';
 import { EconomySystem } from './society/EconomySystem';
 import { FestivalSystem, type FestivalSnapshot } from './society/FestivalSystem';
+import { SportsSystem, type SportsSnapshot } from './society/SportsSystem';
 import { WarSystem, type WarSnapshot } from './society/WarSystem';
 import type { BridgeInstance } from './terrain/Bridge';
 import { MushroomSystem, type MushroomSystemSnapshot } from './terrain/MushroomSystem';
@@ -102,6 +104,7 @@ export interface WorldSnapshot {
   readonly chronicle: ChronicleSnapshot;
   readonly diplomacy: DiplomacySnapshot;
   readonly festivals: FestivalSnapshot;
+  readonly sports?: SportsSnapshot;
   readonly wars?: WarSnapshot;
   readonly settlementManager: SettlementManagerSnapshot;
   readonly depletedResources: readonly [string, number][];
@@ -137,6 +140,7 @@ export class WorldState {
   readonly economy: EconomySystem;
   readonly diplomacy: DiplomacySystem;
   readonly festivals: FestivalSystem;
+  readonly sports: SportsSystem;
   readonly wars: WarSystem;
 
   readonly settlements: Settlement[] = [];
@@ -197,6 +201,7 @@ export class WorldState {
     this.economy = new EconomySystem();
     this.diplomacy = new DiplomacySystem();
     this.festivals = new FestivalSystem();
+    this.sports = new SportsSystem();
     this.wars = new WarSystem();
 
     if (!options?.skipInitialPopulation) {
@@ -322,6 +327,7 @@ export class WorldState {
       ? generateOffspringName(() => this.rng.next(), options.familySurname)
       : generateCreatureName(() => this.rng.next());
 
+    const baseLifespan = SPECIES_BASE_LIFESPAN_DAYS[species] ?? 25;
     const creature = new Creature({
       id: `cr_${this.creatureSeq++}`,
       name,
@@ -333,7 +339,7 @@ export class WorldState {
       z,
       animPhase: this.rng.range(0, Math.PI * 2),
       ageDays: options.ageDays ?? this.rng.range(2.4, 5.8),
-      lifespanDays: options.lifespanDays ?? this.rng.range(22, 29),
+      lifespanDays: options.lifespanDays ?? baseLifespan * this.rng.range(0.88, 1.14),
       generation: options.generation ?? 1,
       parentIds: options.parentIds,
       litterId: options.litterId ?? null,
@@ -851,13 +857,14 @@ export class WorldState {
       this.diplomacy.tick(this, dt);
       this.wars.tick(this, dt);
       this.festivals.tick(this, dt);
+      this.sports.tick(this, dt);
 
       this.creatureAI.prepareStep(this);
       const alive = this.aliveCreatures;
       for (let i = 0; i < alive.length; i++) {
         const creature = alive[i];
         if (creature.alive) {
-          this.creatureAI.updateCreature(creature, this, dt);
+          this.creatureAI.updateCreature(creature, this, dt, dayFraction);
         }
       }
       this.creatureAI.resolveCreatureCollisions(this);
@@ -946,6 +953,7 @@ export class WorldState {
       chronicle: this.chronicle.exportSnapshot(),
       diplomacy: this.diplomacy.exportSnapshot(),
       festivals: this.festivals.exportSnapshot(),
+      sports: this.sports.exportSnapshot(),
       wars: this.wars.exportSnapshot(),
       settlementManager: this.settlementManager.exportSnapshot(),
       depletedResources,
@@ -972,7 +980,11 @@ export class WorldState {
       world.settlements.push(Settlement.fromSnapshot(sSnap));
     }
     for (const br of snapshot.bridges) {
-      world.bridges.push({ ...br });
+      const copy = { ...br };
+      world.bridges.push(copy);
+      if (copy.completed) {
+        world.terrain.registerCompletedBridge(copy);
+      }
     }
     for (const cSnap of snapshot.creatures) {
       world.creatures.push(Creature.fromSnapshot(cSnap));
@@ -1009,6 +1021,7 @@ export class WorldState {
     world.chronicle.importSnapshot(snapshot.chronicle);
     world.diplomacy.importSnapshot(snapshot.diplomacy);
     world.festivals.importSnapshot(snapshot.festivals);
+    world.sports.importSnapshot(snapshot.sports);
     world.wars.importSnapshot(snapshot.wars);
     world.settlementManager.importSnapshot(snapshot.settlementManager);
 

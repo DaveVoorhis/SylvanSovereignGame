@@ -349,4 +349,73 @@ describe('WorldState persistence & IndexedDB SaveStore', () => {
       expect(Number.isFinite(c.z)).toBe(true);
     }
   });
+
+  it('re-registers completed bridges on terrain and round-trips active sports matches cleanly through snapshots', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 556677,
+      initialSettlements: 2,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 8,
+      deityDecisionIntervalSec: 999,
+    });
+
+    // Add a completed bridge spanning a water crossing
+    const bridge = {
+      id: 'bridge_snap_test',
+      settlementId: world.settlements[0].id,
+      style: 'stone_arch' as const,
+      startX: -4,
+      startZ: 0,
+      startY: 2.5,
+      endX: 4,
+      endZ: 0,
+      endY: 2.5,
+      centerX: 0,
+      centerZ: 0,
+      length: 8,
+      width: 2.2,
+      archHeight: 0.7,
+      dirX: 1,
+      dirZ: 0,
+      yaw: Math.PI / 2,
+      progress: 100,
+      completed: true,
+    };
+    world.bridges.push(bridge);
+    world.terrain.registerCompletedBridge(bridge);
+
+    // Start a sports match
+    const host = world.settlements[0];
+    const guest = world.settlements[1];
+    const match =
+      world.sports.startMatch(world, host, 'acorn_ball', guest) ??
+      world.sports.startMatch(world, host, 'footrace', guest);
+    expect(match).not.toBeNull();
+    match!.homeScore = 2;
+    match!.awayScore = 1;
+
+    const json = JSON.stringify(world.toSnapshot());
+    const restored = WorldState.fromSnapshot(new EventBus(), JSON.parse(json));
+
+    // Bridge deck height must be active immediately on restored TerrainMap
+    expect(restored.terrain.getBridgeDeckY(0, 0)).not.toBeNull();
+    expect(restored.terrain.isWalkable(0, 0)).toBe(true);
+
+    // Sports match and player assignments round-trip intact
+    expect(restored.sports.activeMatches.length).toBe(1);
+    const rMatch = restored.sports.activeMatches[0];
+    expect(rMatch.id).toBe(match!.id);
+    expect(rMatch.discipline).toBe(match!.discipline);
+    expect(rMatch.homeScore).toBe(2);
+    expect(rMatch.awayScore).toBe(1);
+    expect(restored.sports.getParticipantCount(restored, rMatch.id)).toBeGreaterThanOrEqual(2);
+
+    for (let i = 0; i < 15; i++) {
+      restored.step(0.15);
+    }
+    for (const c of restored.creatures) {
+      expect(Number.isFinite(c.x)).toBe(true);
+      expect(Number.isFinite(c.z)).toBe(true);
+    }
+  });
 });

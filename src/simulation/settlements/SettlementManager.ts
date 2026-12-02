@@ -1,7 +1,7 @@
 import type { BuildingType, CreatureRole, ResourceType, SpeciesId, Vec2 } from '@core/Types';
 import { SeededRandom } from '@core/SeededRandom';
 import type { Creature } from '@simulation/creatures/Creature';
-import type { BridgeInstance, BridgeStyle } from '@simulation/terrain/Bridge';
+import { isPointNearBridge, type BridgeInstance, type BridgeStyle } from '@simulation/terrain/Bridge';
 import type { WorldState } from '@simulation/WorldState';
 import {
   ALL_BUILDING_TYPES,
@@ -217,9 +217,13 @@ export class SettlementManager {
           'forager',
           'builder',
         ];
-        const aquaticFounders: SpeciesId[] = ['beaver', 'otter', 'fish'];
-        for (let i = 0; i < world.config.initialCreaturesPerSettlement; i++) {
-          const species = aquaticFounders[Math.floor(i / 2) % aquaticFounders.length];
+        const aquaticFounders: SpeciesId[] = ['beaver', 'otter', 'fish', 'duck'];
+        const count = world.config.initialCreaturesPerSettlement;
+        for (let i = 0; i < count; i++) {
+          const species =
+            count >= aquaticFounders.length * 2
+              ? aquaticFounders[Math.floor(i / 2) % aquaticFounders.length]
+              : aquaticFounders[i % aquaticFounders.length];
           const role = roles[i % roles.length];
           world.spawnCreature(settlement, species, role, {
             ageDays: world.rng.range(2.4, 5.4),
@@ -232,7 +236,7 @@ export class SettlementManager {
           world.season,
           'settlement',
           `${settlement.name} Founded (${profile.shortLabel})`,
-          `Beavers, otters, and river koi founded ${settlement.name} as a ${profile.title} in the Woodland Waterway with ${world.config.initialCreaturesPerSettlement} inhabitants.`,
+          `Beavers, otters, mallard ducks, and river koi founded ${settlement.name} as a ${profile.title} in the Woodland Waterway with ${world.config.initialCreaturesPerSettlement} inhabitants.`,
           settlement.center,
         );
       }
@@ -265,6 +269,7 @@ export class SettlementManager {
       let lilyMarkets = 0;
       let sanctuaries = 0;
       let tideShrines = 0;
+      let shrines = 0;
       const buildings = settlement.buildings;
       for (let i = 0; i < buildings.length; i++) {
         const b = buildings[i];
@@ -302,6 +307,9 @@ export class SettlementManager {
             break;
           case 'tide_shrine':
             tideShrines++;
+            break;
+          case 'shrine':
+            shrines++;
             break;
         }
       }
@@ -378,6 +386,10 @@ export class SettlementManager {
       // Tide Shrines channel serene waterway prayers
       if (tideShrines > 0) {
         settlement.devotionTotal += tideShrines * 0.15 * dt;
+      }
+      // Sylvan Shrines passively anchor village reverence and whispers
+      if (shrines > 0) {
+        settlement.devotionTotal += shrines * 0.14 * dt;
       }
     }
 
@@ -1566,6 +1578,16 @@ export class SettlementManager {
           }
         }
         if (overlapsPlaza) continue;
+
+        // Never place buildings across bridges or their bank approach ramps
+        let overlapsBridge = false;
+        for (const br of world.bridges) {
+          if (isPointNearBridge(br, x, z, bp.footprintRadius + 2.6)) {
+            overlapsBridge = true;
+            break;
+          }
+        }
+        if (overlapsBridge) continue;
 
         // Avoid overlapping ANY building across ALL settlements
         let overlaps = false;

@@ -429,11 +429,14 @@ export function buildBuildingsSummary(world: WorldState): BuildingsSummarySnapsh
       a.displayName.localeCompare(b.displayName),
   );
 
-  buildings.sort((a, b) => {
-    if (a.completed !== b.completed) return a.completed ? 1 : -1;
-    if (!a.completed && a.progress !== b.progress) return b.progress - a.progress;
-    return a.settlementName.localeCompare(b.settlementName) || a.displayName.localeCompare(b.displayName);
-  });
+  // Stable default order by settlement -> structure name -> id so live construction progress
+  // does not jump rows around while the player is clicking in the Structure Directory.
+  buildings.sort(
+    (a, b) =>
+      a.settlementName.localeCompare(b.settlementName) ||
+      a.displayName.localeCompare(b.displayName) ||
+      a.id.localeCompare(b.id),
+  );
 
   let completedBridges = 0;
   let bridgesInProgress = 0;

@@ -61,6 +61,8 @@ interface CreatureRig {
   readonly guardStaticGear: THREE.Object3D[];
   readonly idleBuilderMallet?: THREE.Group;
   readonly pioneerPack: THREE.Group;
+  readonly elderBrow?: THREE.Group;
+  readonly sportSash?: THREE.Mesh;
   readonly seedPhase: number;
   readonly baseLeftEarZ: number;
   readonly baseRightEarZ: number;
@@ -1312,6 +1314,8 @@ export class CreatureRenderer {
   private readonly ironMat: THREE.MeshStandardMaterial;
   private readonly crimsonMat: THREE.MeshStandardMaterial;
   private readonly bowstringMat: THREE.MeshStandardMaterial;
+  private readonly sportHomeMat: THREE.MeshStandardMaterial;
+  private readonly sportAwayMat: THREE.MeshStandardMaterial;
 
   constructor(
     scene: THREE.Scene,
@@ -1484,6 +1488,7 @@ export class CreatureRenderer {
       roughness: 0.92,
       sheen: 0.25,
       sheenRoughness: 0.82,
+      side: THREE.DoubleSide,
       ...fabricDetail,
     });
     this.strawWeaveMat = new THREE.MeshPhysicalMaterial({
@@ -1491,6 +1496,7 @@ export class CreatureRenderer {
       roughness: 0.9,
       sheen: 0.28,
       sheenRoughness: 0.8,
+      side: THREE.DoubleSide,
       ...fabricDetail,
     });
     this.beaverToothMat = new THREE.MeshPhysicalMaterial({
@@ -1545,6 +1551,14 @@ export class CreatureRenderer {
       roughness: 0.85,
       metalness: 0.0,
     });
+    this.sportHomeMat = new THREE.MeshStandardMaterial({
+      color: 0xebb034,
+      roughness: 0.52,
+    });
+    this.sportAwayMat = new THREE.MeshStandardMaterial({
+      color: 0x3b96d4,
+      roughness: 0.52,
+    });
 
     this.trackDisposables(
       this.eyeMat,
@@ -1581,6 +1595,8 @@ export class CreatureRenderer {
       this.ironMat,
       this.crimsonMat,
       this.bowstringMat,
+      this.sportHomeMat,
+      this.sportAwayMat,
     );
 
     this.gore = new CombatGoreSystem(world);
@@ -1787,6 +1803,43 @@ export class CreatureRenderer {
       rig.root.position.y += (c.y - rig.root.position.y) * posLerp;
       rig.root.position.z += (c.z - rig.root.position.z) * posLerp;
 
+      const isBird = c.def.locomotion === 'fly';
+      const isDuck = c.species === 'duck';
+      const hasWings = isBird || isDuck;
+      const isSnake = c.def.locomotion === 'slither';
+      const isFish = c.species === 'fish';
+      const isAirborne = isBird && c.flightAltitude > 0.3;
+      const bridgeYAtRig = this.world.terrain.getBridgeDeckY(
+        rig.root.position.x,
+        rig.root.position.z,
+      );
+      const isSwimmingInWater =
+        Boolean(c.def.aquatic) &&
+        bridgeYAtRig === null &&
+        this.world.terrain.getHeightAt(c.x, c.z) < this.world.terrain.waterLevel - 0.02;
+
+      // Prevent Y-interpolation lag from slicing grounded creatures through convex mountain crests
+      // or letting flying birds dip through bridge arches during rapid lateral flight
+      if (isBird && this.world.bridges.length > 0) {
+        const aerialBridgeY = this.world.terrain.getAerialBridgeClearanceY(
+          this.world.bridges,
+          rig.root.position.x,
+          rig.root.position.z,
+        );
+        if (aerialBridgeY !== null && rig.root.position.y < aerialBridgeY) {
+          rig.root.position.y = aerialBridgeY;
+        }
+      } else if (!isAirborne && !isFish && !isSwimmingInWater && bridgeYAtRig === null) {
+        const renderedGroundY = this.world.terrain.getRenderedSurfaceHeightAt(
+          rig.root.position.x,
+          rig.root.position.z,
+        );
+        // Only clamp when creature elevation is terrain-following (leaves synthetic flat-ground tests untouched)
+        if (Math.abs(c.y - renderedGroundY) < 1.4 && rig.root.position.y < renderedGroundY) {
+          rig.root.position.y = renderedGroundY;
+        }
+      }
+
       // Smooth yaw rotation with playful banking lean
       let diff = c.heading - rig.root.rotation.y;
       while (diff > Math.PI) diff -= Math.PI * 2;
@@ -1801,12 +1854,20 @@ export class CreatureRenderer {
         0,
         dxR * Math.sin(rig.root.rotation.y) + dzR * Math.cos(rig.root.rotation.y),
       );
+      const renderSpeed = safeDt > 1e-4 ? renderDist / safeDt : 0;
+      // Only treat resting as seated/sleeping when actually stationary at home — never while walking/sprinting home!
+      const isActivelyResting =
+        c.activity === 'resting' && c.moveIntensity < 0.08 && renderSpeed < 0.18;
 
       // Smooth locomotion blend (0 at rest, 1 at full stride) so stationary creatures settle gently
-      const targetMove = c.activity === 'resting' ? 0 : c.moveIntensity;
+      const visualMoveFloor =
+        !isActivelyResting && renderSpeed > 0.14
+          ? Math.min(1, renderSpeed / Math.max(0.8, c.def.baseSpeed))
+          : 0;
+      const targetMove = isActivelyResting ? 0 : Math.max(c.moveIntensity, visualMoveFloor);
       rig.moveBlend += (targetMove - rig.moveBlend) * moveLerp;
       const move = rig.moveBlend;
-      const targetGait = c.activity === 'resting' ? 0 : c.gaitEffort;
+      const targetGait = isActivelyResting ? 0 : Math.max(c.gaitEffort, visualMoveFloor);
       rig.gaitBlend += (targetGait - rig.gaitBlend) * moveLerp;
 
       const seed = rig.seedPhase;
@@ -1816,14 +1877,6 @@ export class CreatureRenderer {
       let squashY = 1.0;
       let headPitch = Math.sin(t * 1.6 + seed) * 0.04;
       let headRoll = Math.sin(t * 1.15 + seed * 2.1) * 0.055;
-
-      const isBird = c.def.locomotion === 'fly';
-      const isSnake = c.def.locomotion === 'slither';
-      const isFish = c.species === 'fish';
-      const isAirborne = isBird && c.flightAltitude > 0.3;
-      const isSwimmingInWater =
-        Boolean(c.def.aquatic) &&
-        this.world.terrain.getHeightAt(c.x, c.z) < this.world.terrain.waterLevel - 0.02;
 
       const effectiveScale = c.getSizeScale();
       const preScaleXZ = effectiveScale / Math.sqrt(Math.max(0.5, rig.squashY));
@@ -1840,7 +1893,12 @@ export class CreatureRenderer {
       if (isAirborne || isFish || isSwimmingInWater || renderDist >= 2.5) {
         rig.stridePhase = c.animPhase;
       } else if (renderDist > 1e-5) {
-        rig.stridePhase += (renderFwdDist / strideMetrics.cycleLengthWorld) * Math.PI * 2;
+        const effectiveStepDist = Math.max(renderFwdDist, renderDist * 0.78);
+        const phaseDelta = Math.min(
+          Math.PI * 1.35,
+          (effectiveStepDist / strideMetrics.cycleLengthWorld) * Math.PI * 2,
+        );
+        rig.stridePhase += phaseDelta;
       } else if (c.animPhase !== rig.lastSimAnimPhase) {
         rig.stridePhase = c.animPhase;
       }
@@ -1905,7 +1963,7 @@ export class CreatureRenderer {
         const swimAmp = 0.32 + 0.68 * move;
         bobY = Math.sin(phase * 1.2 + t * 0.8 + seed) * 0.042 * swimAmp;
         tiltZ += Math.sin(phase * 1.6 + seed) * 0.075 * swimAmp;
-        tiltX = Math.sin(phase * 1.0 + seed) * 0.045 * swimAmp;
+        tiltX = Math.sin(phase + seed) * 0.045 * swimAmp;
         leftArmY = 0.18 + Math.sin(phase * 2.1 + t * 1.2 + seed) * 0.34 * swimAmp;
         leftArmZ = Math.cos(phase * 2.1 + t * 1.2 + seed) * 0.14 * swimAmp;
         rightArmY = -0.18 - Math.sin(phase * 2.1 + t * 1.2 + seed) * 0.34 * swimAmp;
@@ -1919,11 +1977,27 @@ export class CreatureRenderer {
         bobY = Math.sin(t * 1.7 + seed) * 0.022 + Math.sin(phase * 1.25 + seed) * 0.022 * move;
         tiltX = 0.2 + 0.1 * move;
         tiltZ += Math.sin(phase * 1.25 + seed) * 0.06 * (0.3 + 0.7 * move);
+        if (isDuck) {
+          // Neatly folded buoyant waterfowl wings on water
+          const wingBob = Math.sin(phase * 1.25 + seed) * 0.04 * (0.3 + 0.7 * move);
+          leftArmZ = 0.56 + wingBob;
+          leftArmY = 0.24;
+          rightArmZ = -0.56 - wingBob;
+          rightArmY = -0.24;
+        }
       } else {
         // Natural stroll -> steady walk -> athletic run body mechanics
         bobY = strideBounce * (0.022 + pace * 0.058) * effectiveScale * move;
         tiltX = (0.015 + pace * 0.08 + runFactor * 0.12) * move;
-        tiltZ += Math.sin(phase) * (0.03 + pace * 0.042) * move;
+        tiltZ += Math.sin(phase) * (isDuck ? 0.075 + pace * 0.06 : 0.03 + pace * 0.042) * move;
+        if (isDuck) {
+          headPitch += (strideBounce - 0.5) * (0.08 + pace * 0.1) * move;
+          const waddleWing = Math.sin(phase * 1.1) * (0.06 + pace * 0.09) * move;
+          leftArmZ = 0.64 + waddleWing;
+          leftArmY = 0.28;
+          rightArmZ = -0.64 - waddleWing;
+          rightArmY = -0.28;
+        }
       }
 
       // Calm idle breathing when standing still on land
@@ -1932,7 +2006,7 @@ export class CreatureRenderer {
       }
 
       // Contralateral arm stride animation (grounded feet are solved right after posture damping below)
-      if (!isBird && !isSnake && !isFish) {
+      if (!hasWings && !isSnake && !isFish) {
         if (isSwimmingInWater) {
           const pL = phase;
           const pR = phase + Math.PI;
@@ -1952,6 +2026,14 @@ export class CreatureRenderer {
           leftArmX = Math.sin(phase) * armSwing - runFactor * 0.22 * move;
           rightArmX = Math.sin(phase + Math.PI) * armSwing - runFactor * 0.22 * move;
         }
+      } else if (isDuck && isSwimmingInWater) {
+        // Webbed duck feet paddle briskly behind the waterline while swimming
+        const pL = phase;
+        const pR = phase + Math.PI;
+        leftFootX = 0.56 + Math.sin(pL * 1.35) * 0.44 * (0.35 + 0.65 * move);
+        rightFootX = 0.56 + Math.sin(pR * 1.35) * 0.44 * (0.35 + 0.65 * move);
+        leftFootY = rig.baseFootY + 0.035;
+        rightFootY = rig.baseFootY + 0.035;
       } else if (rig.leftFoot && rig.rightFoot && isAirborne) {
         // Tuck bird feet neatly rearward while flying
         leftFootX = 0.78;
@@ -2008,11 +2090,11 @@ export class CreatureRenderer {
           // Bold overhead woodcutter / land-clearing axe swing
           const chop = Math.sin(t * 6.5 + seed);
           tiltX = 0.15 + chop * 0.2;
-          if (!isBird && !isSnake && rig.rightArm && rig.leftArm) {
+          if (!hasWings && !isSnake && rig.rightArm && rig.leftArm) {
             rightArmX = -1.36 + chop * 0.86;
             rightArmZ = -0.3 + chop * 0.2;
             leftArmX = -0.62 + chop * 0.42;
-          } else if (isBird || isSnake) {
+          } else if (hasWings || isSnake) {
             headPitch = 0.2 + chop * 0.28;
             if (rig.leftArm && rig.rightArm) {
               leftArmZ = 0.48 + Math.sin(t * 7.8 + seed) * 0.26;
@@ -2023,13 +2105,13 @@ export class CreatureRenderer {
           // Two-handed spading & earth-leveling scoop
           const scoop = Math.sin(t * 5.2 + seed);
           tiltX = 0.26 + scoop * 0.17;
-          bobY -= Math.max(0, scoop) * 0.06;
-          if (!isBird && !isSnake && rig.rightArm && rig.leftArm) {
+          bobY -= Math.max(0, scoop) * 0.042 * effectiveScale;
+          if (!hasWings && !isSnake && rig.rightArm && rig.leftArm) {
             rightArmX = -0.88 + scoop * 0.62;
             leftArmX = -0.78 + scoop * 0.56;
             rightArmZ = 0.14;
             leftArmZ = -0.14;
-          } else if (isBird || isSnake) {
+          } else if (hasWings || isSnake) {
             headPitch = 0.34 + scoop * 0.2;
           }
         } else if (activeStage === 'foundation') {
@@ -2038,11 +2120,11 @@ export class CreatureRenderer {
           squashY = 0.94 + Math.abs(sweep) * 0.025;
           tiltX = 0.3;
           headPitch = 0.26;
-          if (!isBird && !isSnake && rig.rightArm && rig.leftArm) {
+          if (!hasWings && !isSnake && rig.rightArm && rig.leftArm) {
             rightArmX = -0.84 + Math.sin(t * 7.2 + seed) * 0.24;
             rightArmZ = -0.24 + sweep * 0.32;
             leftArmX = -0.6;
-          } else if (isBird || isSnake) {
+          } else if (hasWings || isSnake) {
             headPitch = 0.32 + sweep * 0.18;
           }
         } else {
@@ -2050,10 +2132,10 @@ export class CreatureRenderer {
           const rawHit = Math.sin(t * 7.6 + seed);
           const snap = Math.sign(rawHit) * Math.pow(Math.abs(rawHit), 0.72);
           tiltX = 0.14 + snap * 0.15;
-          if (!isBird && !isSnake && rig.rightArm && rig.leftArm) {
+          if (!hasWings && !isSnake && rig.rightArm && rig.leftArm) {
             rightArmX = -1.2 + snap * 0.74;
             leftArmX = -0.74 + Math.sin(t * 4.2 + seed) * 0.14;
-          } else if (isBird || isSnake) {
+          } else if (hasWings || isSnake) {
             headPitch = 0.16 + snap * 0.26;
             if (rig.leftArm && rig.rightArm) {
               leftArmZ = 0.42 + Math.sin(t * 8.4 + seed) * 0.3;
@@ -2070,7 +2152,7 @@ export class CreatureRenderer {
         if (move < 0.35) {
           const chop = Math.sin(t * 6.8 + seed);
           tiltX = 0.12 + chop * 0.15;
-          if (!isBird && rig.rightArm) {
+          if (!hasWings && rig.rightArm) {
             rightArmX = -1.1 + chop * 0.68;
           }
         }
@@ -2093,12 +2175,12 @@ export class CreatureRenderer {
         tiltZ += sway * 0.14;
         headRoll = sway * 0.2;
         headPitch = -0.08 + beat * 0.11;
-        if (!isBird && rig.leftArm && rig.rightArm) {
+        if (!hasWings && rig.leftArm && rig.rightArm) {
           leftArmX = -1.3 + Math.sin(t * 4.6 + seed) * 0.38;
           rightArmX = -1.3 - Math.sin(t * 4.6 + seed) * 0.38;
           leftArmZ = 0.4 + sway * 0.18;
           rightArmZ = -0.4 + sway * 0.18;
-        } else if (isBird && rig.leftArm && rig.rightArm) {
+        } else if (hasWings && rig.leftArm && rig.rightArm) {
           const flutter = Math.sin(t * 7.8 + seed) * 0.34;
           leftArmZ = 0.56 + flutter;
           rightArmZ = -0.56 - flutter;
@@ -2108,13 +2190,40 @@ export class CreatureRenderer {
           rig.workChipCooldown = 0.72 + (seed % 0.45);
           this.spawnFestivalConfetti(c);
         }
+      } else if (c.activity === 'playing_sport') {
+        const sportMatch = c.activeSportId ? this.world.sports.getMatchById(c.activeSportId) : undefined;
+        const isCheering = c.sportTeam === 'spectator' || Boolean(sportMatch && sportMatch.goalCelebrationTimer > 0);
+        if (isCheering) {
+          const cheer = 0.5 - 0.5 * Math.cos((t * 5.4 + seed) * 2);
+          const sway = Math.sin(t * 3.4 + seed);
+          bobY += cheer * 0.12 * effectiveScale;
+          squashY = 0.97 + cheer * 0.05;
+          headRoll = sway * 0.16;
+          if (!hasWings && rig.leftArm && rig.rightArm) {
+            leftArmX = -1.35 + Math.sin(t * 5.4 + seed) * 0.36;
+            rightArmX = -1.35 - Math.sin(t * 5.4 + seed) * 0.36;
+          } else if (hasWings && rig.leftArm && rig.rightArm) {
+            const flutter = Math.sin(t * 8.4 + seed) * 0.36;
+            leftArmZ = 0.54 + flutter;
+            rightArmZ = -0.54 - flutter;
+          }
+          if (sportMatch && sportMatch.goalCelebrationTimer > 0) {
+            rig.workChipCooldown -= dt;
+            if (rig.workChipCooldown <= 0) {
+              rig.workChipCooldown = 0.45 + (seed % 0.3);
+              this.spawnFestivalConfetti(c);
+            }
+          }
+        }
       } else if (c.activity === 'courting' || c.activity === 'nesting') {
         // Warm affectionate head tilt & gentle cozy sway
         headRoll = Math.sin(t * 2.1 + seed) * 0.18;
         headPitch = 0.1 + Math.sin(t * 2.4 + seed) * 0.06;
         if (c.activity === 'nesting') {
-          bobY = -0.06;
-          squashY = 0.96 + Math.sin(t * 2.2 + seed) * 0.018;
+          if (move < 0.12) {
+            bobY = -0.042 * effectiveScale;
+            squashY = 0.96 + Math.sin(t * 2.2 + seed) * 0.018;
+          }
         }
       } else if (c.activity === 'marching') {
         // Determined war march: weapons held at ready, shield raised, crisp cadence
@@ -2122,7 +2231,7 @@ export class CreatureRenderer {
         tiltX = 0.13 * move + 0.03;
         headPitch = -0.04;
         headRoll *= 0.35;
-        if (!isBird && !isSnake && !isFish && rig.rightArm && rig.leftArm) {
+        if (!hasWings && !isSnake && !isFish && rig.rightArm && rig.leftArm) {
           if (c.warWeapon === 'bow') {
             rightArmX = -0.58 + cadence * 0.08 * move;
             rightArmZ = -0.18;
@@ -2151,7 +2260,7 @@ export class CreatureRenderer {
           bodyYaw = -0.46;
           tiltX = 0.08;
           headPitch = -0.04;
-          if (!isBird && !isSnake && !isFish && rig.leftArm && rig.rightArm) {
+          if (!hasWings && !isSnake && !isFish && rig.leftArm && rig.rightArm) {
             if (isStriking) {
               const draw = strikeT < 0.55 ? strikeT / 0.55 : Math.max(0, 1 - (strikeT - 0.55) / 0.45);
               rightArmX = -1.45;
@@ -2176,12 +2285,12 @@ export class CreatureRenderer {
             tiltX = 0.2 + thrust * 0.26;
             bodyYaw = thrust * 0.46;
             bobY += Math.max(0, thrust) * 0.04;
-            if (!isBird && !isSnake && !isFish && rig.rightArm && rig.leftArm) {
+            if (!hasWings && !isSnake && !isFish && rig.rightArm && rig.leftArm) {
               rightArmX = -1.1 + thrust * 0.55;
               rightArmZ = -0.06;
               leftArmX = -0.82;
               leftArmZ = 0.34;
-            } else if (isBird || isSnake) {
+            } else if (hasWings || isSnake) {
               headPitch = 0.18 + thrust * 0.3;
             }
           } else if (c.warWeapon === 'battle_axe' || c.warWeapon === 'war_club') {
@@ -2194,12 +2303,12 @@ export class CreatureRenderer {
             tiltX = 0.16 + cleave * 0.34;
             bodyYaw = cleave * 0.56;
             squashY = cleave > 0.35 ? 0.92 : 1.02;
-            if (!isBird && !isSnake && !isFish && rig.rightArm && rig.leftArm) {
+            if (!hasWings && !isSnake && !isFish && rig.rightArm && rig.leftArm) {
               rightArmX = -1.05 + cleave * 1.38;
               rightArmZ = -0.26 + cleave * 0.38;
               leftArmX = -0.95 + cleave * 0.85;
               leftArmZ = 0.24 - cleave * 0.18;
-            } else if (isBird || isSnake) {
+            } else if (hasWings || isSnake) {
               headPitch = 0.12 + cleave * 0.36;
             }
           } else {
@@ -2213,12 +2322,12 @@ export class CreatureRenderer {
                   : THREE.MathUtils.lerp(1, 0, (strikeT - 0.64) / 0.36);
             tiltX = 0.22 + Math.max(0, swing) * 0.24;
             bodyYaw = swing * 0.54 * slashDir;
-            if (!isBird && !isSnake && !isFish && rig.rightArm && rig.leftArm) {
+            if (!hasWings && !isSnake && !isFish && rig.rightArm && rig.leftArm) {
               rightArmX = -1.08 + swing * 1.12;
               rightArmZ = (-0.28 + swing * 0.52) * slashDir;
               leftArmX = -0.86;
               leftArmZ = 0.36;
-            } else if (isBird || isSnake) {
+            } else if (hasWings || isSnake) {
               headPitch = 0.16 + swing * 0.28;
             }
           }
@@ -2227,12 +2336,12 @@ export class CreatureRenderer {
           tiltX = 0.2 + combatBounce * 0.06;
           bodyYaw = Math.sin(t * 3.8 + seed) * 0.22;
           bobY += Math.abs(combatBounce) * 0.03;
-          if (!isBird && !isSnake && !isFish && rig.rightArm && rig.leftArm) {
+          if (!hasWings && !isSnake && !isFish && rig.rightArm && rig.leftArm) {
             rightArmX = -1.16 + combatBounce * 0.16;
             rightArmZ = -0.22;
             leftArmX = warStats?.hasShield ? -0.92 : -0.78 - combatBounce * 0.14;
             leftArmZ = warStats?.hasShield ? 0.34 : 0.14;
-          } else if (isBird && rig.leftArm && rig.rightArm) {
+          } else if (hasWings && rig.leftArm && rig.rightArm) {
             leftArmZ = 0.68 + combatBounce * 0.22;
             rightArmZ = -0.68 - combatBounce * 0.22;
           }
@@ -2242,22 +2351,22 @@ export class CreatureRenderer {
       } else if (c.activity === 'socialising') {
         headRoll = Math.sin(t * 2.4 + seed) * 0.16;
         headPitch = Math.sin(t * 3.0 + seed) * 0.08;
-        if (!isBird && rig.leftArm) {
+        if (!hasWings && rig.leftArm) {
           leftArmX = -0.5 + Math.sin(t * 3.6 + seed) * 0.2;
         }
       } else if (c.activity === 'praying') {
         headPitch = 0.26 + Math.sin(t * 1.9 + seed) * 0.06;
-        if (!isBird && rig.leftArm && rig.rightArm) {
+        if (!hasWings && rig.leftArm && rig.rightArm) {
           leftArmX = -0.72;
           rightArmX = -0.72;
         }
-      } else if (c.activity === 'resting') {
+      } else if (isActivelyResting) {
         if (isFish) {
           bobY = -0.04 + Math.sin(t * 1.5 + seed) * 0.018;
           tiltX = 0.04;
           headPitch = 0.05;
         } else {
-          bobY = -0.11;
+          bobY = -0.085 * effectiveScale;
           tiltX = 0.2;
           squashY = 0.94 + Math.sin(t * 1.9 + seed) * 0.018;
           headPitch = 0.25;
@@ -2310,9 +2419,30 @@ export class CreatureRenderer {
 
       // Exact ground-locked inverse kinematics for grounded feet using the frame's final bodyGroup transform
       const isGroundedLegged = Boolean(
-        rig.leftFoot && rig.rightFoot && !isAirborne && !isSwimmingInWater && c.activity !== 'resting',
+        rig.leftFoot && rig.rightFoot && !isAirborne && !isSwimmingInWater && !isActivelyResting,
       );
       if (isGroundedLegged) {
+        // Keep grounded forward torso lean modest so wide tunic skirts never swallow shins into stubs
+        if (c.combatHitTimer <= 0) {
+          rig.tiltX = THREE.MathUtils.clamp(rig.tiltX, -0.32, 0.26);
+        }
+        // Slope-aware foot elevation on hillsides so uphill feet don't bury and downhill feet don't float
+        let slopeFwd = 0;
+        let slopeSide = 0;
+        if (bridgeYAtRig === null) {
+          const norm = this.world.terrain.getNormalAt(rig.root.position.x, rig.root.position.z);
+          if (norm.y > 0.35 && norm.y < 0.96) {
+            const yaw = rig.root.rotation.y;
+            const sinY = Math.sin(yaw);
+            const cosY = Math.cos(yaw);
+            slopeFwd = -(norm.x * sinY + norm.z * cosY) / norm.y;
+            slopeSide = -(norm.x * cosY - norm.z * sinY) / norm.y;
+          }
+        }
+        const footLateral = rig.leftFoot ? Math.abs(rig.leftFoot.position.x) * scaleXZ : 0.14 * scaleXZ;
+        const rollComp = footLateral * Math.sin(rig.tiltZ);
+        const maxSlopeShift = 0.16 * effectiveScale;
+
         // Full unattenuated stride at all walking/strolling/running speeds; ease feet neatly together only when stopping
         const settleT = THREE.MathUtils.clamp(move / 0.25, 0, 1);
         const strideWeight = settleT * settleT * (3 - 2 * settleT);
@@ -2325,6 +2455,17 @@ export class CreatureRenderer {
             : rig.bobY;
 
         if (hopSample) {
+          const hopZWorld = scaleXZ * (rig.baseFootZ + hopSample.zRel * strideWeight);
+          const slopeHopL = THREE.MathUtils.clamp(
+            hopZWorld * slopeFwd - footLateral * slopeSide - rollComp,
+            -maxSlopeShift,
+            maxSlopeShift,
+          );
+          const slopeHopR = THREE.MathUtils.clamp(
+            hopZWorld * slopeFwd + footLateral * slopeSide + rollComp,
+            -maxSlopeShift,
+            maxSlopeShift,
+          );
           const pose = solveGroundedFootTransformInto(
             hopSample.zRel * strideWeight,
             hopSample.yLift * strideWeight,
@@ -2335,13 +2476,26 @@ export class CreatureRenderer {
             scaleY,
             scaleXZ,
             this.footPoseLScratch,
+            slopeHopL,
+          );
+          const poseR = solveGroundedFootTransformInto(
+            hopSample.zRel * strideWeight,
+            hopSample.yLift * strideWeight,
+            pace,
+            rig.baseFootZ,
+            compBobY,
+            rig.tiltX,
+            scaleY,
+            scaleXZ,
+            this.footPoseRScratch,
+            slopeHopR,
           );
           leftFootX = pose.rotX;
-          rightFootX = pose.rotX;
+          rightFootX = poseR.rotX;
           leftFootY = pose.hipY;
-          rightFootY = pose.hipY;
+          rightFootY = poseR.hipY;
           leftFootZ = pose.hipZ;
-          rightFootZ = pose.hipZ;
+          rightFootZ = poseR.hipZ;
         } else {
           const sampleL = sampleFootTrajectoryInto(
             phase,
@@ -2357,6 +2511,18 @@ export class CreatureRenderer {
             strideMetrics.liftHeightLocal,
             this.footSampleRScratch,
           );
+          const zWorldL = scaleXZ * (rig.baseFootZ + sampleL.zRel * strideWeight);
+          const zWorldR = scaleXZ * (rig.baseFootZ + sampleR.zRel * strideWeight);
+          const slopeL = THREE.MathUtils.clamp(
+            zWorldL * slopeFwd - footLateral * slopeSide - rollComp,
+            -maxSlopeShift,
+            maxSlopeShift,
+          );
+          const slopeR = THREE.MathUtils.clamp(
+            zWorldR * slopeFwd + footLateral * slopeSide + rollComp,
+            -maxSlopeShift,
+            maxSlopeShift,
+          );
           const poseL = solveGroundedFootTransformInto(
             sampleL.zRel * strideWeight,
             sampleL.yLift * strideWeight,
@@ -2367,6 +2533,7 @@ export class CreatureRenderer {
             scaleY,
             scaleXZ,
             this.footPoseLScratch,
+            slopeL,
           );
           const poseR = solveGroundedFootTransformInto(
             sampleR.zRel * strideWeight,
@@ -2378,6 +2545,7 @@ export class CreatureRenderer {
             scaleY,
             scaleXZ,
             this.footPoseRScratch,
+            slopeR,
           );
           leftFootX = poseL.rotX;
           rightFootX = poseR.rotX;
@@ -2431,6 +2599,16 @@ export class CreatureRenderer {
       rig.headGroup.scale.setScalar(headScale);
       rig.headGroup.rotation.x = rig.headPitch;
       rig.headGroup.rotation.z = rig.headRoll;
+      if (rig.elderBrow) {
+        rig.elderBrow.visible = c.lifeStage === 'elder';
+      }
+      if (rig.sportSash) {
+        const showSash = c.activity === 'playing_sport' && (c.sportTeam === 'home' || c.sportTeam === 'away');
+        rig.sportSash.visible = showSash;
+        if (showSash) {
+          rig.sportSash.material = c.sportTeam === 'away' ? this.sportAwayMat : this.sportHomeMat;
+        }
+      }
 
       // Playful lively ear twitches!
       if (rig.leftEar && rig.rightEar) {
@@ -2448,7 +2626,7 @@ export class CreatureRenderer {
           rig.tail.rotation.x = Math.sin(phase * 1.4 + seed) * 0.05 * tailAmp;
         } else if (isSwimmingInWater) {
           const tailAmp = 0.3 + 0.7 * move;
-          rig.tail.rotation.y = Math.sin(phase * 1.9 + t * 1.0 + seed) * 0.36 * tailAmp;
+          rig.tail.rotation.y = Math.sin(phase * 1.9 + t + seed) * 0.36 * tailAmp;
           rig.tail.rotation.x = rig.baseTailX + Math.sin(phase * 1.9 + seed) * 0.1 * tailAmp;
         } else if (isSnake) {
           rig.tail.rotation.y = Math.sin(phase * 1.7 + seed) * 0.38 * (0.2 + 0.8 * move);
@@ -2554,7 +2732,8 @@ export class CreatureRenderer {
     const isFrog = species === 'frog';
     const isCrow = species === 'crow';
     const isMagpie = species === 'magpie';
-    const isGlossyBird = isCrow || isMagpie;
+    const isDuck = species === 'duck';
+    const isGlossyBird = isCrow || isMagpie || isDuck;
     const isSnake = species === 'snake';
     const isTurtle = species === 'turtle';
     const isFish = species === 'fish';
@@ -2577,7 +2756,7 @@ export class CreatureRenderer {
       : { bumpMap: fabricBump, bumpScale: 0.045 };
 
     const primarySheen = new THREE.Color(def.primaryColor).lerp(
-      new THREE.Color(isMagpie ? 0x2d7a78 : isCrow ? 0x45588a : 0xf7eee0),
+      new THREE.Color(isDuck ? 0x2ca87a : isMagpie ? 0x2d7a78 : isCrow ? 0x45588a : 0xf7eee0),
       isGlossyBird ? 0.48 : 0.36,
     );
     const secondarySheen = new THREE.Color(def.secondaryColor).lerp(new THREE.Color(0xfff6e8), 0.34);
@@ -2588,9 +2767,9 @@ export class CreatureRenderer {
       ...furDetailPrimary,
       roughness: isFish ? 0.18 : isFrog ? 0.28 : isSnake ? 0.36 : isGlossyBird ? 0.32 : isAquaticMammal ? 0.54 : isTurtle ? 0.66 : isBird ? 0.74 : 0.88,
       metalness: isFish ? 0.14 : isGlossyBird ? 0.15 : 0.0,
-      clearcoat: isFish ? 0.92 : isFrog ? 0.68 : isSnake ? 0.52 : isAquaticMammal ? 0.34 : isTurtle ? 0.12 : 0.0,
-      clearcoatRoughness: isFish ? 0.08 : isFrog ? 0.2 : isSnake ? 0.24 : isAquaticMammal ? 0.28 : isTurtle ? 0.45 : 0.0,
-      iridescence: isFish ? 0.92 : isMagpie ? 0.72 : isCrow ? 0.58 : 0.0,
+      clearcoat: isFish ? 0.92 : isFrog ? 0.68 : isSnake ? 0.52 : isAquaticMammal || isDuck ? 0.34 : isTurtle ? 0.12 : 0.0,
+      clearcoatRoughness: isFish ? 0.08 : isFrog ? 0.2 : isSnake ? 0.24 : isAquaticMammal || isDuck ? 0.28 : isTurtle ? 0.45 : 0.0,
+      iridescence: isFish ? 0.92 : isDuck ? 0.78 : isMagpie ? 0.72 : isCrow ? 0.58 : 0.0,
       iridescenceIOR: isFish ? 1.42 : 1.36,
       sheen: isFrog ? 0.0 : isFish ? 0.22 : isSnake ? 0.14 : isTurtle ? 0.18 : isGlossyBird ? 0.38 : isAquaticMammal ? 0.72 : isBird ? 0.65 : 0.85,
       sheenRoughness: isGlossyBird ? 0.4 : isBird ? 0.48 : 0.62,
@@ -2610,9 +2789,9 @@ export class CreatureRenderer {
     });
     const accent = new THREE.MeshPhysicalMaterial({
       color: def.accentColor,
-      roughness: isTurtle ? 0.42 : isMagpie ? 0.3 : 0.68,
+      roughness: isTurtle ? 0.42 : isDuck ? 0.34 : isMagpie ? 0.3 : 0.68,
       metalness: isMagpie ? 0.16 : 0.0,
-      clearcoat: isTurtle ? 0.46 : isSnake ? 0.42 : 0.0,
+      clearcoat: isTurtle ? 0.46 : isDuck ? 0.42 : isSnake ? 0.42 : 0.0,
       clearcoatRoughness: isTurtle ? 0.28 : 0.26,
       iridescence: isMagpie ? 0.82 : 0.0,
       iridescenceIOR: 1.38,
@@ -2628,6 +2807,7 @@ export class CreatureRenderer {
       sheen: 0.48,
       sheenRoughness: 0.78,
       sheenColor: cloakSheen,
+      side: THREE.DoubleSide,
       ...fabricDetail,
     });
 
@@ -2677,9 +2857,11 @@ export class CreatureRenderer {
       this.ironMat,
       this.crimsonMat,
       this.bowstringMat,
+      this.sportHomeMat,
+      this.sportAwayMat,
       ...this.gore.getWarmupMaterials(),
     ];
-    const archetypes: SpeciesId[] = ['fox', 'owl', 'frog', 'crow', 'magpie', 'snake', 'turtle', 'beaver', 'otter', 'fish'];
+    const archetypes: SpeciesId[] = ['fox', 'owl', 'frog', 'crow', 'magpie', 'snake', 'turtle', 'beaver', 'otter', 'fish', 'duck'];
     for (const sp of archetypes) {
       const set = this.getSpeciesMaterialsById(sp);
       mats.push(set.primary, set.secondary, set.accent, set.cloak);
@@ -2746,8 +2928,8 @@ export class CreatureRenderer {
     return this.cachedGeo(`B:${w}:${h}:${d}`, () => new THREE.BoxGeometry(w, h, d));
   }
 
-  private torusGeo(r: number, t: number, rs: number, ts: number): THREE.TorusGeometry {
-    return this.cachedGeo(`T:${r}:${t}:${rs}:${ts}`, () => new THREE.TorusGeometry(r, t, rs, ts));
+  private torusGeo(r: number, t: number, rs: number, ts: number, arc = Math.PI * 2): THREE.TorusGeometry {
+    return this.cachedGeo(`T:${r}:${t}:${rs}:${ts}:${arc.toFixed(3)}`, () => new THREE.TorusGeometry(r, t, rs, ts, arc));
   }
 
   private capsuleGeo(r: number, l: number, cs: number, rs: number): THREE.CapsuleGeometry {
@@ -2827,6 +3009,7 @@ export class CreatureRenderer {
     };
 
     const isBird = def.silhouette === 'bird' || def.silhouette === 'owl';
+    const isDuck = c.species === 'duck';
     const isFrog = c.species === 'frog';
     const isSnake = c.species === 'snake';
     const isTurtle = c.species === 'turtle';
@@ -2987,15 +3170,17 @@ export class CreatureRenderer {
       addPart(new THREE.Mesh(this.geo.snakeCoil, mats.primary));
     } else {
       const isRabbit = c.species === 'rabbit';
-      const footGeo = isBird
+      const footGeo = isBird && !isDuck
         ? this.geo.birdFoot
-        : isFrog || isTurtle || isBeaver || isOtter
+        : isDuck || isFrog || isTurtle || isBeaver || isOtter
           ? this.geo.webbedFoot
           : isRabbit
             ? this.geo.rabbitFoot
             : this.geo.boot;
       const footMat =
-        c.species === 'pigeon'
+        isDuck
+          ? mats.accent
+          : c.species === 'pigeon'
           ? this.nosePinkMat
           : isFrog || isTurtle
             ? mats.primary
@@ -3017,6 +3202,8 @@ export class CreatureRenderer {
           footMesh.scale.set(1.12, 0.96, 1.05);
         } else if (isFrog) {
           footMesh.scale.set(1.06, 1.0, 1.15);
+        } else if (isDuck) {
+          footMesh.scale.set(1.08, 0.96, 1.16);
         }
         bodyGroup.add(fPivot);
         if (side === -1) leftFoot = fPivot;
@@ -3048,6 +3235,10 @@ export class CreatureRenderer {
           bar.rotation.z = Math.PI / 2;
           bar.position.set(-0.22, 0.018, zOff);
         }
+      } else if (isDuck) {
+        // Glossy iridescent teal-violet mallard speculum wing patch
+        const specL = addPart(new THREE.Mesh(this.boxGeo(0.14, 0.025, 0.13), this.pigeonIridescentMat), lPivot);
+        specL.position.set(-0.18, 0.022, -0.05);
       }
       bodyGroup.add(lPivot);
       leftArm = lPivot;
@@ -3065,6 +3256,9 @@ export class CreatureRenderer {
           bar.rotation.z = Math.PI / 2;
           bar.position.set(0.22, 0.018, zOff);
         }
+      } else if (isDuck) {
+        const specR = addPart(new THREE.Mesh(this.boxGeo(0.14, 0.025, 0.13), this.pigeonIridescentMat), rPivot);
+        specR.position.set(0.18, 0.022, -0.05);
       }
       bodyGroup.add(rPivot);
       rightArm = rPivot;
@@ -3209,6 +3403,58 @@ export class CreatureRenderer {
       bodyGroup.add(tailGroup);
       tail = tailGroup;
       baseTailX = isMagpie ? 0.14 : 0.22;
+    } else if (c.species === 'duck') {
+      // Mallard Duck: broad rounded orange-yellow bill, glossy emerald/hen plumage, crisp white neck collar & curled tail!
+      buildCuteEye(-0.125, 0.048, 0.215, 1.04);
+      buildCuteEye(0.125, 0.048, 0.215, 1.04);
+
+      // Broad flattened mallard duck bill (tapered upper plate + rounded paddle tip + dark bill nail)
+      const billBase = addPart(new THREE.Mesh(this.sphereGeo(0.105, 12, 10), mats.accent), headGroup);
+      billBase.scale.set(1.18, 0.42, 1.75);
+      billBase.position.set(0, -0.028, 0.31);
+      const billTip = addPart(new THREE.Mesh(this.sphereGeo(0.088, 10, 8), mats.accent), headGroup);
+      billTip.scale.set(1.26, 0.34, 1.1);
+      billTip.position.set(0, -0.036, 0.43);
+      const billNail = addPart(new THREE.Mesh(this.sphereGeo(0.026, 8, 6), this.noseBlackMat), headGroup);
+      billNail.scale.set(1.2, 0.55, 0.9);
+      billNail.position.set(0, -0.026, 0.51);
+      const billLower = addPart(new THREE.Mesh(this.sphereGeo(0.082, 10, 8), mats.accent), headGroup);
+      billLower.scale.set(1.02, 0.26, 1.45);
+      billLower.position.set(0, -0.06, 0.32);
+
+      // Crisp white mallard neck collar ring (iconic drake plumage; ~45% show warm speckled hen crown cap)
+      const isDrake = seed <= 0.55;
+      if (isDrake) {
+        const neckRing = addPart(
+          new THREE.Mesh(this.torusGeo(0.175, 0.038, 10, 20), mats.secondary),
+        );
+        neckRing.rotation.x = Math.PI / 2;
+        neckRing.position.set(0, 0.77, 0.035);
+      } else {
+        // Warm cream-speckled hen cheek patches & forehead band
+        for (const sx of [-0.11, 0.11]) {
+          const cheek = addPart(new THREE.Mesh(this.sphereGeo(0.125, 10, 8), mats.secondary), headGroup);
+          cheek.scale.set(0.92, 0.82, 1.05);
+          cheek.position.set(sx, -0.03, 0.14);
+        }
+      }
+
+      // Plump cream-chestnut mallard breast
+      chestBib.scale.set(1.18, 1.08, 1.08);
+      chestBib.position.set(0, 0.56, 0.155);
+
+      // Upturned mallard tail feathers + signature curled drake tail curl
+      const tailGroup = new THREE.Group();
+      tailGroup.position.set(0, 0.28, -0.26);
+      addPart(new THREE.Mesh(this.geo.birdTail, mats.secondary), tailGroup);
+      if (isDrake) {
+        const curl = addPart(new THREE.Mesh(this.torusGeo(0.055, 0.02, 7, 12, Math.PI * 1.35), mats.primary), tailGroup);
+        curl.rotation.y = Math.PI / 2;
+        curl.position.set(0, 0.075, -0.15);
+      }
+      bodyGroup.add(tailGroup);
+      tail = tailGroup;
+      baseTailX = 0.28;
     } else if (c.species === 'rabbit') {
       // Fluffy cream cheek puffs & snout
       for (const sx of [-0.11, 0.11]) {
@@ -4322,6 +4568,33 @@ export class CreatureRenderer {
       sprig.position.set(-0.18, 0.18, 0.12);
     }
 
+    // Subtle silver-frosted elder brow tufts revealed naturally once a creature reaches elderhood
+    let elderBrow: THREE.Group | undefined;
+    if (!isFish) {
+      elderBrow = new THREE.Group();
+      const browZ = isBird ? 0.17 : 0.21;
+      const browY = 0.085;
+      for (const side of [-1, 1]) {
+        const tuft = addPart(new THREE.Mesh(this.sphereGeo(0.036, 7, 6), this.beaverToothMat), elderBrow);
+        tuft.scale.set(1.55, 0.55, 0.7);
+        tuft.position.set(side * 0.075, browY, browZ);
+        tuft.rotation.z = -side * 0.22;
+      }
+      elderBrow.visible = c.lifeStage === 'elder';
+      headGroup.add(elderBrow);
+    }
+
+    // Team sash shown when competing in Meadow Acorn-Ball, River Regatta, or Village Footraces
+    let sportSash: THREE.Mesh | undefined;
+    if (!isFish) {
+      sportSash = addPart(new THREE.Mesh(this.torusGeo(0.28, 0.036, 7, 18), this.sportHomeMat));
+      sportSash.position.set(0, 0.56, 0.01);
+      sportSash.rotation.set(Math.PI * 0.34, 0, 0.58);
+      if (isBear) sportSash.scale.set(1.22, 1.15, 1.18);
+      else if (isStout) sportSash.scale.set(1.14, 1.08, 1.12);
+      sportSash.visible = false;
+    }
+
     let swimRipple: THREE.Mesh | undefined;
     if (def.aquatic) {
       swimRipple = new THREE.Mesh(this.geo.swimRipple, this.swimRippleMat);
@@ -4346,6 +4619,8 @@ export class CreatureRenderer {
       guardStaticGear,
       idleBuilderMallet,
       pioneerPack,
+      elderBrow,
+      sportSash,
       seedPhase: seed * Math.PI * 2,
       baseLeftEarZ,
       baseRightEarZ,

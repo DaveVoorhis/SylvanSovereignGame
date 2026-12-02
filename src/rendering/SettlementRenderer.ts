@@ -2175,7 +2175,7 @@ export class SettlementRenderer {
       addChimneySmoke(-1.2, 5.18, -0.7);
 
       const door = tag(new THREE.Mesh(new THREE.BoxGeometry(0.88, 1.25, 0.14), this.doorMat));
-      door.position.set(0, 0.85, 1.38);
+      door.position.set(0, 1.07, 1.35);
       for (const bx of [-1.42, -1.04]) {
         const barrel = tag(new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.56, 12), this.darkTimberMat));
         barrel.position.set(bx, 0.5, 1.72);
@@ -2983,12 +2983,12 @@ export class SettlementRenderer {
     } else if (adaptation === 'mountain_stone') {
       // Deep buttressed granite retaining terrace so hillside stone-holds never float on mountain slopes
       // Positioned with top at y = 0.03 so it never z-fights with levelingPad (y = 0.10) or front steps (y = 0.23)
-      const retaining = tag(new THREE.Mesh(new THREE.CylinderGeometry(fpR * 1.15, fpR * 1.32, 1.38, 12), this.graniteMat));
-      retaining.position.y = -0.66;
+      const retaining = tag(new THREE.Mesh(new THREE.CylinderGeometry(fpR * 0.96, fpR * 1.06, 1.56, 12), this.graniteMat));
+      retaining.position.y = -0.75;
       for (let i = 0; i < 4; i++) {
         const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
         const buttress = tag(new THREE.Mesh(new THREE.BoxGeometry(0.42, 1.15, 0.55), this.graniteMat));
-        buttress.position.set(Math.cos(a) * fpR * 0.98, 0.28, Math.sin(a) * fpR * 0.98);
+        buttress.position.set(Math.cos(a) * fpR * 0.88, 0.28, Math.sin(a) * fpR * 0.88);
         buttress.rotation.y = -a;
         buttress.rotation.x = 0.14;
       }

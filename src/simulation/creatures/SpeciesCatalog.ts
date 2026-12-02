@@ -656,9 +656,65 @@ export const SPECIES_CATALOG: Record<SpeciesId, SpeciesDefinition> = {
     silhouette: 'fish',
     lore: 'Shimmering iridescent river koi who tend coral-glass sanctuaries, gather water-pearls, and guide lantern parades along woodland streams.',
   },
+  duck: {
+    id: 'duck',
+    displayName: 'Mallard Duck',
+    pluralName: 'Mallard Ducks',
+    youngSingular: 'duckling',
+    youngPlural: 'ducklings',
+    litterSizeRange: [3, 5],
+    locomotion: 'swim',
+    amphibious: true,
+    aerial: false,
+    aquatic: true,
+    strictlyAquatic: false,
+    bodyScale: 0.9,
+    baseSpeed: 3.9,
+    maxHealth: 86,
+    strength: 11,
+    sociability: 0.94,
+    tradeAffinity: 0.84,
+    buildSkill: 0.82,
+    courage: 0.68,
+    primaryColor: 0x175a3c,
+    secondaryColor: 0xe6dccb,
+    accentColor: 0xe69422,
+    cloakColor: 0x2c5c52,
+    silhouette: 'bird',
+    lore: 'Cheerful iridescent-crowned waterfowl who paddle along winding rivers, waddle through reed markets, and lead lively pond regattas.',
+  },
 };
 
 export const ALL_SPECIES_IDS = Object.keys(SPECIES_CATALOG) as SpeciesId[];
+
+/** Species-tailored natural lifespans (in simulation days) reflecting woodland biology at game scale. */
+export const SPECIES_BASE_LIFESPAN_DAYS: Record<SpeciesId, number> = {
+  mouse: 17,
+  rat: 18,
+  sparrow: 19,
+  robin: 20,
+  frog: 20,
+  weasel: 21,
+  squirrel: 22,
+  rabbit: 22,
+  hedgehog: 23,
+  pigeon: 23,
+  magpie: 24,
+  crow: 26,
+  fish: 25,
+  duck: 24,
+  snake: 26,
+  cat: 27,
+  raccoon: 26,
+  fox: 26,
+  otter: 27,
+  beaver: 28,
+  badger: 29,
+  wolf: 28,
+  owl: 30,
+  bear: 34,
+  turtle: 42,
+};
 
 const FIRST_NAMES = [
   'Bramble', 'Pip', 'Rowan', 'Thistle', 'Hazel', 'Clover', 'Alder', 'Mallow',
@@ -667,13 +723,14 @@ const FIRST_NAMES = [
   'Sylva', 'Gorse', 'Maple', 'Fern', 'Kestrel', 'Acorn', 'Rye', 'Oakhart',
   'Beryl', 'Pipkin', 'Tallow', 'Reed', 'Yarrow', 'Cress', 'Ember', 'Nutmeg',
   'Ripple', 'Koi', 'Brook', 'Lilly', 'Eddy', 'Coral',
+  'Drake', 'Puddle', 'Quill', 'Mallard', 'Teal', 'Dabble',
 ];
 
 const SURNAMES = [
   'Burrow', 'Feather', 'Tail', 'Whisker', 'Hollow', 'Brook', 'Bark', 'Thorn',
   'Dewdrop', 'Mossback', 'Quill', 'Puddle', 'Bough', 'Trotter', 'Flint', 'Grove',
   'Meadows', 'Claw', 'Sprig', 'Lantern', 'Root', 'Bracken', 'Hearth', 'Wing',
-  'Damkeeper', 'Lilypad', 'Riverfin', 'Waterwheel',
+  'Damkeeper', 'Lilypad', 'Riverfin', 'Waterwheel', 'Webfoot', 'Pondcrest',
 ];
 
 export function generateCreatureName(nextRand: () => number): string {

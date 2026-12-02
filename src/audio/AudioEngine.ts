@@ -421,7 +421,8 @@ export class AudioEngine {
       ev.kind === 'trade' ||
       ev.kind === 'pray' ||
       ev.kind === 'birth' ||
-      ev.kind === 'court'
+      ev.kind === 'court' ||
+      ev.kind === 'sport'
     ) {
       this.voices.playInteractionFoley(ev.kind, spatial.gain * 0.65, spatial.pan);
     }

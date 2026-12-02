@@ -1128,8 +1128,8 @@ export class FloraRenderer {
             }
             rocks.setColorAt(i * 2, tint);
 
-            const px = r.x + Math.cos(r.rotation) * r.scale * 0.95;
-            const pz = r.z + Math.sin(r.rotation) * r.scale * 0.95;
+            const px = r.x + Math.cos(r.rotation) * r.scale * 0.65;
+            const pz = r.z + Math.sin(r.rotation) * r.scale * 0.65;
             const py = world.terrain.getHeightAt(px, pz);
             dummy.position.set(px, py + 0.08 * r.scale, pz);
             dummy.rotation.set(0.15, r.rotation + 1.4, 0.1);
@@ -1186,8 +1186,8 @@ export class FloraRenderer {
             crags.setMatrixAt(ci * 2, dummy.matrix);
             crags.setColorAt(ci * 2, tint);
 
-            const px = r.x + Math.cos(r.rotation + 0.9) * r.scale * 1.15;
-            const pz = r.z + Math.sin(r.rotation + 0.9) * r.scale * 1.15;
+            const px = r.x + Math.cos(r.rotation + 0.9) * r.scale * 0.68;
+            const pz = r.z + Math.sin(r.rotation + 0.9) * r.scale * 0.68;
             const py = world.terrain.getHeightAt(px, pz);
             dummy.position.set(px, py - 0.08 * r.scale, pz);
             dummy.rotation.set(0.22, r.rotation + 1.6, -0.18);
@@ -2006,8 +2006,7 @@ export class FloraRenderer {
       for (let i = 0; i < bridges.length; i++) {
         if (isPointNearBridge(bridges[i], tree.x, tree.z, 1.8)) return true;
       }
-      if (this.world.isPointInHabitatScar(tree.x, tree.z)) return true;
-      return false;
+      return this.world.isPointInHabitatScar(tree.x, tree.z);
     };
 
     for (const group of this.clearableTreeGroups) {
