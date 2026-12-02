@@ -308,7 +308,7 @@ export class GameEngine {
             const yaw = c.heading;
             const camX = c.x - Math.sin(yaw) * 7.5;
             const camZ = c.z - Math.cos(yaw) * 7.5;
-            const terrainAtCam = this.world.terrain.getHeightAt(camX, camZ);
+            const terrainAtCam = this.world.terrain.getRenderedSurfaceHeightAt(camX, camZ);
             const waterLevel = this.world.getEffectiveWaterLevel();
             const camY = Math.max(c.y + 3.6, terrainAtCam + 2.0, waterLevel + 1.8);
             this.sceneManager.cameraController.follow(followProvider, { x: camX, y: camY, z: camZ });
@@ -690,7 +690,10 @@ export class GameEngine {
         const door = getBuildingDoorTransform(b);
         const camX = door.doorX + door.normalX * 6.4 - door.normalZ * 2.1;
         const camZ = door.doorZ + door.normalZ * 6.4 + door.normalX * 2.1;
-        const groundAtCam = Math.max(waterLevel, this.world.terrain.getHeightAt(camX, camZ));
+        const groundAtCam = Math.max(
+          waterLevel,
+          this.world.terrain.getRenderedSurfaceHeightAt(camX, camZ),
+        );
         const camY = Math.max(groundAtCam + 2.2, b.groundY + 3.4);
         const scratch = this.povShelteredScratch;
         scratch.cameraX = camX;

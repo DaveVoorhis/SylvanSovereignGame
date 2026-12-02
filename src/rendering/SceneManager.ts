@@ -312,6 +312,9 @@ export class SceneManager {
   ): Promise<void> {
     const q = QUALITY_PRESETS[this.quality];
     this.cameraController.setWorldSize(world.config.worldSize);
+    this.cameraController.setTerrainHeightProvider((x, z) =>
+      world.terrain.getRenderedSurfaceHeightAt(x, z),
+    );
 
     if (!this.textures || this.loadedTextureResolution !== q.textureResolution) {
       this.textures?.dispose();
@@ -407,6 +410,7 @@ export class SceneManager {
       this.cameraController.controls.target.set(founding.center.x, founding.groundY + 1.6, founding.center.z);
       this.camera.position.set(founding.center.x + 14, founding.groundY + 18, founding.center.z + 30);
       this.cameraController.controls.update();
+      this.cameraController.enforceGroundClearance();
     } else {
       this.cameraController.flyTo(founding.center, founding.groundY + 1.6, 34);
     }
@@ -446,8 +450,10 @@ export class SceneManager {
         ? 0.12
         : isPov
           ? 0.22
-          : THREE.MathUtils.clamp(focusDistance * 0.012, 0.22, 6.0);
-      if (Math.abs(this.camera.near - targetNear) > 0.02) {
+          : this.cameraController.computeSafeNearPlane(
+              THREE.MathUtils.clamp(focusDistance * 0.012, 0.22, 6.0),
+            );
+      if (targetNear < this.camera.near - 0.005 || Math.abs(this.camera.near - targetNear) > 0.02) {
         this.camera.near = targetNear;
         this.camera.updateProjectionMatrix();
       }
@@ -514,6 +520,9 @@ export class SceneManager {
   private buildWorldScene(world: WorldState): void {
     const q = QUALITY_PRESETS[this.quality];
     this.cameraController.setWorldSize(world.config.worldSize);
+    this.cameraController.setTerrainHeightProvider((x, z) =>
+      world.terrain.getRenderedSurfaceHeightAt(x, z),
+    );
     if (!this.textures || this.loadedTextureResolution !== q.textureResolution) {
       this.textures?.dispose();
       this.textures = createTextureLibrary(q.textureResolution);

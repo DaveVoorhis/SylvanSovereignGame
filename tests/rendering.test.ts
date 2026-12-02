@@ -3069,4 +3069,246 @@ describe('High-Resolution Whimsical Procedural Models', () => {
       dummyEnvTex.dispose();
     }
   });
+
+  it('never allows low cinematic drift, panning, flyTo, or sheltered POV to pierce mountainous terrain or near-plane frustum', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 42197,
+      initialSettlements: 1,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 2,
+    });
+
+    const hadWindow = 'window' in globalThis;
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    const windowListeners = new Map<string, Set<(e: unknown) => void>>();
+    const fakeWindow = {
+      addEventListener: (type: string, cb: (e: unknown) => void) => {
+        let set = windowListeners.get(type);
+        if (!set) {
+          set = new Set();
+          windowListeners.set(type, set);
+        }
+        set.add(cb);
+      },
+      removeEventListener: (type: string, cb: (e: unknown) => void) => {
+        windowListeners.get(type)?.delete(cb);
+      },
+    };
+    if (!hadWindow) {
+      (globalThis as { window?: unknown }).window = fakeWindow;
+    }
+    const fakeDom = {
+      style: { touchAction: '' },
+      clientWidth: 1280,
+      clientHeight: 720,
+      ownerDocument: {
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        pointerLockElement: null,
+      },
+      getRootNode: () => ({
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      setPointerCapture: () => {},
+      releasePointerCapture: () => {},
+    } as unknown as HTMLElement;
+
+    const assertNearPlaneClearsSurface = (
+      cam: THREE.PerspectiveCamera,
+      nearDist: number,
+      surfaceAt: (x: number, z: number) => number,
+    ): void => {
+      cam.updateMatrixWorld();
+      const right = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0).normalize();
+      const up = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1).normalize();
+      const fwd = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 2).negate().normalize();
+      const halfH = nearDist * Math.tan(THREE.MathUtils.degToRad(cam.fov * 0.5));
+      const halfW = halfH * cam.aspect;
+      const center = cam.position.clone().addScaledVector(fwd, nearDist);
+      const corners = [
+        center.clone(),
+        center.clone().addScaledVector(right, -halfW).addScaledVector(up, -halfH),
+        center.clone().addScaledVector(right, halfW).addScaledVector(up, -halfH),
+        center.clone().addScaledVector(right, -halfW).addScaledVector(up, halfH),
+        center.clone().addScaledVector(right, halfW).addScaledVector(up, halfH),
+      ];
+      for (const pt of corners) {
+        expect(pt.y).toBeGreaterThan(surfaceAt(pt.x, pt.z));
+      }
+    };
+
+    try {
+      const surfaceAt = (x: number, z: number) => world.terrain.getRenderedSurfaceHeightAt(x, z);
+      const camera = new THREE.PerspectiveCamera(46, 16 / 9, 0.22, 16000);
+      const controller = new CameraController(camera, fakeDom);
+      controller.setWorldSize(world.config.worldSize);
+      controller.setTerrainHeightProvider(surfaceAt);
+
+      // 1. Find a real alpine foothill anchor where orbiting 55m away crosses a steep rising mountainside
+      let mountainAnchor = { x: 0, z: -260, groundY: surfaceAt(0, -260) };
+      let bestRelief = -Infinity;
+      for (let z = -340; z <= -160; z += 20) {
+        for (let x = -180; x <= 180; x += 30) {
+          const centerY = surfaceAt(x, z);
+          const uphillY = surfaceAt(x, z - 55);
+          const downhillY = surfaceAt(x, z + 55);
+          const relief = uphillY - centerY;
+          if (relief > bestRelief && downhillY < centerY + 4) {
+            bestRelief = relief;
+            mountainAnchor = { x, z, groundY: centerY };
+          }
+        }
+      }
+      expect(bestRelief).toBeGreaterThan(12);
+
+      // Start very low on the downhill side (+Z) and run a full 360+ degree cinematic drift
+      const startDist = 55;
+      const startPhi = controller.controls.maxPolarAngle - 0.02;
+      controller.setWorldViewState({
+        target: { x: mountainAnchor.x, y: mountainAnchor.groundY + 1.2, z: mountainAnchor.z },
+        position: {
+          x: mountainAnchor.x,
+          y: mountainAnchor.groundY + 1.2 + startDist * Math.cos(startPhi),
+          z: mountainAnchor.z + startDist * Math.sin(startPhi),
+        },
+        cinematicDrift: true,
+      });
+
+      let maxOrbitDist = 0;
+      let minClearance = Infinity;
+      let climbedOverMountain = false;
+      let returnedLowAfterRidge = false;
+      const initialCamY = camera.position.y;
+
+      // Full 360° drift: 2*PI / 0.085 ≈ 74s -> 1500 steps at dt=0.055s (~82.5s)
+      for (let i = 0; i < 1500; i++) {
+        controller.update(0.055);
+        const camGround = surfaceAt(camera.position.x, camera.position.z);
+        const clearance = camera.position.y - camGround;
+        minClearance = Math.min(minClearance, clearance);
+        expect(clearance).toBeGreaterThanOrEqual(1.55);
+
+        const tgtGround = surfaceAt(controller.controls.target.x, controller.controls.target.z);
+        expect(controller.controls.target.y).toBeGreaterThanOrEqual(tgtGround + 0.3);
+
+        const focusDist = controller.getFocusDistance();
+        maxOrbitDist = Math.max(maxOrbitDist, focusDist);
+        const desiredNear = THREE.MathUtils.clamp(focusDist * 0.012, 0.22, 6.0);
+        const safeNear = controller.computeSafeNearPlane(desiredNear);
+        assertNearPlaneClearsSurface(camera, safeNear, surfaceAt);
+
+        if (camera.position.y > initialCamY + 10) {
+          climbedOverMountain = true;
+        }
+        if (climbedOverMountain && i > 1100 && camera.position.y < initialCamY + 4) {
+          returnedLowAfterRidge = true;
+        }
+      }
+
+      expect(climbedOverMountain).toBe(true);
+      expect(returnedLowAfterRidge).toBe(true);
+      expect(minClearance).toBeGreaterThanOrEqual(1.55);
+      // Preserving sphere radius prevents runaway zoom-out over mountain passes
+      expect(maxOrbitDist).toBeLessThan(startDist + 18);
+
+      // 2. Zoomed-out camera looking past a steep alpine ridge 4m ahead tightens near plane cleanly
+      const ridgeInFront = (_x: number, z: number) => (z < -4 && z > -40 ? 68 : 0);
+      controller.setTerrainHeightProvider(ridgeInFront);
+      controller.cinematicDrift = false;
+      controller.setWorldViewState({
+        target: { x: 0, y: 10, z: -400 },
+        position: { x: 0, y: 52, z: 0 },
+      });
+      // Ridge face is 4m ahead along -Z, so a 6.0m overview near plane must shrink in front of it
+      const tightNear = controller.computeSafeNearPlane(6.0);
+      expect(tightNear).toBeLessThan(3.8);
+      expect(tightNear).toBeGreaterThanOrEqual(0.22);
+      assertNearPlaneClearsSurface(camera, tightNear, ridgeInFront);
+
+      // High above flat terrain, overview near plane keeps full 6.0m depth precision
+      controller.setWorldViewState({
+        target: { x: 0, y: 10, z: 0 },
+        position: { x: 0, y: 180, z: 320 },
+      });
+      expect(controller.computeSafeNearPlane(6.0)).toBeCloseTo(6.0, 3);
+
+      // 3. Underground saved view & flyTo into a steep cliff both resolve cleanly above terrain
+      const steepSlope = (_x: number, z: number) => Math.max(0, -z * 1.4);
+      controller.setTerrainHeightProvider(steepSlope);
+      controller.setWorldViewState({
+        target: { x: 0, y: -50, z: -40 },
+        position: { x: 0, y: -60, z: -55 },
+      });
+      expect(controller.controls.target.y).toBeGreaterThanOrEqual(steepSlope(0, -40) + 0.34);
+      expect(camera.position.y).toBeGreaterThanOrEqual(
+        steepSlope(camera.position.x, camera.position.z) + 1.55,
+      );
+
+      controller.flyTo({ x: 0, z: -30 }, 0, 20);
+      for (let i = 0; i < 80; i++) {
+        controller.update(0.05);
+        expect(camera.position.y).toBeGreaterThanOrEqual(
+          steepSlope(camera.position.x, camera.position.z) + 1.55,
+        );
+      }
+
+      // 4. Sheltered Creature POV orbited uphill into a steep hillside never pierces terrain
+      controller.enterCreaturePov(() => ({
+        x: 0,
+        y: steepSlope(0, -10),
+        z: -10,
+        heading: 0,
+        eyeHeight: 0.9,
+        bobOffset: 0,
+        alive: true,
+        shelteredView: {
+          cameraX: 0,
+          cameraY: steepSlope(0, -10) + 2.0,
+          cameraZ: -20, // deep inside the rising slope (steepSlope = 28 while cameraY = 16)
+          lookAtX: 0,
+          lookAtY: steepSlope(0, -10) + 1.2,
+          lookAtZ: -10,
+        },
+      }));
+      for (let i = 0; i < 20; i++) {
+        controller.update(0.05);
+        expect(camera.position.y).toBeGreaterThan(
+          steepSlope(camera.position.x, camera.position.z) + 0.8,
+        );
+      }
+
+      // 5. WASD panning straight uphill smoothly climbs the mountainside without piercing
+      controller.exitCreaturePov(false);
+      controller.setWorldViewState({
+        target: { x: 0, y: 2, z: 10 },
+        position: { x: 0, y: 6, z: 24 },
+      });
+      for (const cb of windowListeners.get('keydown') ?? []) {
+        cb({ code: 'KeyW' });
+      }
+      for (let i = 0; i < 40; i++) {
+        controller.update(0.05);
+        expect(controller.controls.target.y).toBeGreaterThanOrEqual(
+          steepSlope(controller.controls.target.x, controller.controls.target.z) + 0.34,
+        );
+        expect(camera.position.y).toBeGreaterThanOrEqual(
+          steepSlope(camera.position.x, camera.position.z) + 1.55,
+        );
+      }
+      for (const cb of windowListeners.get('keyup') ?? []) {
+        cb({ code: 'KeyW' });
+      }
+
+      controller.dispose();
+    } finally {
+      if (!hadWindow) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = prevWindow;
+      }
+    }
+  });
 });
