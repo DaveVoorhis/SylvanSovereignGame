@@ -3006,4 +3006,67 @@ describe('High-Resolution Whimsical Procedural Models', () => {
       }
     }
   });
+
+  it('illuminates nights with a visible moon arc, aligned moonbeam direction, and readable moonlit lighting', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 90125,
+      initialSettlements: 1,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 4,
+    });
+    world.weather = 'clear';
+
+    const atmoScene = new THREE.Scene();
+    const dummyRenderer = {
+      capabilities: { isWebGL2: true },
+      compile: () => {},
+      getRenderTarget: () => null,
+      setRenderTarget: () => {},
+    } as unknown as THREE.WebGLRenderer;
+    const dummyEnvTex = new THREE.DataTexture(new Uint8Array([128, 128, 128, 255]), 1, 1);
+    const pmremSpy = vi
+      .spyOn(THREE.PMREMGenerator.prototype, 'fromScene')
+      .mockReturnValue({ texture: dummyEnvTex, dispose: () => {} } as unknown as THREE.WebGLRenderTarget);
+
+    try {
+      const atmo = new AtmosphereSystem(atmoScene, dummyRenderer, 512);
+      const camera = new THREE.PerspectiveCamera(50, 1.6, 0.1, 500);
+      camera.position.set(0, 16, 28);
+
+      const skyMesh = atmoScene.children.find(
+        (obj): obj is THREE.Mesh => obj instanceof THREE.Mesh && obj.material instanceof THREE.ShaderMaterial,
+      );
+      expect(skyMesh).toBeDefined();
+      const skyMat = skyMesh!.material as THREE.ShaderMaterial;
+      expect(skyMat.uniforms.uMoonDirection).toBeDefined();
+      expect(skyMat.uniforms.uMoonIntensity).toBeDefined();
+      expect(skyMat.fragmentShader).toContain('uMoonDirection');
+
+      // Midday: bright sunlight, moon hidden
+      world.timeOfDay = 0.5;
+      atmo.update(world, 0.05, camera, new THREE.Vector3(0, 2, 0));
+      expect(atmo.getSkyLightingState().daylight).toBeCloseTo(1, 3);
+      expect(skyMat.uniforms.uMoonIntensity.value).toBeCloseTo(0, 3);
+      expect(atmo.sunLight.intensity).toBeGreaterThan(3.0);
+
+      // Midnight: visible high moon, aligned directional moonbeam, legible nocturnal lighting
+      world.timeOfDay = 0.0;
+      atmo.update(world, 0.05, camera, new THREE.Vector3(0, 2, 0));
+      const nightSky = atmo.getSkyLightingState();
+      const moonDir = skyMat.uniforms.uMoonDirection.value as THREE.Vector3;
+      expect(nightSky.daylight).toBeCloseTo(0, 3);
+      expect(moonDir.y).toBeGreaterThan(0.7);
+      expect(skyMat.uniforms.uMoonIntensity.value).toBeGreaterThan(0.9);
+      expect(nightSky.sunDirection.dot(moonDir)).toBeGreaterThan(0.99);
+      expect(atmo.sunLight.intensity).toBeGreaterThan(1.0);
+      expect(atmo.sunLight.intensity).toBeLessThan(1.6);
+      expect(atmo.hemiLight.intensity).toBeGreaterThanOrEqual(0.4);
+      expect(atmo.ambientLight.intensity).toBeGreaterThanOrEqual(0.12);
+
+      atmo.dispose();
+    } finally {
+      pmremSpy.mockRestore();
+      dummyEnvTex.dispose();
+    }
+  });
 });

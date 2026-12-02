@@ -58,6 +58,13 @@ interface SettlementOptionNodes {
   lastSelected: boolean | null;
 }
 
+interface SportPillNodes {
+  readonly button: HTMLButtonElement;
+  readonly iconEl: HTMLElement;
+  readonly textEl: HTMLElement;
+  readonly center: Vec2;
+}
+
 const SEASON_ICONS: Record<Season, string> = {
   spring: '🌸',
   summer: '☀️',
@@ -149,9 +156,12 @@ export class TopBar {
   private readonly eventBadgeEl: HTMLButtonElement;
   private readonly eventIconEl: HTMLElement;
   private readonly eventTextEl: HTMLElement;
+  private readonly sportPillsEl: HTMLElement;
+  private readonly sportPills = new Map<string, SportPillNodes>();
+  private readonly activeSportMatchIds = new Set<string>();
+  private lastSportPillsHidden = true;
   private activeSelection: SelectionTarget = null;
   private activeEventSettlementIds: string[] = [];
-  private activeEventFocus: { pos: Vec2; distance?: number } | null = null;
   private eventTooltipClosed = '';
   private eventTooltipOpen = '';
   private lastInCreaturePov = false;
@@ -564,18 +574,10 @@ export class TopBar {
     this.eventPill = bindDialogPill({
       button: this.eventBadgeEl,
       isOpen: () =>
-        this.activeEventFocus === null &&
         this.activeEventSettlementIds.length > 0 &&
         this.activeSelection?.kind === 'settlement' &&
         this.activeEventSettlementIds.includes(this.activeSelection.id),
       open: () => {
-        if (this.activeEventFocus) {
-          this.callbacks.onFocusPosition(
-            this.activeEventFocus.pos,
-            this.activeEventFocus.distance,
-          );
-          return;
-        }
         const targetId = this.activeEventSettlementIds[0];
         if (targetId) {
           this.callbacks.onFocusSettlement(targetId);
@@ -584,6 +586,9 @@ export class TopBar {
       close: () => this.callbacks.onCloseInspector(),
       getTitle: (open) => (open ? this.eventTooltipOpen : this.eventTooltipClosed),
     });
+
+    this.sportPillsEl = document.createElement('div');
+    this.sportPillsEl.className = 'sport-pills-group is-hidden';
 
     const panelGroup = document.createElement('div');
     panelGroup.className = 'panel-toggle-group';
@@ -613,7 +618,7 @@ export class TopBar {
     });
 
     panelGroup.append(this.deityBtn, this.chronicleBtn);
-    eventSlot.append(this.deityEventBadgeEl, this.eventBadgeEl, panelGroup);
+    eventSlot.append(this.deityEventBadgeEl, this.eventBadgeEl, this.sportPillsEl, panelGroup);
 
     subRow.append(this.villageDropdownEl, eventSlot);
     this.element.append(mainRow, subRow);
@@ -861,7 +866,6 @@ export class TopBar {
     const activeLocals = world.festivals.activeCelebrations.filter((c) => c.scope === 'local');
 
     let nextTargets: string[] = [];
-    let nextFocus: { pos: Vec2; distance?: number } | null = null;
     let nextEventBadgeClass: string;
 
     if (nationalHoliday) {
@@ -914,24 +918,6 @@ export class TopBar {
         : 'Village celebration underway — Click to close inspector';
       this.setTextIfChanged(this.eventIconEl, primaryLocal?.icon ?? '🎉');
       this.setTextIfChanged(this.eventTextEl, `${celebratingCount} Celebrating`);
-    } else if (world.sports.activeMatches.length > 0) {
-      const primaryMatch = world.sports.activeMatches[0];
-      nextFocus = {
-        pos: { x: primaryMatch.center.x, z: primaryMatch.center.z },
-        distance: SPORT_FOCUS_DISTANCE,
-      };
-      nextEventBadgeClass = 'scope-sports';
-      const scoreTag =
-        primaryMatch.discipline === 'acorn_ball'
-          ? ` (${primaryMatch.homeScore}–${primaryMatch.awayScore})`
-          : '';
-      this.eventTooltipClosed = `${primaryMatch.name}${scoreTag} — Click to go to the games`;
-      this.eventTooltipOpen = this.eventTooltipClosed;
-      this.setTextIfChanged(this.eventIconEl, primaryMatch.icon);
-      this.setTextIfChanged(
-        this.eventTextEl,
-        `${primaryMatch.name}${scoreTag}`,
-      );
     } else {
       nextEventBadgeClass = 'is-idle';
       this.eventTooltipClosed = '';
@@ -945,11 +931,46 @@ export class TopBar {
     }
 
     this.activeEventSettlementIds = nextTargets;
-    this.activeEventFocus = nextFocus;
-    const nextEventDisabled = nextTargets.length === 0 && nextFocus === null;
+    const nextEventDisabled = nextTargets.length === 0;
     if (this.lastEventBadgeDisabled !== nextEventDisabled) {
       this.lastEventBadgeDisabled = nextEventDisabled;
       this.eventBadgeEl.disabled = nextEventDisabled;
+    }
+
+    // 4b. Dedicated Sports Match Pills (all active matches stay visible alongside celebrations)
+    const activeMatchIds = this.activeSportMatchIds;
+    activeMatchIds.clear();
+    for (const match of world.sports.activeMatches) {
+      activeMatchIds.add(match.id);
+      let nodes = this.sportPills.get(match.id);
+      if (!nodes) {
+        nodes = this.createSportPill(match.id, match.center);
+        this.sportPills.set(match.id, nodes);
+        this.sportPillsEl.appendChild(nodes.button);
+      } else {
+        nodes.center.x = match.center.x;
+        nodes.center.z = match.center.z;
+      }
+      const scoreTag =
+        match.discipline === 'acorn_ball' ? ` (${match.homeScore}–${match.awayScore})` : '';
+      const label = `${match.name}${scoreTag}`;
+      const title = `${label} — Click to go to the games`;
+      this.setTextIfChanged(nodes.iconEl, match.icon);
+      this.setTextIfChanged(nodes.textEl, label);
+      if (nodes.button.title !== title) nodes.button.title = title;
+    }
+    for (const [matchId, nodes] of this.sportPills) {
+      if (!activeMatchIds.has(matchId)) {
+        if (typeof nodes.button.remove === 'function') {
+          nodes.button.remove();
+        }
+        this.sportPills.delete(matchId);
+      }
+    }
+    const hideSportPills = this.sportPills.size === 0;
+    if (this.lastSportPillsHidden !== hideSportPills) {
+      this.lastSportPillsHidden = hideSportPills;
+      this.sportPillsEl.classList.toggle('is-hidden', hideSportPills);
     }
 
     // 5. Reconcile village dropdown options in-place by settlement.id (preserves hover & DOM stability)
@@ -1179,10 +1200,45 @@ export class TopBar {
     this.chroniclePill.dispose();
     this.savePill.dispose();
     this.eventPill.dispose();
+    for (const nodes of this.sportPills.values()) {
+      if (typeof nodes.button.remove === 'function') {
+        nodes.button.remove();
+      }
+    }
+    this.sportPills.clear();
     for (const nodes of this.settlementOptions.values()) {
       nodes.pillHandle.dispose();
     }
     this.settlementOptions.clear();
+  }
+
+  private createSportPill(matchId: string, center: Vec2): SportPillNodes {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'celebration-pill scope-sports';
+    button.dataset.matchId = matchId;
+
+    const iconEl = document.createElement('span');
+    iconEl.className = 'cel-slot-icon';
+
+    const textEl = document.createElement('span');
+    textEl.className = 'cel-slot-text';
+
+    button.append(iconEl, textEl);
+
+    const nodes: SportPillNodes = {
+      button,
+      iconEl,
+      textEl,
+      center: { x: center.x, z: center.z },
+    };
+    button.addEventListener('click', () => {
+      this.callbacks.onFocusPosition(
+        { x: nodes.center.x, z: nodes.center.z },
+        SPORT_FOCUS_DISTANCE,
+      );
+    });
+    return nodes;
   }
 
   private createTelemetryPill(

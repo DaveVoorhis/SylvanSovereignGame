@@ -852,10 +852,25 @@ body,
   color: #fff2c2;
 }
 
+.sport-pills-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sport-pills-group.is-hidden {
+  display: none;
+}
+
 .celebration-pill.scope-sports {
   border-color: rgba(126, 224, 150, 0.62);
   background: linear-gradient(90deg, rgba(92, 186, 118, 0.24), rgba(140, 214, 128, 0.2));
   color: #dcfce7;
+}
+
+.celebration-pill.scope-sports:hover {
+  border-color: rgba(164, 244, 184, 0.88);
 }
 
 .celebration-pill.active {

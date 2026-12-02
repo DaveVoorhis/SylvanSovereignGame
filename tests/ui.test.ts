@@ -2116,7 +2116,7 @@ describe('RealmOverviewLogic', () => {
     }
   });
 
-  it('flies directly to the active sports venue when clicking the TopBar active game button or Inspector sport banner', () => {
+  it('shows dedicated TopBar pills for all concurrent sports matches alongside festivals and flies directly to each venue', () => {
     type FakeNode = {
       tagName: string;
       type: string;
@@ -2130,6 +2130,7 @@ describe('RealmOverviewLogic', () => {
       dataset: Record<string, string>;
       style: Record<string, string>;
       attrs: Map<string, string>;
+      parent: FakeNode | null;
       children: FakeNode[];
       classList: {
         classes: Set<string>;
@@ -2175,6 +2176,7 @@ describe('RealmOverviewLogic', () => {
         dataset: {},
         style: {},
         attrs,
+        parent: null,
         children: [],
         classList: {
           classes,
@@ -2189,15 +2191,24 @@ describe('RealmOverviewLogic', () => {
           contains: (c: string) => classes.has(c),
         },
         append: (...nodes: FakeNode[]) => {
-          node.children.push(...nodes);
+          for (const child of nodes) {
+            child.parent = node;
+            node.children.push(child);
+          }
         },
         appendChild: (child: FakeNode) => {
+          child.parent = node;
           node.children.push(child);
           return child;
         },
         contains: (target: unknown): boolean =>
           target === node || node.children.some((c) => c.contains(target)),
-        remove: () => {},
+        remove: () => {
+          if (!node.parent) return;
+          const idx = node.parent.children.indexOf(node);
+          if (idx >= 0) node.parent.children.splice(idx, 1);
+          node.parent = null;
+        },
         setAttribute: (name: string, value: string) => {
           attrs.set(name, value);
         },
@@ -2229,11 +2240,11 @@ describe('RealmOverviewLogic', () => {
     try {
       const world = new WorldState(new EventBus(), {
         seed: 424242,
-        initialSettlements: 1,
+        initialSettlements: 2,
         initialWaterwaySettlements: 0,
         initialCreaturesPerSettlement: 8,
       });
-      const host = world.settlements[0];
+      const [host, secondVillage] = world.settlements;
       const match = world.sports.startMatch(world, host, 'acorn_ball', null);
       expect(match).not.toBeNull();
       // Venue center is outside the village center
@@ -2283,13 +2294,19 @@ describe('RealmOverviewLogic', () => {
       const subRow = root.children[1];
       const eventSlot = subRow.children[1];
       const eventBadgeBtn = eventSlot.children[1];
+      const sportPillsGroup = eventSlot.children[2];
 
-      expect(eventBadgeBtn.disabled).toBe(false);
-      expect(eventBadgeBtn.classList.contains('scope-sports')).toBe(true);
-      expect(eventBadgeBtn.title).toContain('Click to go to the games');
+      // Celebration slot stays idle while dedicated sports pill group shows the active match
+      expect(eventBadgeBtn.disabled).toBe(true);
+      expect(eventBadgeBtn.classList.contains('is-idle')).toBe(true);
+      expect(sportPillsGroup.classList.contains('is-hidden')).toBe(false);
+      expect(sportPillsGroup.children.length).toBe(1);
+      const sportPillBtn = sportPillsGroup.children[0];
+      expect(sportPillBtn.classList.contains('scope-sports')).toBe(true);
+      expect(sportPillBtn.title).toContain('Click to go to the games');
 
       // Clicking the active game button flies directly to the sports pitch, not the village center
-      eventBadgeBtn.click();
+      sportPillBtn.click();
       expect(focusedSettlements).toEqual([]);
       expect(closeInspectorCalls).toBe(0);
       expect(focusedPositions.length).toBe(1);
@@ -2300,8 +2317,8 @@ describe('RealmOverviewLogic', () => {
       // Even when the host village is currently selected in the inspector, clicking the active game button
       // still flies directly to the games rather than closing the inspector
       topBar.update(world, false, { kind: 'settlement', id: host.id });
-      expect(eventBadgeBtn.classList.contains('active')).toBe(false);
-      eventBadgeBtn.click();
+      expect(sportPillBtn.classList.contains('active')).toBe(false);
+      sportPillBtn.click();
       expect(focusedSettlements).toEqual([]);
       expect(closeInspectorCalls).toBe(0);
       expect(focusedPositions.length).toBe(2);
@@ -2335,8 +2352,8 @@ describe('RealmOverviewLogic', () => {
       expect(inspectorPositions[0].pos.z).toBeCloseTo(match!.center.z, 5);
       expect(inspectorPositions[0].distance).toBe(18);
 
-      // When a festival takes precedence in the event pill, clicking still focuses the host settlement
-      // and toggles the settlement inspector as before
+      // When a festival is active concurrently, BOTH the celebration pill and sport pill stay visible
+      // and work independently (festivals no longer hide active sporting events)
       world.festivals.activeCelebrations.push({
         id: 'cel_test_1',
         scope: 'local',
@@ -2355,12 +2372,37 @@ describe('RealmOverviewLogic', () => {
       });
       topBar.update(world, false, null);
       expect(eventBadgeBtn.classList.contains('scope-local')).toBe(true);
+      expect(sportPillsGroup.classList.contains('is-hidden')).toBe(false);
+      expect(sportPillsGroup.children.length).toBe(1);
       eventBadgeBtn.click();
       expect(focusedSettlements).toEqual([host.id]);
       topBar.update(world, false, { kind: 'settlement', id: host.id });
       expect(eventBadgeBtn.classList.contains('active')).toBe(true);
       eventBadgeBtn.click();
       expect(closeInspectorCalls).toBe(1);
+
+      // When a second concurrent match runs at another village, BOTH sport pills appear
+      const secondMatch =
+        world.sports.startMatch(world, secondVillage, 'footrace', null) ??
+        world.sports.startMatch(world, secondVillage, 'acorn_ball', null);
+      expect(secondMatch).not.toBeNull();
+      topBar.update(world, false, null);
+      expect(sportPillsGroup.children.length).toBe(2);
+      sportPillsGroup.children[1].click();
+      expect(focusedPositions.length).toBe(3);
+      expect(focusedPositions[2].pos.x).toBeCloseTo(secondMatch!.center.x, 5);
+      expect(focusedPositions[2].pos.z).toBeCloseTo(secondMatch!.center.z, 5);
+      expect(focusedPositions[2].distance).toBe(18);
+
+      // Ending matches removes only the finished pill and hides the container when empty
+      world.sports.activeMatches.splice(0, 1);
+      topBar.update(world, false, null);
+      expect(sportPillsGroup.children.length).toBe(1);
+      expect(sportPillsGroup.children[0].dataset.matchId).toBe(secondMatch!.id);
+      world.sports.activeMatches.length = 0;
+      topBar.update(world, false, null);
+      expect(sportPillsGroup.children.length).toBe(0);
+      expect(sportPillsGroup.classList.contains('is-hidden')).toBe(true);
 
       topBar.dispose();
     } finally {

@@ -841,6 +841,9 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uGroundColor;
   uniform vec3 uSunDirection;
   uniform vec3 uSunColor;
+  uniform vec3 uMoonDirection;
+  uniform vec3 uMoonColor;
+  uniform float uMoonIntensity;
   uniform float uStarIntensity;
   uniform float uCloudTime;
   uniform float uCloudCoverage;
@@ -920,19 +923,46 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     sky += uSunColor * (mieWide + mieTight) * sunElev * sunAtten * horizonClear;
     sky += uSunColor * sunDisc * sunAtten * smoothstep(0.0, 0.012, h);
 
+    // 2b. Luminous full moon disc with subtle lunar maria, limb darkening & cool atmospheric halo
+    float moonCos = dot(dir, uMoonDirection);
+    float moonDot = max(moonCos, 0.0);
+    float moonAtten = mix(1.0, 0.30, smoothstep(0.55, 0.92, uCloudCoverage));
+    float moonVis = uMoonIntensity * smoothstep(-0.04, 0.08, uMoonDirection.y) * smoothstep(0.0, 0.015, h);
+    float moonDiscMask = smoothstep(0.99865, 0.99902, moonCos);
+    if (moonVis > 0.002) {
+      float moonHaloWide = pow(moonDot, 5.5) * 0.16 * (0.45 + 0.55 * (1.0 - h));
+      float moonHaloTight = pow(moonDot, 40.0) * 0.28;
+      sky += uMoonColor * (moonHaloWide + moonHaloTight) * moonVis * moonAtten * horizonClear;
+
+      if (moonDiscMask > 0.001) {
+        vec3 moonUp = abs(uMoonDirection.y) < 0.96 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+        vec3 moonRight = normalize(cross(moonUp, uMoonDirection));
+        vec3 moonOrthoUp = cross(uMoonDirection, moonRight);
+        vec2 discUv = vec2(dot(dir, moonRight), dot(dir, moonOrthoUp)) / 0.052;
+        float mariaA = noise2(discUv * 2.6 + vec2(3.4, 1.9));
+        float mariaB = noise2(discUv * 5.8 - vec2(1.7, 4.2));
+        float maria = smoothstep(0.32, 0.78, mariaA * 0.65 + mariaB * 0.35);
+        float limb = smoothstep(0.99865, 0.99945, moonCos);
+        vec3 lunarSurface = mix(uMoonColor * 0.72, vec3(0.98, 0.99, 1.0), 0.38 + 0.62 * (1.0 - maria * 0.42));
+        lunarSurface *= (0.76 + 0.24 * limb);
+        sky = mix(sky, lunarSurface * (1.15 + 0.45 * moonAtten), moonDiscMask * clamp(moonVis * 1.35, 0.0, 1.0));
+      }
+    }
+
     // 3. Night stars & subtle Milky Way dust band
     if (uStarIntensity > 0.01 && dir.y > 0.05) {
+      float starOcc = 1.0 - moonDiscMask * clamp(moonVis * 1.5, 0.0, 1.0);
       vec3 starCell = floor(dir * 260.0);
       float starVal = hash31(starCell);
       if (starVal > 0.9955) {
         float twinkle = 0.72 + 0.28 * sin(uCloudTime * 2.4 + starVal * 900.0);
         vec3 starTint = mix(vec3(0.84, 0.90, 1.0), vec3(1.0, 0.93, 0.80), fract(starVal * 47.0));
-        sky += starTint * uStarIntensity * twinkle * smoothstep(0.05, 0.38, dir.y) * (1.0 - uCloudCoverage * 0.85);
+        sky += starTint * uStarIntensity * starOcc * twinkle * smoothstep(0.05, 0.38, dir.y) * (1.0 - uCloudCoverage * 0.85);
       }
       // Subtle galactic band
       float mwBand = exp(-pow(dot(dir, vec3(0.3522083, 0.5534702, -0.7547321)), 2.0) * 14.0);
       float mwNoise = fbm5(dir.xz * 4.2 + vec2(dir.y * 2.5));
-      sky += vec3(0.06, 0.075, 0.11) * mwBand * mwNoise * uStarIntensity * smoothstep(0.08, 0.4, dir.y) * (1.0 - uCloudCoverage * 0.8);
+      sky += vec3(0.06, 0.075, 0.11) * mwBand * mwNoise * uStarIntensity * starOcc * smoothstep(0.08, 0.4, dir.y) * (1.0 - uCloudCoverage * 0.8);
     }
 
     // 4. Multi-layer drifting volumetric-lit clouds (high wispy cirrus + sculpted cumulus deck)
@@ -955,24 +985,27 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
       float density = smoothstep(threshold, threshold + 0.26, densRaw);
 
       if (density > 0.005) {
-        // Directional offset sample toward sun for bright tops & cool shaded bottoms
-        vec2 sunStep = normalize(sunDir.xz + vec2(0.0001)) * 0.095;
+        // Directional offset sample toward sun (day) or moon (night) for bright tops & shaded undersides
+        vec2 lightXZ = mix(uMoonDirection.xz, sunDir.xz, uDaylight);
+        vec2 sunStep = normalize(lightXZ + vec2(0.0001)) * 0.095;
         float densSun = fbm5(cloudUv + sunStep + vec2(warp * 0.32, -warp * 0.22));
         float litTop = clamp((densRaw - densSun) * 3.4 + 0.56, 0.0, 1.0);
         float thickness = clamp(density * (0.55 + uCloudCoverage * 0.55), 0.0, 1.0);
 
         vec3 dayLit = mix(vec3(0.92, 0.93, 0.95), uSunColor * 1.08, 0.34);
         vec3 dayShade = mix(uTopColor * 0.52 + vec3(0.18, 0.21, 0.25), vec3(0.24, 0.28, 0.33), uCloudCoverage * 0.65);
-        vec3 nightLit = vec3(0.13, 0.16, 0.22);
-        vec3 nightShade = vec3(0.04, 0.055, 0.085);
+        vec3 nightLit = vec3(0.22, 0.27, 0.37);
+        vec3 nightShade = vec3(0.075, 0.10, 0.15);
 
         vec3 litCol = mix(nightLit, dayLit, uDaylight);
         vec3 shadeCol = mix(nightShade, dayShade, uDaylight);
         vec3 cloudCol = mix(shadeCol, litCol, litTop * (1.0 - thickness * 0.32));
 
-        // Silver-lining Mie forward scattering through thin cloud edges near the sun
+        // Silver-lining forward scattering through thin cloud edges near the sun or moon
         float silverLining = pow(sunDot, 10.0) * (1.0 - thickness * 0.7) * uDaylight * 0.55;
         cloudCol += uSunColor * silverLining;
+        float moonSilver = pow(moonDot, 11.0) * (1.0 - thickness * 0.65) * moonVis * 0.48;
+        cloudCol += uMoonColor * moonSilver;
 
         // Atmospheric perspective blends distant clouds softly toward the horizon haze
         float horizBlend = smoothstep(0.24, 0.02, dir.y);
@@ -996,6 +1029,9 @@ const ENV_SKY_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uGroundColor;
   uniform vec3 uSunDirection;
   uniform vec3 uSunColor;
+  uniform vec3 uMoonDirection;
+  uniform vec3 uMoonColor;
+  uniform float uMoonIntensity;
   uniform float uCloudTime;
   uniform float uCloudCoverage;
   uniform float uDaylight;
@@ -1042,6 +1078,15 @@ const ENV_SKY_FRAGMENT_SHADER = /* glsl */ `
     sky += uSunColor * (mieWide + mieTight) * sunElev * sunAtten * smoothstep(0.0, 0.035, h);
     sky += uSunColor * sunDisc * sunAtten * smoothstep(0.0, 0.012, h);
 
+    float moonCos = dot(dir, uMoonDirection);
+    float moonDot = max(moonCos, 0.0);
+    float moonAtten = mix(1.0, 0.30, smoothstep(0.55, 0.92, uCloudCoverage));
+    float moonVis = uMoonIntensity * smoothstep(-0.04, 0.08, uMoonDirection.y) * smoothstep(0.0, 0.015, h);
+    if (moonVis > 0.002) {
+      float moonGlow = pow(moonDot, 5.5) * 0.18 + pow(moonDot, 36.0) * 0.32 + smoothstep(0.9986, 0.9991, moonCos) * 1.1;
+      sky += uMoonColor * moonGlow * moonVis * moonAtten;
+    }
+
     if (dir.y > 0.02) {
       float cloudFade = smoothstep(0.02, 0.22, dir.y);
       vec2 cloudUv = (dir.xz / (dir.y + 0.18)) * 0.42 + vec2(uCloudTime * 0.011, uCloudTime * 0.0045);
@@ -1050,7 +1095,7 @@ const ENV_SKY_FRAGMENT_SHADER = /* glsl */ `
       float density = smoothstep(threshold, threshold + 0.26, n);
       vec3 dayLit = mix(vec3(0.92, 0.93, 0.95), uSunColor * 1.08, 0.34);
       vec3 dayShade = mix(uTopColor * 0.52 + vec3(0.18, 0.21, 0.25), vec3(0.24, 0.28, 0.33), uCloudCoverage * 0.65);
-      vec3 cloudCol = mix(mix(vec3(0.08, 0.10, 0.14), mix(dayShade, dayLit, 0.56), uDaylight), uHorizonColor, smoothstep(0.24, 0.02, dir.y) * 0.72);
+      vec3 cloudCol = mix(mix(vec3(0.14, 0.18, 0.26), mix(dayShade, dayLit, 0.56), uDaylight), uHorizonColor, smoothstep(0.24, 0.02, dir.y) * 0.72);
       sky = mix(sky, cloudCol, clamp(density * (0.76 + uCloudCoverage * 0.20) * cloudFade, 0.0, 0.94));
     }
 
@@ -1079,6 +1124,9 @@ export class AtmosphereSystem {
     uGroundColor: { value: THREE.Color };
     uSunDirection: { value: THREE.Vector3 };
     uSunColor: { value: THREE.Color };
+    uMoonDirection: { value: THREE.Vector3 };
+    uMoonColor: { value: THREE.Color };
+    uMoonIntensity: { value: number };
     uStarIntensity: { value: number };
     uCloudTime: { value: number };
     uCloudCoverage: { value: number };
@@ -1162,13 +1210,19 @@ export class AtmosphereSystem {
   };
 
   private readonly tmpLightDir = new THREE.Vector3();
+  private readonly tmpSunLightDir = new THREE.Vector3();
+  private readonly tmpMoonDir = new THREE.Vector3();
+  private readonly tmpMoonLightDir = new THREE.Vector3();
   private readonly tmpTopDay = new THREE.Color();
-  private readonly tmpTopNight = new THREE.Color(0x060b16);
+  private readonly tmpTopNight = new THREE.Color(0x0c172c);
   private readonly tmpHorizDay = new THREE.Color();
   private readonly tmpHorizGold = new THREE.Color(0xe2955c);
-  private readonly tmpHorizNight = new THREE.Color(0x111c2c);
+  private readonly tmpHorizNight = new THREE.Color(0x1e304c);
   private readonly tmpSunGold = new THREE.Color(0xf5924d);
-  private readonly tmpMoonTint = new THREE.Color(0x6486b8);
+  private readonly tmpMoonTint = new THREE.Color(0x9ec0ec);
+  private readonly tmpMoonSkyFill = new THREE.Color(0x4c6b96);
+  private readonly tmpAmbientDay = new THREE.Color(0x28322c);
+  private readonly tmpAmbientNight = new THREE.Color(0x3a4f6e);
   private readonly tmpSunTint = new THREE.Color();
   private readonly tmpSunTintGold = new THREE.Color(0xf79954);
   private readonly tmpHeatTop = new THREE.Color(0x9b5a2e);
@@ -1196,6 +1250,9 @@ export class AtmosphereSystem {
       uGroundColor: { value: new THREE.Color(0x2c3624) },
       uSunDirection: { value: new THREE.Vector3(0.5, 0.7, 0.4).normalize() },
       uSunColor: { value: new THREE.Color(0xfff1d8) },
+      uMoonDirection: { value: new THREE.Vector3(-0.5, -0.5, 0.54).normalize() },
+      uMoonColor: { value: new THREE.Color(0xdbeaff) },
+      uMoonIntensity: { value: 0 },
       uStarIntensity: { value: 0 },
       uCloudTime: { value: 0 },
       uCloudCoverage: { value: 0.38 },
@@ -1468,16 +1525,27 @@ export class AtmosphereSystem {
     this.weatherMat.uniforms.uFocusXZ.value.set(focusX, focusZ);
     this.fireflyMat.uniforms.uFocusXZ.value.set(focusX, focusZ);
 
-    // 1. Sun & Moon orbit
+    // 1. Sun & Moon orbit (moon arcs opposite the sun across the night sky)
     const angle = (world.timeOfDay - 0.25) * Math.PI * 2;
     const sunY = Math.sin(angle);
     const sunX = Math.cos(angle) * 0.85;
     const sunZ = 0.42;
 
-    const daylight = THREE.MathUtils.clamp((sunY + 0.14) / 0.52, 0, 1);
-    const goldenHour = THREE.MathUtils.clamp(1 - Math.abs(sunY - 0.1) * 4.4, 0, 1);
+    const moonX = -sunX;
+    const moonY = -sunY * 0.82;
+    const moonZ = 0.54;
+    const moonDir = this.tmpMoonDir.set(moonX, moonY, moonZ).normalize();
 
-    const lightDir = this.tmpLightDir.set(sunX, Math.max(0.18, Math.abs(sunY)), sunZ).normalize();
+    const daylight = THREE.MathUtils.clamp((sunY + 0.14) / 0.52, 0, 1);
+    const nightFactor = 1 - daylight;
+    const goldenHour = THREE.MathUtils.clamp(1 - Math.abs(sunY - 0.1) * 4.4, 0, 1);
+    const moonElev = THREE.MathUtils.clamp((moonDir.y + 0.08) / 0.55, 0, 1);
+    const moonIntensity = THREE.MathUtils.clamp(nightFactor * 1.15, 0, 1) * (0.35 + 0.65 * moonElev);
+
+    const sunLightDir = this.tmpSunLightDir.set(sunX, Math.max(0.18, sunY), sunZ).normalize();
+    const moonLightDir = this.tmpMoonLightDir.set(moonX, Math.max(0.22, moonY), moonZ).normalize();
+    const moonBlend = THREE.MathUtils.smoothstep(nightFactor, 0.68, 0.98);
+    const lightDir = this.tmpLightDir.copy(sunLightDir).lerp(moonLightDir, moonBlend).normalize();
 
     // Camera-distance-adaptive shadow frustum: crisp ~2–4 cm/texel shadows close-up, wide coverage at overview
     const targetExtent = THREE.MathUtils.clamp(focusDist * 1.15 + 16, 42, 205);
@@ -1547,6 +1615,8 @@ export class AtmosphereSystem {
     this.currentRainWetness += (targetWetness - this.currentRainWetness) * Math.min(1, dt * wetRate);
 
     this.skyUniforms.uSunDirection.value.set(sunX, sunY, sunZ).normalize();
+    this.skyUniforms.uMoonDirection.value.copy(moonDir);
+    this.skyUniforms.uMoonIntensity.value = moonIntensity;
     this.skyUniforms.uCloudTime.value = this.currentCloudTime;
     this.skyUniforms.uCloudCoverage.value = this.currentCloudCoverage;
     this.skyUniforms.uDaylight.value = daylight;
@@ -1583,7 +1653,7 @@ export class AtmosphereSystem {
       .lerp(horizGold, goldenHour * 0.65);
     this.skyUniforms.uGroundColor.value
       .setHex(world.season === 'winter' ? 0x545d64 : world.season === 'autumn' ? 0x383222 : 0x283320)
-      .multiplyScalar(0.25 + daylight * 0.75);
+      .multiplyScalar(0.38 + daylight * 0.62);
     this.skyUniforms.uSunColor.value
       .setHex(0xfff3dc)
       .lerp(this.tmpSunGold, goldenHour * 0.82);
@@ -1618,14 +1688,19 @@ export class AtmosphereSystem {
     }
     this.sunLight.color.copy(moonTint).lerp(sunTint, daylight);
     const heatGlare = 1 + world.climateHeat * 0.24;
-    this.sunLight.intensity = (0.38 + daylight * 3.15) * stormDim * heatGlare;
+    const nightMoonIntensity = 0.88 + 0.28 * moonElev;
+    const baseKeyIntensity = THREE.MathUtils.lerp(nightMoonIntensity, 3.53, daylight);
+    this.sunLight.intensity = baseKeyIntensity * stormDim * heatGlare;
 
-    this.hemiLight.intensity = (0.22 + daylight * 0.62) * (0.68 + stormDim * 0.32);
-    this.hemiLight.color.copy(this.skyUniforms.uHorizonColor.value);
+    this.hemiLight.intensity = (0.44 + daylight * 0.40) * (0.72 + stormDim * 0.28);
+    this.hemiLight.color
+      .copy(this.skyUniforms.uHorizonColor.value)
+      .lerp(this.tmpMoonSkyFill, nightFactor * 0.58);
     this.hemiLight.groundColor.setHex(
       world.season === 'winter' ? 0x58626b : world.season === 'autumn' ? 0x3d3625 : 0x2e3b24,
     );
-    this.ambientLight.intensity = 0.05 + daylight * 0.04;
+    this.ambientLight.color.copy(this.tmpAmbientNight).lerp(this.tmpAmbientDay, daylight);
+    this.ambientLight.intensity = 0.14 - daylight * 0.05;
 
     this.fog.color.copy(this.skyUniforms.uHorizonColor.value);
     const baseFog =

@@ -293,7 +293,7 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
     vec3 L = uSunDirection;
 
     // 2. Natural Beer-Lambert optical water absorption (realistic river tannins & deep marine slate)
-    float lightLevel = mix(0.20, 1.0, uDaylight);
+    float lightLevel = mix(0.34, 1.0, uDaylight);
 
     // Underwater camera looking UP at the rippling underside of the water surface (Snell's window)
     if (!gl_FrontFacing) {
@@ -362,8 +362,8 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
     float specPower = mix(85.0, 360.0, detailAtten) * mix(1.35, 0.78, windPatch);
     float specScale = mix(0.62, 2.25, detailAtten);
     float glitter = pow(NdotH, specPower) * specScale + pow(NdotH, 32.0) * 0.18;
-    vec3 specTint = mix(vec3(0.48, 0.64, 0.88), uSunColor, uDaylight);
-    color += specTint * glitter * (0.30 + 0.80 * sunHeightFade) * clearSkySun;
+    vec3 specTint = mix(vec3(0.70, 0.84, 1.0), uSunColor, uDaylight);
+    color += specTint * glitter * (0.38 + 0.72 * sunHeightFade) * clearSkySun;
 
     // 6. Delicate natural shore meniscus & subtle shallow-riffle crest froth (no polka-dot noise)
     float shoreBand = (1.0 - smoothstep(0.01, 0.14, depth)) * smoothstep(0.0, 0.03, depth);
