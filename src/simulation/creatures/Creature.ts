@@ -7,6 +7,7 @@ import {
   type LifeStage,
   type ResourceBundle,
   type ResourceType,
+  type SleepPhase,
   type SpeciesId,
   type SportTeam,
   type Vec2,
@@ -95,6 +96,13 @@ export interface CreatureSnapshot {
   readonly activeWarId?: string | null;
   readonly warWeapon?: WarWeapon | null;
   readonly warFormationSlot?: number;
+  readonly homeBuildingId?: string | null;
+  readonly insideBuildingId?: string | null;
+  readonly sleepPhase?: SleepPhase;
+  readonly sleepResumeActivity?: CreatureActivity | null;
+  readonly sleepResumeTargetX?: number | null;
+  readonly sleepResumeTargetZ?: number | null;
+  readonly sleepDebt?: number;
   readonly inventory: ResourceBundle;
   readonly relationships: readonly [string, number][];
 }
@@ -194,6 +202,16 @@ export class Creature {
   activeWarId: string | null = null;
   warWeapon: WarWeapon | null = null;
   warFormationSlot = 0;
+
+  /** Residential home ownership, indoor shelter state, circadian sleep phase & travel-camp resume. */
+  homeBuildingId: string | null = null;
+  insideBuildingId: string | null = null;
+  sleepPhase: SleepPhase = 'awake';
+  sleepResumeActivity: CreatureActivity | null = null;
+  sleepResumeTargetX: number | null = null;
+  sleepResumeTargetZ: number | null = null;
+  sleepDebt = 10; // 0..100 homeostatic sleep pressure
+  sleepCheckTimer = 0;
   combatStrikeTimer = 0;
   combatStrikeDuration = 0.44;
   combatHitTimer = 0;
@@ -285,6 +303,29 @@ export class Creature {
 
   canReproduce(): boolean {
     return this.alive && this.lifeStage === 'adult' && this.reproductionCooldown <= 0;
+  }
+
+  /** True while the creature is physically sheltered inside a building. */
+  isShelteredIndoors(): boolean {
+    return this.insideBuildingId !== null;
+  }
+
+  /** True while actively asleep (either sheltered indoors or curled/roosted outdoors). */
+  isActivelySleeping(): boolean {
+    return (
+      this.activity === 'resting' &&
+      (this.sleepPhase === 'sleeping_indoors' || this.sleepPhase === 'sleeping_outdoors')
+    );
+  }
+
+  /** Deterministic individual circadian phase offset in [-0.035, +0.035] so villagers stagger bedtime naturally. */
+  getCircadianPhaseOffset(): number {
+    let h = 2166136261;
+    for (let i = 0; i < this.id.length; i++) {
+      h ^= this.id.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (((h >>> 0) % 1000) / 1000 - 0.5) * 0.07;
   }
 
   isCloseKinOf(other: Creature): boolean {
@@ -403,6 +444,13 @@ export class Creature {
       activeWarId: this.activeWarId,
       warWeapon: this.warWeapon,
       warFormationSlot: this.warFormationSlot,
+      homeBuildingId: this.homeBuildingId,
+      insideBuildingId: this.insideBuildingId,
+      sleepPhase: this.sleepPhase,
+      sleepResumeActivity: this.sleepResumeActivity,
+      sleepResumeTargetX: this.sleepResumeTargetX,
+      sleepResumeTargetZ: this.sleepResumeTargetZ,
+      sleepDebt: this.sleepDebt,
       inventory: { ...this.inventory },
       relationships: Array.from(this.relationships.entries()),
     };
@@ -472,6 +520,13 @@ export class Creature {
     c.activeWarId = snapshot.activeWarId ?? null;
     c.warWeapon = snapshot.warWeapon ?? null;
     c.warFormationSlot = snapshot.warFormationSlot ?? 0;
+    c.homeBuildingId = snapshot.homeBuildingId ?? null;
+    c.insideBuildingId = snapshot.insideBuildingId ?? null;
+    c.sleepPhase = snapshot.sleepPhase ?? 'awake';
+    c.sleepResumeActivity = snapshot.sleepResumeActivity ?? null;
+    c.sleepResumeTargetX = snapshot.sleepResumeTargetX ?? null;
+    c.sleepResumeTargetZ = snapshot.sleepResumeTargetZ ?? null;
+    c.sleepDebt = snapshot.sleepDebt ?? 10;
     Object.assign(c.inventory, snapshot.inventory);
     c.relationships.clear();
     for (const [otherId, score] of snapshot.relationships) {

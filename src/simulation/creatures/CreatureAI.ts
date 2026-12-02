@@ -1,6 +1,15 @@
 import type { ResourceType } from '@core/Types';
 import { BUILDING_CATALOG } from '@simulation/settlements/BuildingCatalog';
-import { getBuildingStage, getConstructionStageLabel } from '@simulation/settlements/Settlement';
+import {
+  getBuildingDoorInteriorPos,
+  getBuildingDoorThresholdPos,
+  getBuildingDoorTransform,
+  getBuildingStage,
+  getConstructionStageLabel,
+  isBuildingEnterable,
+  type BuildingInstance,
+  type Settlement,
+} from '@simulation/settlements/Settlement';
 import { getBiomeDisplayName } from '@simulation/settlements/VillageAdaptation';
 import {
   getBridgeApproachInto,
@@ -15,6 +24,7 @@ import {
 import { getWeaponStats } from '@simulation/society/WarSystem';
 import type { WorldState } from '@simulation/WorldState';
 import { resolveLifeStage, type Creature } from './Creature';
+import { isInSpeciesSleepWindow } from './SpeciesCatalog';
 import { computeStrideCycleLengthWorld } from './StrideKinematics';
 
 export { HEARTH_FIRE_KEEP_OUT_RADIUS };
@@ -199,7 +209,7 @@ export class CreatureAI {
     let multiSettlement = false;
     for (let i = 0; i < alive.length; i++) {
       const c = alive[i];
-      if (!c.alive) continue;
+      if (!c.alive || c.insideBuildingId !== null) continue;
       if (firstSettlementId === null) {
         firstSettlementId = c.settlementId;
       } else if (!multiSettlement && c.settlementId !== firstSettlementId) {
@@ -259,7 +269,7 @@ export class CreatureAI {
         if (!bucket || bucket.length === 0) continue;
         for (let i = 0; i < bucket.length; i++) {
           const other = bucket[i];
-          if (!other.alive || other.id === self.id) continue;
+          if (!other.alive || other.id === self.id || other.insideBuildingId !== null) continue;
           const otherAlt = other.def.aerial ? other.flightAltitude : 0;
           if (Math.abs(otherAlt - selfAlt) >= VERTICAL_SEPARATION_BAND) continue;
           const dx = other.x - x;
@@ -353,14 +363,30 @@ export class CreatureAI {
 
     const hungerRate = 0.52 * (1 + world.climateHeat * 0.55 + world.climateFreeze * 0.32);
     creature.hunger = Math.min(100, creature.hunger + dt * hungerRate);
+    const isSleeping =
+      creature.activity === 'resting' &&
+      (creature.sleepPhase === 'sleeping_indoors' || creature.sleepPhase === 'sleeping_outdoors');
     const energyDrain =
-      creature.activity === 'resting'
+      isSleeping
         ? -4.8
         : 0.42 * (1 + world.climateHeat * 0.4 + world.climateFreeze * 0.45);
     creature.energy = Math.max(
       0,
-      creature.energy - dt * energyDrain,
+      Math.min(100, creature.energy - dt * energyDrain),
     );
+    if (!isSleeping) {
+      const winterSleepMult =
+        world.season === 'winter' || world.climateFreeze > 0.35
+          ? 1 + creature.def.sleep.winterTorpor * 0.55
+          : 1;
+      const ageSleepMult =
+        creature.lifeStage === 'young' || creature.lifeStage === 'elder' ? 1.25 : 1.0;
+      creature.sleepDebt = Math.min(
+        100,
+        creature.sleepDebt + dt * 1.08 * winterSleepMult * ageSleepMult,
+      );
+    }
+    creature.sleepCheckTimer = Math.max(0, creature.sleepCheckTimer - dt);
     creature.attackCooldown = Math.max(0, creature.attackCooldown - dt);
     creature.actionTimer = Math.max(0, creature.actionTimer - dt);
     creature.combatStrikeTimer = Math.max(0, creature.combatStrikeTimer - dt);
@@ -394,7 +420,11 @@ export class CreatureAI {
     }
 
     // Weather & active ecological influence mood response
-    if ((world.weather === 'storm' || world.miasmaIntensity > 0.25) && creature.activity !== 'resting') {
+    if (
+      (world.weather === 'storm' || world.miasmaIntensity > 0.25) &&
+      creature.insideBuildingId === null &&
+      !isSleeping
+    ) {
       creature.mood = Math.max(10, creature.mood - dt * 0.8);
     } else if (
       world.weather === 'sunbeams' ||
@@ -436,6 +466,12 @@ export class CreatureAI {
 
     // Immediate threat check (enemy factions at war or severe rivals)
     this.checkForThreats(creature, world);
+
+    // Periodic species-appropriate bedtime check (interrupted/postponed by combat, fleeing, holidays & sports)
+    if (creature.sleepCheckTimer <= 0 && creature.activity !== 'resting') {
+      creature.sleepCheckTimer = 1.6;
+      this.maybeStartBedtime(creature, world);
+    }
 
     // Execute current behavior or choose a new one
     if (creature.activity === 'fighting') {
@@ -489,7 +525,13 @@ export class CreatureAI {
     }
 
     // Move smoothly toward target
-    this.moveCreature(creature, world, dt);
+    if (
+      creature.insideBuildingId === null &&
+      creature.sleepPhase !== 'entering_door' &&
+      creature.sleepPhase !== 'exiting_door'
+    ) {
+      this.moveCreature(creature, world, dt);
+    }
   }
 
   private checkForThreats(creature: Creature, world: WorldState): void {
@@ -499,6 +541,13 @@ export class CreatureAI {
       creature.activity === 'fleeing' ||
       creature.activeWarId !== null
     ) {
+      return;
+    }
+    // Sheltered creatures stay safely inside unless they are guards woken by an enemy raid on their village
+    if (creature.insideBuildingId !== null) {
+      if (creature.role === 'guard' && creature.isAdult() && creature.health > creature.maxHealth * 0.4) {
+        this.checkGuardRaidAlarm(creature, world);
+      }
       return;
     }
     if (this.creatureGridStep !== world.elapsedSeconds) {
@@ -561,6 +610,9 @@ export class CreatureAI {
               creature.def.courage + creature.personality.bravery * 0.4 > braveryThreshold);
 
           if (braveEnough) {
+            if (creature.sleepPhase !== 'awake') {
+              world.wakeCreatureFromShelter(creature, true, true);
+            }
             creature.activity = 'fighting';
             creature.targetCreatureId = other.id;
             creature.thought = sameSettlement
@@ -570,6 +622,9 @@ export class CreatureAI {
                 : `Defending kin against ${other.name}!`;
             creature.actionTimer = 10;
           } else {
+            if (creature.sleepPhase !== 'awake') {
+              world.wakeCreatureFromShelter(creature, true, true);
+            }
             creature.activity = 'fleeing';
             creature.targetCreatureId = other.id;
             creature.thought = `Fleeing from ${other.name}!`;
@@ -579,6 +634,430 @@ export class CreatureAI {
         }
       }
     }
+  }
+
+  /** Wakes a guard sleeping indoors if hostile raiders approach their settlement, flinging the door open! */
+  private checkGuardRaidAlarm(guard: Creature, world: WorldState): void {
+    if (!this.hasMultipleSettlementCreatures) return;
+    if (this.creatureGridStep !== world.elapsedSeconds) {
+      this.prepareStep(world);
+    }
+    const gridDim = this.creatureGridDim;
+    if (gridDim === 0) return;
+    const gridHalf = this.creatureGridHalf;
+    const grid = this.creatureGrid;
+    const raidRange = 22;
+    const raidRangeSq = raidRange * raidRange;
+    let minCx = Math.floor((guard.x - raidRange) * INV_CREATURE_CELL_SIZE) + gridHalf;
+    let maxCx = Math.floor((guard.x + raidRange) * INV_CREATURE_CELL_SIZE) + gridHalf;
+    let minCz = Math.floor((guard.z - raidRange) * INV_CREATURE_CELL_SIZE) + gridHalf;
+    let maxCz = Math.floor((guard.z + raidRange) * INV_CREATURE_CELL_SIZE) + gridHalf;
+    if (minCx < 0) minCx = 0;
+    if (minCz < 0) minCz = 0;
+    if (maxCx >= gridDim) maxCx = gridDim - 1;
+    if (maxCz >= gridDim) maxCz = gridDim - 1;
+
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      const rowOffset = cx * gridDim;
+      for (let cz = minCz; cz <= maxCz; cz++) {
+        const bucket = grid[rowOffset + cz];
+        if (!bucket || bucket.length === 0) continue;
+        for (let i = 0; i < bucket.length; i++) {
+          const other = bucket[i];
+          if (!other.alive || other.insideBuildingId !== null) continue;
+          if (other.settlementId === guard.settlementId) continue;
+          const dx = other.x - guard.x;
+          const dz = other.z - guard.z;
+          if (dx * dx + dz * dz > raidRangeSq) continue;
+
+          const stance = world.diplomacy.getStance(guard.settlementId, other.settlementId);
+          const personalScore = guard.relationships.get(other.id) ?? 0;
+          const isRaider =
+            stance === 'war' ||
+            other.activity === 'fighting' ||
+            other.activeWarId !== null ||
+            personalScore <= -55;
+          if (!isRaider) continue;
+
+          world.wakeCreatureFromShelter(guard, true, true);
+          guard.activity = 'fighting';
+          guard.targetCreatureId = other.id;
+          guard.actionTimer = 14;
+          guard.thought = `Rushing out of quarters to repel ${other.name}!`;
+          world.emitCreatureInteraction({
+            kind: 'alarm',
+            species: guard.species,
+            position: { x: guard.x, y: guard.y, z: guard.z },
+            lifeStage: guard.lifeStage,
+            intensity: 1.0,
+          });
+          return;
+        }
+      }
+    }
+  }
+
+  /** Returns true when combat, fleeing, holidays, or sports currently postpone bedtime. */
+  private isSleepPostponed(creature: Creature, world: WorldState): boolean {
+    if (
+      creature.activity === 'fighting' ||
+      creature.activity === 'fleeing' ||
+      creature.activity === 'marching' ||
+      creature.activeWarId !== null ||
+      creature.activity === 'playing_sport' ||
+      creature.activeSportId !== null ||
+      creature.activity === 'celebrating'
+    ) {
+      return true;
+    }
+    return world.festivals.getNationalHoliday() !== undefined;
+  }
+
+  /** Evaluates species circadian rhythm, winter torpor, energy, and homeostatic sleep pressure. */
+  private shouldSleepNow(creature: Creature, world: WorldState): boolean {
+    if (this.isSleepPostponed(creature, world)) return false;
+    if (creature.health < creature.maxHealth * 0.45) return true;
+    if (creature.energy < 22 || creature.sleepDebt >= 84) return true;
+
+    const profile = creature.def.sleep;
+    const inWindow = isInSpeciesSleepWindow(
+      profile,
+      world.timeOfDay,
+      creature.getCircadianPhaseOffset(),
+    );
+    if (inWindow && (creature.sleepDebt >= 24 || creature.energy < 76)) {
+      return true;
+    }
+    return (
+      (world.season === 'winter' || world.climateFreeze > 0.35) &&
+      profile.winterTorpor >= 0.55 &&
+      creature.sleepDebt >= 42 &&
+      creature.energy < 68
+    );
+  }
+
+  /** Interrupts routine activities or pauses long-distance travel when species bedtime arrives. */
+  private maybeStartBedtime(creature: Creature, world: WorldState): void {
+    if (!this.shouldSleepNow(creature, world)) return;
+
+    // Traveling traders & emigrating pioneers camp outdoors (or stop at a friendly tavern) and resume on waking
+    if (creature.activity === 'trading' || creature.activity === 'emigrating') {
+      const home = world.getSettlement(creature.settlementId);
+      const distHome = home
+        ? Math.hypot(home.center.x - creature.x, home.center.z - creature.z)
+        : Infinity;
+      const distDest = Math.hypot(creature.targetX - creature.x, creature.targetZ - creature.z);
+      if (distHome > (home?.radius ?? 10) + 10 && distDest > 8) {
+        this.beginSleep(creature, world, true);
+      }
+      return;
+    }
+
+    // Don't interrupt active construction, courtship, or nesting mid-action
+    if (
+      creature.activity === 'building' ||
+      creature.activity === 'courting' ||
+      creature.activity === 'nesting'
+    ) {
+      return;
+    }
+
+    // Only smoothly wrap up routine activities when tiredness is real (avoids snapping freshly-picked tasks)
+    const inWindow = isInSpeciesSleepWindow(
+      creature.def.sleep,
+      world.timeOfDay,
+      creature.getCircadianPhaseOffset(),
+    );
+    if (inWindow || creature.energy < 22 || creature.sleepDebt >= 84 || creature.health < creature.maxHealth * 0.45) {
+      this.beginSleep(creature, world, false);
+    }
+  }
+
+  /**
+   * Assigns or validates a creature's residential home building in its settlement,
+   * keeping bonded mates and young together as a family household whenever possible.
+   */
+  ensureHomeBuilding(
+    creature: Creature,
+    settlement: Settlement,
+    world: WorldState,
+  ): BuildingInstance | null {
+    // Keep existing home if still completed, enterable, and in this settlement
+    if (creature.homeBuildingId) {
+      const existing = settlement.buildings.find((b) => b.id === creature.homeBuildingId);
+      if (existing && isBuildingEnterable(existing) && BUILDING_CATALOG[existing.type].housingCapacity > 0) {
+        return existing;
+      }
+      creature.homeBuildingId = null;
+    }
+
+    // Prefer sharing a family home with bonded mate or parent in the same settlement
+    const kinIds: string[] = [];
+    if (creature.mateId) kinIds.push(creature.mateId);
+    for (let i = 0; i < creature.parentIds.length; i++) {
+      kinIds.push(creature.parentIds[i]);
+    }
+    for (let i = 0; i < kinIds.length; i++) {
+      const kin = world.getCreature(kinIds[i]);
+      if (kin && kin.alive && kin.settlementId === settlement.id && kin.homeBuildingId) {
+        const kinHome = settlement.buildings.find((b) => b.id === kin.homeBuildingId);
+        if (kinHome && isBuildingEnterable(kinHome) && BUILDING_CATALOG[kinHome.type].housingCapacity > 0) {
+          const bp = BUILDING_CATALOG[kinHome.type];
+          const stats = world.getBuildingOccupantStats(kinHome.id);
+          // Allow mates/young one cozy family overflow slot so families stay together
+          if (stats.assigned < bp.housingCapacity + 2) {
+            creature.homeBuildingId = kinHome.id;
+            return kinHome;
+          }
+        }
+      }
+    }
+
+    // Otherwise pick the best available enterable housing building with open capacity
+    let best: BuildingInstance | null = null;
+    let bestScore = -Infinity;
+    for (let i = 0; i < settlement.buildings.length; i++) {
+      const b = settlement.buildings[i];
+      if (!isBuildingEnterable(b)) continue;
+      const bp = BUILDING_CATALOG[b.type];
+      if (bp.housingCapacity <= 0) continue;
+      // Land-only creatures can't enter deep-waterway buildings; strictly aquatic koi only use waterway domes
+      if (creature.def.strictlyAquatic && b.type !== 'aquatic_sanctuary') continue;
+      if (!creature.def.aquatic && bp.waterwayOnly) continue;
+
+      const stats = world.getBuildingOccupantStats(b.id);
+      if (stats.assigned >= bp.housingCapacity) continue;
+
+      let score = (bp.housingCapacity - stats.assigned) * 4;
+      if (creature.def.aquatic) {
+        if (creature.species === 'beaver' && b.type === 'beaver_lodge') score += 28;
+        else if (creature.species === 'otter' && b.type === 'otter_boathouse') score += 28;
+        else if (creature.species === 'fish' && b.type === 'aquatic_sanctuary') score += 32;
+        else if (bp.waterwayOnly) score += 16;
+      } else {
+        if (b.type === 'timber_house' || b.type === 'burrow_cottage') score += 22;
+        if (creature.role === 'guard' && b.type === 'watchtower') score += 26;
+        if ((creature.species === 'owl' || creature.role === 'mystic') && b.type === 'library') score += 24;
+        if (b.type === 'tavern' || b.type === 'guildhall') score += 8;
+      }
+      // Prefer homes slightly closer to the creature's current spot
+      const dist = Math.hypot(b.position.x - creature.x, b.position.z - creature.z);
+      score -= dist * 0.15;
+
+      if (score > bestScore) {
+        bestScore = score;
+        best = b;
+      }
+    }
+
+    if (best) {
+      creature.homeBuildingId = best.id;
+    }
+    return best;
+  }
+
+  /** Returns a species-natural thought string for outdoor sleeping. */
+  private getOutdoorSleepThought(creature: Creature, isTraveling: boolean): string {
+    if (isTraveling) {
+      return creature.sleepResumeActivity === 'emigrating'
+        ? 'Making camp beneath the canopy on our trek'
+        : 'Resting along the trade road before continuing';
+    }
+    switch (creature.def.sleep.outdoorPosture) {
+      case 'roost':
+        return 'Tucking head under wing for a quiet roost';
+      case 'coiled':
+        return 'Coiling up in a warm, sheltered spot to rest';
+      case 'shell_tucked':
+        return 'Tucking safely inside my shell for a nap';
+      case 'back_float':
+        return 'Floating gently for a peaceful river nap';
+      case 'hover_calm':
+        return 'Drifting calmly in the quiet current';
+      case 'amphibious':
+        return 'Resting quietly by the mossy bank';
+      default:
+        return creature.species === 'cat'
+          ? 'Curling up for a cozy catnap'
+          : 'Curling up for a peaceful woodland sleep';
+    }
+  }
+
+  /** Transitions a creature into resting: heading to their house/tavern door, or camping/napping outdoors. */
+  private beginSleep(creature: Creature, world: WorldState, resumeTravel: boolean): void {
+    if (resumeTravel) {
+      creature.sleepResumeActivity = creature.activity;
+      creature.sleepResumeTargetX = creature.targetX;
+      creature.sleepResumeTargetZ = creature.targetZ;
+    } else {
+      creature.sleepResumeActivity = null;
+      creature.sleepResumeTargetX = null;
+      creature.sleepResumeTargetZ = null;
+    }
+
+    creature.isActivelyWorking = false;
+    creature.activeConstructionStage = null;
+    creature.isDancingAtCelebration = false;
+    creature.targetResourceId = null;
+    creature.targetBridgeId = null;
+    creature.targetCreatureId = null;
+    creature.activity = 'resting';
+
+    const profile = creature.def.sleep;
+    const duration = world.rng.range(11, 18) * profile.durationScale;
+
+    // 1. Traveling creature: check for a friendly nearby tavern, otherwise camp outdoors right where they are
+    if (resumeTravel) {
+      if (!creature.def.strictlyAquatic && profile.prefersShelter) {
+        let nearbyTavern: { building: BuildingInstance; settlement: Settlement } | null = null;
+        let bestDist = 16;
+        for (let i = 0; i < world.settlements.length; i++) {
+          const s = world.settlements[i];
+          const stance =
+            s.id === creature.settlementId
+              ? 'allied'
+              : world.diplomacy.getStance(creature.settlementId, s.id);
+          if (stance === 'war' || stance === 'tense') continue;
+          for (let j = 0; j < s.buildings.length; j++) {
+            const b = s.buildings[j];
+            if (b.type !== 'tavern' || !isBuildingEnterable(b)) continue;
+            const d = Math.hypot(b.position.x - creature.x, b.position.z - creature.z);
+            if (d < bestDist) {
+              bestDist = d;
+              nearbyTavern = { building: b, settlement: s };
+            }
+          }
+        }
+        if (nearbyTavern) {
+          const threshold = getBuildingDoorThresholdPos(
+            nearbyTavern.building,
+            this.getCreatureRadius(creature) + 0.34,
+            nearbyTavern.settlement.adaptation,
+          );
+          if (world.terrain.canCreatureTraverse(threshold.x, threshold.z, creature.def)) {
+            creature.sleepPhase = 'heading_home';
+            creature.targetBuildingId = nearbyTavern.building.id;
+            creature.targetX = threshold.x;
+            creature.targetZ = threshold.z;
+            creature.actionTimer = 24;
+            creature.thought = `Stopping at ${nearbyTavern.settlement.name}'s Lantern Tavern to sleep`;
+            creature.resetNavigationState();
+            return;
+          }
+        }
+      }
+
+      creature.sleepPhase = 'sleeping_outdoors';
+      creature.targetBuildingId = null;
+      creature.targetX = creature.x;
+      creature.targetZ = creature.z;
+      creature.actionTimer = duration;
+      creature.thought = this.getOutdoorSleepThought(creature, true);
+      creature.resetNavigationState();
+      return;
+    }
+
+    // 2. Village bedtime / daytime nap: prefer assigned house if within reasonable distance & species wants shelter
+    const home = world.getSettlement(creature.settlementId);
+    const sunY = Math.sin((world.timeOfDay - 0.25) * Math.PI * 2);
+    const isSunnyDay = sunY > 0.15 && world.weather !== 'rain' && world.weather !== 'storm' && world.weather !== 'snow';
+    const prefersOutdoorNapNow =
+      !profile.prefersShelter ||
+      (creature.species === 'cat' && isSunnyDay && world.rng.chance(0.45)) ||
+      (creature.species === 'otter' &&
+        isSunnyDay &&
+        world.terrain.getHeightAt(creature.x, creature.z) < world.getEffectiveWaterLevel() - 0.05 &&
+        world.rng.chance(0.4));
+
+    if (home && !prefersOutdoorNapNow) {
+      const house = this.ensureHomeBuilding(creature, home, world);
+      if (house) {
+        const distToHouse = Math.hypot(house.position.x - creature.x, house.position.z - creature.z);
+        const maxCommuteDist = Math.max(44, home.radius + 26);
+        if (distToHouse <= maxCommuteDist) {
+          const threshold = getBuildingDoorThresholdPos(
+            house,
+            this.getCreatureRadius(creature) + 0.34,
+            home.adaptation,
+          );
+          if (
+            creature.def.aerial ||
+            world.terrain.canCreatureTraverse(threshold.x, threshold.z, creature.def)
+          ) {
+            creature.sleepPhase = 'heading_home';
+            creature.targetBuildingId = house.id;
+            creature.targetX = threshold.x;
+            creature.targetZ = threshold.z;
+            creature.actionTimer = Math.max(18, distToHouse / Math.max(1.5, creature.def.baseSpeed * 0.5) + 12);
+            creature.thought = `Heading home to the ${BUILDING_CATALOG[house.type].displayName}`;
+            creature.resetNavigationState();
+            return;
+          }
+        }
+      }
+    }
+
+    // 3. Fallback: settle down outdoors (near hearth/village edge if unhoused at home, or right here if far afield)
+    creature.sleepPhase = 'sleeping_outdoors';
+    creature.targetBuildingId = null;
+    if (home) {
+      const distHome = Math.hypot(home.center.x - creature.x, home.center.z - creature.z);
+      if (distHome < home.radius + 10) {
+        const ang = world.rng.range(0, Math.PI * 2);
+        const r = world.rng.range(2.6, Math.max(3.6, home.radius * 0.55));
+        creature.targetX = home.center.x + Math.cos(ang) * r;
+        creature.targetZ = home.center.z + Math.sin(ang) * r;
+        this.ensureReachableTarget(creature, world);
+      } else {
+        creature.targetX = creature.x;
+        creature.targetZ = creature.z;
+      }
+    } else {
+      creature.targetX = creature.x;
+      creature.targetZ = creature.z;
+    }
+    creature.actionTimer = duration;
+    creature.thought = this.getOutdoorSleepThought(creature, false);
+    creature.resetNavigationState();
+  }
+
+  /** Resumes any paused travel activity or returns creature to idle upon waking. */
+  private finishSleepAndResume(creature: Creature, world: WorldState): void {
+    const resume = creature.sleepResumeActivity;
+    const rtx = creature.sleepResumeTargetX;
+    const rtz = creature.sleepResumeTargetZ;
+    creature.sleepResumeActivity = null;
+    creature.sleepResumeTargetX = null;
+    creature.sleepResumeTargetZ = null;
+    creature.targetBuildingId = null;
+    creature.sleepPhase = 'awake';
+    creature.resetNavigationState();
+
+    if (resume === 'trading' && creature.tradeDestinationSettlementId) {
+      const dest = world.getSettlement(creature.tradeDestinationSettlementId);
+      if (dest) {
+        creature.activity = 'trading';
+        creature.targetX = rtx ?? dest.center.x;
+        creature.targetZ = rtz ?? dest.center.z;
+        const tradeDist = Math.hypot(creature.targetX - creature.x, creature.targetZ - creature.z);
+        creature.actionTimer = Math.max(40, tradeDist / 2.0 + 20);
+        creature.thought = `Resuming trade caravan to ${dest.name}`;
+        return;
+      }
+    } else if (resume === 'emigrating' && creature.emigrationPartyId) {
+      const party = world.settlementManager.getEmigrationParty(creature.emigrationPartyId);
+      if (party) {
+        creature.activity = 'emigrating';
+        creature.targetX = rtx ?? creature.emigrationTargetX ?? creature.x;
+        creature.targetZ = rtz ?? creature.emigrationTargetZ ?? creature.z;
+        creature.actionTimer = 110;
+        creature.thought = 'Breaking camp and continuing our pioneer trek';
+        return;
+      }
+    }
+
+    creature.activity = 'idle';
+    creature.actionTimer = 0.25;
   }
 
   private chooseNextActivity(creature: Creature, world: WorldState): void {
@@ -621,18 +1100,9 @@ export class CreatureAI {
       return;
     }
 
-    // 1. Low health or low energy -> rest at home
-    const isNight = world.timeOfDay < 0.22 || world.timeOfDay > 0.84;
-    if (
-      creature.energy < 24 ||
-      creature.health < creature.maxHealth * 0.55 ||
-      (isNight && creature.species !== 'owl' && world.rng.chance(0.45))
-    ) {
-      creature.activity = 'resting';
-      creature.targetX = home.center.x + world.rng.range(-home.radius * 0.6, home.radius * 0.6);
-      creature.targetZ = home.center.z + world.rng.range(-home.radius * 0.6, home.radius * 0.6);
-      creature.actionTimer = world.rng.range(6, 10);
-      creature.thought = isNight ? 'Nestling in for the night' : 'Catching a warm rest';
+    // 1. Species-appropriate sleep, homegoing & recovery (postponed by combat/fleeing/holidays)
+    if (this.shouldSleepNow(creature, world)) {
+      this.beginSleep(creature, world, false);
       return;
     }
 
@@ -1593,14 +2063,240 @@ export class CreatureAI {
     }
   }
 
-  private handleResting(creature: Creature, _world: WorldState, dt: number): void {
+  private handleResting(creature: Creature, world: WorldState, dt: number): void {
+    // National holiday wakes everyone to join the celebration
+    const nationalHoliday = world.festivals.getNationalHoliday();
+    if (nationalHoliday) {
+      if (creature.insideBuildingId !== null) {
+        world.wakeCreatureFromShelter(creature, true, false);
+      }
+      this.finishSleepAndResume(creature, world);
+      return;
+    }
+
+    // Backward compatibility if external code sets activity='resting' directly
+    if (creature.sleepPhase === 'awake') {
+      creature.sleepPhase = 'sleeping_outdoors';
+    }
+
+    const inWindow = isInSpeciesSleepWindow(
+      creature.def.sleep,
+      world.timeOfDay,
+      creature.getCircadianPhaseOffset(),
+    );
+
+    if (creature.sleepPhase === 'heading_home') {
+      const found = creature.targetBuildingId
+        ? world.getBuildingById(creature.targetBuildingId)
+        : undefined;
+      if (!found || !isBuildingEnterable(found.building)) {
+        creature.sleepPhase = 'sleeping_outdoors';
+        creature.targetBuildingId = null;
+        creature.targetX = creature.x;
+        creature.targetZ = creature.z;
+        creature.actionTimer = world.rng.range(9, 15) * creature.def.sleep.durationScale;
+        creature.thought = this.getOutdoorSleepThought(creature, creature.sleepResumeActivity !== null);
+        return;
+      }
+
+      const threshold = getBuildingDoorThresholdPos(
+        found.building,
+        this.getCreatureRadius(creature) + 0.34,
+        found.settlement.adaptation,
+      );
+      const distToDoor = Math.hypot(threshold.x - creature.x, threshold.z - creature.z);
+      if (distToDoor <= 1.15) {
+        world.openBuildingDoor(found.building, 1.5);
+        const interior = getBuildingDoorInteriorPos(found.building);
+        creature.sleepPhase = 'entering_door';
+        creature.targetX = interior.x;
+        creature.targetZ = interior.z;
+        creature.actionTimer = 0.85;
+        creature.thought = `Opening the door to the ${BUILDING_CATALOG[found.building.type].displayName}`;
+        return;
+      }
+
+      // If doorway cannot be reached (steep terrain or loop), fall back gracefully to outdoor sleep
+      if (creature.actionTimer <= 0 || creature.navLoopCount >= 2) {
+        creature.sleepPhase = 'sleeping_outdoors';
+        creature.targetBuildingId = null;
+        creature.targetX = creature.x;
+        creature.targetZ = creature.z;
+        creature.actionTimer = world.rng.range(10, 16) * creature.def.sleep.durationScale;
+        creature.thought = this.getOutdoorSleepThought(creature, creature.sleepResumeActivity !== null);
+        creature.resetNavigationState();
+      }
+      return;
+    }
+
+    if (creature.sleepPhase === 'entering_door') {
+      const found = creature.targetBuildingId
+        ? world.getBuildingById(creature.targetBuildingId)
+        : undefined;
+      if (!found || !isBuildingEnterable(found.building)) {
+        creature.sleepPhase = 'sleeping_outdoors';
+        creature.targetBuildingId = null;
+        creature.targetX = creature.x;
+        creature.targetZ = creature.z;
+        creature.actionTimer = world.rng.range(9, 14) * creature.def.sleep.durationScale;
+        return;
+      }
+      world.openBuildingDoor(found.building, 0.65);
+      const interior = getBuildingDoorInteriorPos(found.building);
+      const dx = interior.x - creature.x;
+      const dz = interior.z - creature.z;
+      const dist = Math.hypot(dx, dz);
+      const doorSwingReady = (found.building.doorOpen ?? 0) >= 0.28 || creature.actionTimer < 0.56;
+
+      if (dist > 0.05) {
+        const desiredH = Math.atan2(dx, dz);
+        this.turnCreatureToward(creature, desiredH, dt, 1.3);
+      }
+      if (doorSwingReady && dist > 0.24) {
+        const stepSpeed = Math.max(1.8, creature.def.baseSpeed * 0.62);
+        const step = Math.min(dist, stepSpeed * dt);
+        creature.x += (dx / dist) * step;
+        creature.z += (dz / dist) * step;
+        creature.currentSpeed = stepSpeed;
+        creature.moveIntensity = 0.65;
+        creature.gait = 'stroll';
+        creature.gaitEffort = 0.55;
+        creature.flightAltitude = Math.max(0, creature.flightAltitude - dt * 5);
+        creature.animPhase += dt * 4.2;
+        this.updateCreatureElevation(creature, world);
+      } else {
+        creature.currentSpeed *= Math.exp(-10 * dt);
+        creature.moveIntensity *= Math.exp(-10 * dt);
+      }
+
+      if (dist <= 0.26 || creature.actionTimer <= 0) {
+        creature.insideBuildingId = found.building.id;
+        creature.sleepPhase = 'sleeping_indoors';
+        creature.x = found.building.position.x;
+        creature.z = found.building.position.z;
+        creature.y = found.building.groundY;
+        creature.flightAltitude = 0;
+        creature.currentSpeed = 0;
+        creature.moveIntensity = 0;
+        creature.gait = 'idle';
+        creature.gaitEffort = 0;
+        creature.actionTimer = world.rng.range(12, 21) * creature.def.sleep.durationScale;
+        creature.thought = `Sleeping soundly inside the ${BUILDING_CATALOG[found.building.type].displayName}`;
+      }
+      return;
+    }
+
+    if (creature.sleepPhase === 'sleeping_indoors') {
+      const found = creature.insideBuildingId
+        ? world.getBuildingById(creature.insideBuildingId)
+        : undefined;
+      if (!found || !isBuildingEnterable(found.building)) {
+        world.wakeCreatureFromShelter(creature, false);
+        this.finishSleepAndResume(creature, world);
+        return;
+      }
+
+      creature.currentSpeed = 0;
+      creature.moveIntensity = 0;
+      creature.gait = 'idle';
+      creature.gaitEffort = 0;
+      creature.health = Math.min(creature.maxHealth, creature.health + dt * 5.8);
+      creature.energy = Math.min(100, creature.energy + dt * 9.2);
+      creature.sleepDebt = Math.max(0, creature.sleepDebt - dt * 7.8);
+      creature.mood = Math.min(100, creature.mood + dt * 1.4);
+
+      const restedEnough = creature.energy >= 80 && creature.sleepDebt <= 14;
+      const fullRest = creature.energy >= 95 && creature.sleepDebt <= 6;
+      const shouldWake =
+        (!inWindow && restedEnough) ||
+        (creature.actionTimer <= 0 && (!inWindow || fullRest));
+
+      if (shouldWake) {
+        world.openBuildingDoor(found.building, 1.5);
+        const doorT = getBuildingDoorTransform(found.building);
+        const interior = getBuildingDoorInteriorPos(found.building);
+        const threshold = getBuildingDoorThresholdPos(
+          found.building,
+          this.getCreatureRadius(creature) + 0.36,
+          found.settlement.adaptation,
+        );
+        creature.insideBuildingId = null;
+        creature.x = interior.x;
+        creature.z = interior.z;
+        creature.y = found.building.groundY;
+        creature.heading = doorT.outwardHeading;
+        creature.steerHeading = doorT.outwardHeading;
+        creature.targetX = threshold.x;
+        creature.targetZ = threshold.z;
+        creature.targetBuildingId = found.building.id;
+        creature.sleepPhase = 'exiting_door';
+        creature.actionTimer = 0.85;
+        creature.thought = 'Stepping outside, refreshed and ready';
+      }
+      return;
+    }
+
+    if (creature.sleepPhase === 'exiting_door') {
+      const found = creature.targetBuildingId
+        ? world.getBuildingById(creature.targetBuildingId)
+        : undefined;
+      if (found) {
+        world.openBuildingDoor(found.building, 0.6);
+      }
+      const dx = creature.targetX - creature.x;
+      const dz = creature.targetZ - creature.z;
+      const dist = Math.hypot(dx, dz);
+      const doorSwingReady =
+        !found || (found.building.doorOpen ?? 0) >= 0.25 || creature.actionTimer < 0.56;
+
+      if (dist > 0.05) {
+        const desiredH = Math.atan2(dx, dz);
+        this.turnCreatureToward(creature, desiredH, dt, 1.3);
+      }
+      if (doorSwingReady && dist > 0.22) {
+        const stepSpeed = Math.max(2.0, creature.def.baseSpeed * 0.68);
+        const step = Math.min(dist, stepSpeed * dt);
+        creature.x += (dx / dist) * step;
+        creature.z += (dz / dist) * step;
+        creature.currentSpeed = stepSpeed;
+        creature.moveIntensity = 0.68;
+        creature.gait = 'stroll';
+        creature.gaitEffort = 0.58;
+        creature.animPhase += dt * 4.4;
+        this.updateCreatureElevation(creature, world);
+      }
+
+      if (dist <= 0.26 || creature.actionTimer <= 0) {
+        creature.x = creature.targetX;
+        creature.z = creature.targetZ;
+        this.updateCreatureElevation(creature, world);
+        this.finishSleepAndResume(creature, world);
+      }
+      return;
+    }
+
+    // Outdoor sleep (travel camp, sunny catnap, floating otter, frog, or unhoused villager)
     const dist = Math.hypot(creature.targetX - creature.x, creature.targetZ - creature.z);
-    if (dist < 3.5) {
+    if (dist < 1.35) {
+      creature.targetX = creature.x;
+      creature.targetZ = creature.z;
+      if (creature.def.aerial && creature.flightAltitude > 0) {
+        creature.flightAltitude = Math.max(0, creature.flightAltitude - dt * 3.8);
+      }
       creature.health = Math.min(creature.maxHealth, creature.health + dt * 4.2);
       creature.energy = Math.min(100, creature.energy + dt * 6.5);
-    }
-    if (creature.actionTimer <= 0 && creature.energy > 65) {
-      creature.activity = 'idle';
+      creature.sleepDebt = Math.max(0, creature.sleepDebt - dt * 5.8);
+
+      const restedEnough = creature.energy >= 78 && creature.sleepDebt <= 18;
+      const fullRest = creature.energy >= 92 && creature.sleepDebt <= 10;
+      if (
+        (!inWindow && restedEnough) ||
+        (creature.actionTimer <= 0 && (!inWindow || fullRest))
+      ) {
+        this.finishSleepAndResume(creature, world);
+      }
+    } else if (creature.actionTimer <= 0) {
+      this.finishSleepAndResume(creature, world);
     }
   }
 
@@ -2448,7 +3144,8 @@ export class CreatureAI {
     if (
       dist > stopDist &&
       dist < 1.55 &&
-      !isUrgentActivity
+      !isUrgentActivity &&
+      creature.sleepPhase !== 'heading_home'
     ) {
       for (let i = 0; i < this.nearbyCreatures.length; i++) {
         const other = this.nearbyCreatures[i];
@@ -3283,7 +3980,14 @@ export class CreatureAI {
 
       for (let i = 0; i < alive.length; i++) {
         const a = alive[i];
-        if (!a.alive) continue;
+        if (
+          !a.alive ||
+          a.insideBuildingId !== null ||
+          a.sleepPhase === 'entering_door' ||
+          a.sleepPhase === 'exiting_door'
+        ) {
+          continue;
+        }
         const aR = getCreaturePersonalRadius(a);
         const aAlt = a.def.aerial ? a.flightAltitude : 0;
         const cx = Math.floor(a.x * INV_CREATURE_CELL_SIZE) + gridHalf;

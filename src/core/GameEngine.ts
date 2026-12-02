@@ -13,10 +13,11 @@ import {
 } from './SaveStore';
 import { generateRandomSeed } from './SeededRandom';
 import type { SelectionTarget } from './Types';
-import type { CreaturePovPose } from '@rendering/CameraController';
+import type { CreaturePovPose, ShelteredPovView } from '@rendering/CameraController';
 import { SceneManager } from '@rendering/SceneManager';
 import type { Creature } from '@simulation/creatures/Creature';
 import { computeStrideCycleLengthWorld } from '@simulation/creatures/StrideKinematics';
+import { getBuildingDoorTransform } from '@simulation/settlements/Settlement';
 import { WorldState } from '@simulation/WorldState';
 import { HudManager } from '@ui/HudManager';
 import { nextPaintFrame, type SplashScreen } from '@ui/SplashScreen';
@@ -89,6 +90,14 @@ export class GameEngine {
   private autosaveDirtyWhileInFlight = false;
   private pendingAutosaveIdleId: number | null = null;
   private pendingAutosaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly povShelteredScratch = {
+    cameraX: 0,
+    cameraY: 0,
+    cameraZ: 0,
+    lookAtX: 0,
+    lookAtY: 0,
+    lookAtZ: 0,
+  };
   private readonly povPoseScratch = {
     x: 0,
     y: 0,
@@ -98,8 +107,10 @@ export class GameEngine {
     bobOffset: 0,
     swayOffset: 0,
     alive: true,
+    shelteredView: null as ShelteredPovView | null,
   };
 
+  // Bound window listeners
   private readonly onKeyDownBound: (e: KeyboardEvent) => void;
   private readonly onFullscreenChangeBound: () => void;
   private readonly onVisibilityChangeBound: () => void;
@@ -664,6 +675,34 @@ export class GameEngine {
       eyeHeight = safeEyeY - c.y;
     }
 
+    // When the POV creature steps through a doorway or sleeps inside a house, smoothly pull back
+    // to a cozy 3/4 exterior vantage watching the house & doorway until they step back outside
+    let shelteredView: ShelteredPovView | null = null;
+    if (
+      c.insideBuildingId !== null ||
+      c.sleepPhase === 'entering_door' ||
+      c.sleepPhase === 'exiting_door'
+    ) {
+      const buildingId = c.insideBuildingId ?? c.targetBuildingId ?? c.homeBuildingId;
+      const found = buildingId ? this.world.getBuildingById(buildingId) : null;
+      if (found) {
+        const b = found.building;
+        const door = getBuildingDoorTransform(b);
+        const camX = door.doorX + door.normalX * 6.4 - door.normalZ * 2.1;
+        const camZ = door.doorZ + door.normalZ * 6.4 + door.normalX * 2.1;
+        const groundAtCam = Math.max(waterLevel, this.world.terrain.getHeightAt(camX, camZ));
+        const camY = Math.max(groundAtCam + 2.2, b.groundY + 3.4);
+        const scratch = this.povShelteredScratch;
+        scratch.cameraX = camX;
+        scratch.cameraY = camY;
+        scratch.cameraZ = camZ;
+        scratch.lookAtX = door.doorX * 0.65 + b.position.x * 0.35;
+        scratch.lookAtY = b.groundY + 1.35;
+        scratch.lookAtZ = door.doorZ * 0.65 + b.position.z * 0.35;
+        shelteredView = scratch;
+      }
+    }
+
     const pose = this.povPoseScratch;
     pose.x = c.x;
     pose.y = c.y;
@@ -673,6 +712,7 @@ export class GameEngine {
     pose.bobOffset = bobOffset;
     pose.swayOffset = swayOffset;
     pose.alive = c.alive;
+    pose.shelteredView = shelteredView;
     return pose;
   }
 

@@ -1,5 +1,17 @@
 import type { BuildingType, ResourceType } from '@core/Types';
 
+export interface BuildingDoorSpec {
+  /** Local-space doorway center on the exterior facade (matching SettlementRenderer). */
+  readonly localX: number;
+  readonly localY: number;
+  readonly localZ: number;
+  /** Local-space unit outward normal from the doorway. */
+  readonly normalX: number;
+  readonly normalZ: number;
+  /** Door animation style: single hinged door, guildhall double doors, or open water arch. */
+  readonly style: 'hinged' | 'double_hinged' | 'open_arch';
+}
+
 export interface BuildingBlueprint {
   readonly type: BuildingType;
   readonly displayName: string;
@@ -12,6 +24,8 @@ export interface BuildingBlueprint {
   readonly maxPerSettlement: number;
   readonly minCompletedToUnlock?: number;
   readonly waterwayOnly?: boolean;
+  /** Doorway anchor & style for enterable buildings (housing, taverns, lodges, halls). */
+  readonly door?: BuildingDoorSpec;
   readonly description: string;
 }
 
@@ -49,6 +63,7 @@ export const BUILDING_CATALOG: Record<BuildingType, BuildingBlueprint> = {
     prosperityValue: 8,
     devotionValue: 1,
     maxPerSettlement: 9,
+    door: { localX: 0, localY: 0.94, localZ: 1.58, normalX: 0, normalZ: 1, style: 'hinged' },
     description: 'A snug timber-and-moss woodland dwelling with glowing circular windows.',
   },
   timber_house: {
@@ -61,6 +76,7 @@ export const BUILDING_CATALOG: Record<BuildingType, BuildingBlueprint> = {
     prosperityValue: 15,
     devotionValue: 2,
     maxPerSettlement: 10,
+    door: { localX: 0, localY: 0.58, localZ: 1.08, normalX: 0, normalZ: 1, style: 'hinged' },
     description: 'A two-story half-timbered woodland home crowned with carved eaves.',
   },
   granary: {
@@ -97,6 +113,7 @@ export const BUILDING_CATALOG: Record<BuildingType, BuildingBlueprint> = {
     prosperityValue: 20,
     devotionValue: 1,
     maxPerSettlement: 3,
+    door: { localX: 0.82, localY: 0.92, localZ: 1.08, normalX: 0, normalZ: 1, style: 'hinged' },
     description: 'Warm brick-oven bakery filling city lanes with golden acorn loaves and berry tarts.',
   },
   tavern: {
@@ -109,6 +126,7 @@ export const BUILDING_CATALOG: Record<BuildingType, BuildingBlueprint> = {
     prosperityValue: 24,
     devotionValue: 2,
     maxPerSettlement: 3,
+    door: { localX: 0, localY: 1.07, localZ: 1.35, normalX: 0, normalZ: 1, style: 'hinged' },
     description: 'Warm hearth hall where woodland kin share stories, cider, and alliances.',
   },
   workshop: {
@@ -121,6 +139,7 @@ export const BUILDING_CATALOG: Record<BuildingType, BuildingBlueprint> = {
     prosperityValue: 22,
     devotionValue: 1,
     maxPerSettlement: 4,
+    door: { localX: 1.36, localY: 0.62, localZ: 0, normalX: 1, normalZ: 0, style: 'hinged' },
     description: 'Craft hall refining timber, stone, and herbs into prized trade wares and masonry.',
   },
   windmill: {
@@ -134,6 +153,7 @@ export const BUILDING_CATALOG: Record<BuildingType, BuildingBlueprint> = {
     devotionValue: 2,
     maxPerSettlement: 2,
     minCompletedToUnlock: 3,
+    door: { localX: 0, localY: 0.68, localZ: 1.66, normalX: 0, normalZ: 1, style: 'hinged' },
     description: 'Sweeping canvas-sailed mill tower grinding harvest grain and turning timber planks.',
   },
   greenhouse: {
@@ -159,6 +179,7 @@ export const BUILDING_CATALOG: Record<BuildingType, BuildingBlueprint> = {
     prosperityValue: 15,
     devotionValue: 2,
     maxPerSettlement: 4,
+    door: { localX: 0, localY: 0.62, localZ: 1.12, normalX: 0, normalZ: 1, style: 'hinged' },
     description: 'Tall timber lookout perched over the clearings to spot caravans, raiders, and omens.',
   },
   shrine: {
@@ -197,6 +218,7 @@ export const BUILDING_CATALOG: Record<BuildingType, BuildingBlueprint> = {
     devotionValue: 10,
     maxPerSettlement: 2,
     minCompletedToUnlock: 5,
+    door: { localX: 0, localY: 1.05, localZ: 2.3, normalX: 0, normalZ: 1, style: 'hinged' },
     description: 'Domed octagonal woodland library preserving star-charts, lore scrolls, and craft blueprints.',
   },
   guildhall: {
@@ -210,6 +232,7 @@ export const BUILDING_CATALOG: Record<BuildingType, BuildingBlueprint> = {
     devotionValue: 8,
     maxPerSettlement: 2,
     minCompletedToUnlock: 6,
+    door: { localX: 0, localY: 1.22, localZ: 1.58, normalX: 0, normalZ: 1, style: 'double_hinged' },
     description: 'Monumental civic hall with twin gables and a gleaming bell cupola anchoring a growing city.',
   },
   beaver_lodge: {
@@ -223,6 +246,7 @@ export const BUILDING_CATALOG: Record<BuildingType, BuildingBlueprint> = {
     devotionValue: 2,
     maxPerSettlement: 8,
     waterwayOnly: true,
+    door: { localX: 0, localY: 0.22, localZ: 1.54, normalX: 0, normalZ: 1, style: 'open_arch' },
     description:
       'Domed river-branch lodge woven by beavers with a mossy cap, cozy hearth chimney, and submerged splash-entry.',
   },
@@ -237,6 +261,7 @@ export const BUILDING_CATALOG: Record<BuildingType, BuildingBlueprint> = {
     devotionValue: 2,
     maxPerSettlement: 7,
     waterwayOnly: true,
+    door: { localX: 0, localY: 0.94, localZ: 1.0, normalX: 0, normalZ: 1, style: 'hinged' },
     description:
       'Buoyant timber houseboat moored to cedar river-pilings with glowing brass portholes and hanging river-lanterns.',
   },
@@ -251,6 +276,7 @@ export const BUILDING_CATALOG: Record<BuildingType, BuildingBlueprint> = {
     devotionValue: 2,
     maxPerSettlement: 3,
     waterwayOnly: true,
+    door: { localX: -0.28, localY: 1.02, localZ: 1.24, normalX: 0, normalZ: 1, style: 'hinged' },
     description:
       'Piling-mounted cedar mill harnessing the river current with a turning paddle wheel to saw driftwood and grind reeds.',
   },
@@ -280,6 +306,7 @@ export const BUILDING_CATALOG: Record<BuildingType, BuildingBlueprint> = {
     maxPerSettlement: 3,
     minCompletedToUnlock: 3,
     waterwayOnly: true,
+    door: { localX: 0, localY: 0.25, localZ: 1.75, normalX: 0, normalZ: 1, style: 'open_arch' },
     description:
       'Sunlit half-submerged glass-and-coral dome with open water arches where river koi and otters tend luminous water gardens.',
   },

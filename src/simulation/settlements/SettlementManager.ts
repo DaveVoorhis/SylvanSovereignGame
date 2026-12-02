@@ -488,6 +488,7 @@ export class SettlementManager {
     if (idx !== -1) {
       settlement.buildings.splice(idx, 1);
     }
+    world.evictBuildingOccupants(building.id);
     world.structureRevision++;
 
     const replacement = building.replacementType;
@@ -682,7 +683,11 @@ export class SettlementManager {
   private pruneStaleEmigrations(world: WorldState): void {
     for (const [partyId] of this.activeEmigrations) {
       const hasLivingPioneer = world.creatures.some(
-        (c) => c.alive && c.emigrationPartyId === partyId && c.activity === 'emigrating',
+        (c) =>
+          c.alive &&
+          c.emigrationPartyId === partyId &&
+          (c.activity === 'emigrating' ||
+            (c.activity === 'resting' && c.sleepResumeActivity === 'emigrating')),
       );
       if (!hasLivingPioneer) {
         this.activeEmigrations.delete(partyId);
@@ -880,6 +885,7 @@ export class SettlementManager {
       victim.disassembling = true;
       victim.completed = false;
       victim.replacementType = replacementType;
+      world.evictBuildingOccupants(victim.id);
       world.structureRevision++;
 
       world.chronicle.record(
@@ -1020,6 +1026,9 @@ export class SettlementManager {
     const trekTimeout = Math.max(150, trekDist / 1.2 + 80);
 
     for (const pioneer of pioneers) {
+      if (pioneer.insideBuildingId !== null || pioneer.sleepPhase !== 'awake') {
+        world.wakeCreatureFromShelter(pioneer, true, false);
+      }
       pioneer.activity = 'emigrating';
       pioneer.emigrationPartyId = partyId;
       pioneer.emigrationTargetX = site.x;
@@ -1126,6 +1135,9 @@ export class SettlementManager {
 
     const trekTimeout = Math.max(150, trekDist / 1.2 + 80);
     for (const pioneer of pioneers) {
+      if (pioneer.insideBuildingId !== null || pioneer.sleepPhase !== 'awake') {
+        world.wakeCreatureFromShelter(pioneer, true, false);
+      }
       pioneer.activity = 'emigrating';
       pioneer.emigrationPartyId = partyId;
       pioneer.emigrationTargetX = site.x;

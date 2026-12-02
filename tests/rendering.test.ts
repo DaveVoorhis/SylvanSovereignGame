@@ -2832,4 +2832,178 @@ describe('High-Resolution Whimsical Procedural Models', () => {
     sportsRenderer.dispose();
     creatureRenderer.dispose();
   });
+
+  it('rotates hinged single and double building doors smoothly when BuildingInstance.doorOpen changes', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 20260810,
+      initialSettlements: 1,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 2,
+      deityDecisionIntervalSec: 999,
+    });
+    const host = world.settlements[0];
+    const cottage = {
+      id: 'door_test_cottage',
+      type: 'burrow_cottage' as const,
+      settlementId: host.id,
+      position: { x: host.center.x + 6, z: host.center.z + 6 },
+      groundY: host.groundY,
+      rotation: 0,
+      progress: 100,
+      completed: true,
+      doorOpen: 0,
+    };
+    const guildhall = {
+      id: 'door_test_guildhall',
+      type: 'guildhall' as const,
+      settlementId: host.id,
+      position: { x: host.center.x - 8, z: host.center.z + 6 },
+      groundY: host.groundY,
+      rotation: 0,
+      progress: 100,
+      completed: true,
+      doorOpen: 0,
+    };
+    host.buildings.push(cottage, guildhall);
+
+    const scene = new THREE.Scene();
+    const settlementRenderer = new SettlementRenderer(scene, world, createStubTextureLibrary());
+    settlementRenderer.update(0.05);
+
+    const cottageGroup = settlementRenderer.rootGroup.children.find(
+      (c) => c.userData.selectionTarget?.id === cottage.id,
+    )!;
+    const guildGroup = settlementRenderer.rootGroup.children.find(
+      (c) => c.userData.selectionTarget?.id === guildhall.id,
+    )!;
+    const cottagePivot = cottageGroup.getObjectByName('door_pivot')!;
+    const guildLeftPivot = guildGroup.getObjectByName('door_pivot')!;
+    const guildRightPivot = guildGroup.getObjectByName('door_pivot_right')!;
+    expect(cottagePivot).toBeDefined();
+    expect(guildLeftPivot).toBeDefined();
+    expect(guildRightPivot).toBeDefined();
+    expect(cottagePivot.rotation.y).toBeCloseTo(0, 5);
+
+    // Swing doors open
+    cottage.doorOpen = 1;
+    guildhall.doorOpen = 1;
+    settlementRenderer.update(0.05);
+    expect(Math.abs(cottagePivot.rotation.y)).toBeGreaterThan(1.2);
+    expect(guildLeftPivot.rotation.y).toBeLessThan(-1.2);
+    expect(guildRightPivot.rotation.y).toBeGreaterThan(1.2);
+
+    // Swing doors closed
+    cottage.doorOpen = 0;
+    guildhall.doorOpen = 0;
+    settlementRenderer.update(0.05);
+    expect(cottagePivot.rotation.y).toBeCloseTo(0, 5);
+    expect(guildLeftPivot.rotation.y).toBeCloseTo(0, 5);
+    expect(guildRightPivot.rotation.y).toBeCloseTo(0, 5);
+    settlementRenderer.dispose();
+  });
+
+  it('animates natural outdoor sleep poses with closed eyes and hides indoor sheltered creatures', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 20260811,
+      initialSettlements: 1,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 2,
+      deityDecisionIntervalSec: 999,
+    });
+    const host = world.settlements[0];
+    const fox = world.spawnCreature(host, 'fox', 'forager', { ageDays: 5 });
+    fox.activity = 'resting';
+    fox.sleepPhase = 'sleeping_outdoors';
+    fox.moveIntensity = 0;
+    fox.energy = 35;
+
+    const scene = new THREE.Scene();
+    const creatureRenderer = new CreatureRenderer(scene, world);
+    // Settle into deep sleep over ~1.5s
+    for (let i = 0; i < 35; i++) {
+      creatureRenderer.update(0.05, null);
+    }
+    const foxRoot = creatureRenderer.rootGroup.children.find(
+      (obj) => obj.userData.selectionTarget?.id === fox.id,
+    )!;
+    expect(foxRoot.visible).toBe(true);
+    const eyes: THREE.Object3D[] = [];
+    foxRoot.traverse((obj) => {
+      if (obj.name === 'creature_eye') eyes.push(obj);
+    });
+    expect(eyes.length).toBe(2);
+    // Eyes close naturally (Y scale flattened below half of X scale)
+    expect(eyes[0].scale.y).toBeLessThan(eyes[0].scale.x * 0.45);
+
+    // Stepping indoors hides the creature rig, while crossing a doorway in POV keeps it visible
+    fox.sleepPhase = 'entering_door';
+    creatureRenderer.update(0.05, null, fox.id);
+    expect(foxRoot.visible).toBe(true);
+
+    fox.insideBuildingId = 'fake_house_id';
+    fox.sleepPhase = 'sleeping_indoors';
+    creatureRenderer.update(0.05, null, fox.id);
+    expect(foxRoot.visible).toBe(false);
+    creatureRenderer.dispose();
+  });
+
+  it('smoothly pulls POV camera back to an exterior house view when sheltered and returns on exit', () => {
+    const hadWindow = typeof window !== 'undefined';
+    if (!hadWindow) {
+      (globalThis as { window?: unknown }).window = {
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+    }
+    const fakeDom = {
+      style: { touchAction: '' },
+      clientWidth: 1280,
+      clientHeight: 720,
+      ownerDocument: { addEventListener: () => {}, removeEventListener: () => {}, pointerLockElement: null },
+      getRootNode: () => ({ addEventListener: () => {}, removeEventListener: () => {} }),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      setPointerCapture: () => {},
+      releasePointerCapture: () => {},
+    } as unknown as HTMLElement;
+
+    try {
+      const camera = new THREE.PerspectiveCamera(46, 16 / 9, 0.22, 1000);
+      const controller = new CameraController(camera, fakeDom);
+      let isSheltered = false;
+      controller.enterCreaturePov(() => ({
+        x: 10,
+        y: 2,
+        z: 10,
+        heading: 0,
+        eyeHeight: 1.0,
+        bobOffset: 0,
+        alive: true,
+        shelteredView: isSheltered
+          ? { cameraX: 10, cameraY: 6.5, cameraZ: 18, lookAtX: 10, lookAtY: 3.2, lookAtZ: 10 }
+          : null,
+      }));
+      controller.update(0.05);
+      expect(controller.getPovShelterBlend()).toBe(0);
+      expect(camera.position.z).toBeCloseTo(10.25, 1);
+
+      // Enter house -> smoothly pulls back toward exterior vantage (z=18, y=6.5)
+      isSheltered = true;
+      for (let i = 0; i < 40; i++) controller.update(0.05);
+      expect(controller.getPovShelterBlend()).toBeGreaterThan(0.95);
+      expect(camera.position.z).toBeGreaterThan(17.2);
+      expect(camera.position.y).toBeGreaterThan(5.8);
+
+      // Step back outside -> smoothly glides back to first-person eye view
+      isSheltered = false;
+      for (let i = 0; i < 45; i++) controller.update(0.05);
+      expect(controller.getPovShelterBlend()).toBeLessThan(0.05);
+      expect(camera.position.z).toBeLessThan(11.0);
+      controller.dispose();
+    } finally {
+      if (!hadWindow) {
+        delete (globalThis as { window?: unknown }).window;
+      }
+    }
+  });
 });

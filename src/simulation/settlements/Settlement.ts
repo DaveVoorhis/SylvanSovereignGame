@@ -28,6 +28,84 @@ export interface BuildingInstance {
   disassembling?: boolean;
   /** Larger replacement building queued to rise on this reclaimed plot once disassembly finishes. */
   replacementType?: BuildingType;
+  /** Smooth door opening fraction [0..1] animated as creatures enter or exit (runtime state). */
+  doorOpen?: number;
+  /** Remaining seconds to hold the door open while a creature crosses the doorway (runtime state). */
+  doorHoldTimer?: number;
+}
+
+export interface BuildingDoorTransform {
+  /** World-space position of the doorway opening on the facade. */
+  readonly doorX: number;
+  readonly doorZ: number;
+  /** World-space unit outward normal pointing away from the doorway. */
+  readonly normalX: number;
+  readonly normalZ: number;
+  /** World-space heading (radians, +Z = 0, +X = PI/2) pointing outward from the doorway. */
+  readonly outwardHeading: number;
+}
+
+/** Returns true if the building is completed, not being disassembled, and has an enterable doorway. */
+export function isBuildingEnterable(building: BuildingInstance): boolean {
+  if (!building.completed || building.disassembling) return false;
+  return BUILDING_CATALOG[building.type].door !== undefined;
+}
+
+/** Computes world-space doorway position and outward normal for a building. */
+export function getBuildingDoorTransform(building: BuildingInstance): BuildingDoorTransform {
+  const bp = BUILDING_CATALOG[building.type];
+  const door = bp.door;
+  const cosR = Math.cos(building.rotation);
+  const sinR = Math.sin(building.rotation);
+  const lx = door ? door.localX : 0;
+  const lz = door ? door.localZ : bp.footprintRadius * 0.72;
+  const lnx = door ? door.normalX : 0;
+  const lnz = door ? door.normalZ : 1;
+
+  // Three.js Y-axis rotation: x' = x*cos(r) + z*sin(r), z' = -x*sin(r) + z*cos(r)
+  const doorX = building.position.x + lx * cosR + lz * sinR;
+  const doorZ = building.position.z - lx * sinR + lz * cosR;
+  const normalX = lnx * cosR + lnz * sinR;
+  const normalZ = -lnx * sinR + lnz * cosR;
+  return {
+    doorX,
+    doorZ,
+    normalX,
+    normalZ,
+    outwardHeading: Math.atan2(normalX, normalZ),
+  };
+}
+
+/**
+ * Returns the walkable outdoor threshold point directly in front of a building's door,
+ * guaranteed to sit outside the building's solid collision footprint.
+ */
+export function getBuildingDoorThresholdPos(
+  building: BuildingInstance,
+  clearance = 0.58,
+  adaptation?: VillageAdaptationId,
+): Vec2 {
+  const bp = BUILDING_CATALOG[building.type];
+  const dt = getBuildingDoorTransform(building);
+  const mult = adaptation === 'mountain_stone' ? 1.04 : 0.88;
+  const minCenterDist = bp.footprintRadius * mult + clearance;
+  const dx = dt.doorX - building.position.x;
+  const dz = dt.doorZ - building.position.z;
+  const projAlongNormal = dx * dt.normalX + dz * dt.normalZ;
+  const push = Math.max(0.55, minCenterDist - projAlongNormal);
+  return {
+    x: dt.doorX + dt.normalX * push,
+    z: dt.doorZ + dt.normalZ * push,
+  };
+}
+
+/** Returns a point tucked cleanly behind the doorway plane inside the building. */
+export function getBuildingDoorInteriorPos(building: BuildingInstance): Vec2 {
+  const dt = getBuildingDoorTransform(building);
+  return {
+    x: dt.doorX - dt.normalX * 0.42,
+    z: dt.doorZ - dt.normalZ * 0.42,
+  };
 }
 
 export interface SettlementSnapshot {

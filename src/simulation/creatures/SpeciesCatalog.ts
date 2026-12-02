@@ -1,4 +1,23 @@
-import type { LocomotionKind, SpeciesId } from '@core/Types';
+import type {
+  CircadianChronotype,
+  LocomotionKind,
+  OutdoorSleepPosture,
+  SpeciesId,
+} from '@core/Types';
+
+export interface SpeciesSleepProfile {
+  readonly chronotype: CircadianChronotype;
+  /** Daily sleep windows in world timeOfDay [0..1]; start > end wraps across midnight. */
+  readonly sleepWindows: readonly (readonly [number, number])[];
+  /** Relative sleep duration scale (0.65 quick catnappers .. 1.35 heavy sleepers). */
+  readonly durationScale: number;
+  /** Sensitivity to winter / freezing torpor (0..1). */
+  readonly winterTorpor: number;
+  /** Natural outdoor sleep posture when camping, napping, or unhoused. */
+  readonly outdoorPosture: OutdoorSleepPosture;
+  /** True if the species prefers indoor cottages/lodges when in their home settlement. */
+  readonly prefersShelter: boolean;
+}
 
 export interface SpeciesDefinition {
   readonly id: SpeciesId;
@@ -46,6 +65,7 @@ export interface SpeciesDefinition {
     | 'beaver'
     | 'otter'
     | 'fish';
+  readonly sleep: SpeciesSleepProfile;
   readonly lore: string;
 }
 
@@ -73,6 +93,14 @@ export const SPECIES_CATALOG: Record<SpeciesId, SpeciesDefinition> = {
     accentColor: 0xd4a44a,
     cloakColor: 0x4b3048,
     silhouette: 'bird',
+    sleep: {
+      chronotype: 'diurnal',
+      sleepWindows: [[0.78, 0.24]],
+      durationScale: 0.95,
+      winterTorpor: 0.1,
+      outdoorPosture: 'roost',
+      prefersShelter: true,
+    },
     lore: 'Clever corvid merchants and omen-watchers who trade trinkets across canopies.',
   },
   sparrow: {
@@ -98,6 +126,14 @@ export const SPECIES_CATALOG: Record<SpeciesId, SpeciesDefinition> = {
     accentColor: 0x523b29,
     cloakColor: 0x4b6e49,
     silhouette: 'bird',
+    sleep: {
+      chronotype: 'diurnal',
+      sleepWindows: [[0.76, 0.23]],
+      durationScale: 0.95,
+      winterTorpor: 0.15,
+      outdoorPosture: 'roost',
+      prefersShelter: true,
+    },
     lore: 'Nimble songbird couriers and weavers of sunlit timber eaves.',
   },
   robin: {
@@ -123,6 +159,14 @@ export const SPECIES_CATALOG: Record<SpeciesId, SpeciesDefinition> = {
     accentColor: 0xe6dccb,
     cloakColor: 0x2d4e43,
     silhouette: 'bird',
+    sleep: {
+      chronotype: 'diurnal',
+      sleepWindows: [[0.75, 0.21]],
+      durationScale: 0.95,
+      winterTorpor: 0.15,
+      outdoorPosture: 'roost',
+      prefersShelter: true,
+    },
     lore: 'Fiercely territorial heralds of dawn who guard hearth-squares and shrines.',
   },
   squirrel: {
@@ -148,6 +192,14 @@ export const SPECIES_CATALOG: Record<SpeciesId, SpeciesDefinition> = {
     accentColor: 0x6f2e14,
     cloakColor: 0x3b633c,
     silhouette: 'squirrel',
+    sleep: {
+      chronotype: 'diurnal',
+      sleepWindows: [[0.77, 0.24]],
+      durationScale: 1.05,
+      winterTorpor: 0.35,
+      outdoorPosture: 'curled',
+      prefersShelter: true,
+    },
     lore: 'Master carpenters and tireless hoarders of acorns, timber, and woodland lore.',
   },
   mouse: {
@@ -173,6 +225,14 @@ export const SPECIES_CATALOG: Record<SpeciesId, SpeciesDefinition> = {
     accentColor: 0xd99e9e,
     cloakColor: 0x8b4c39,
     silhouette: 'rodent_longtail',
+    sleep: {
+      chronotype: 'nocturnal',
+      sleepWindows: [[0.31, 0.67]],
+      durationScale: 0.95,
+      winterTorpor: 0.3,
+      outdoorPosture: 'curled',
+      prefersShelter: true,
+    },
     lore: 'Resourceful bakers, herbalists, and snug cottage-architects of the roots.',
   },
   rat: {
@@ -198,6 +258,14 @@ export const SPECIES_CATALOG: Record<SpeciesId, SpeciesDefinition> = {
     accentColor: 0xc98d8d,
     cloakColor: 0x5c2f2f,
     silhouette: 'rodent_longtail',
+    sleep: {
+      chronotype: 'nocturnal',
+      sleepWindows: [[0.34, 0.69]],
+      durationScale: 0.95,
+      winterTorpor: 0.2,
+      outdoorPosture: 'curled',
+      prefersShelter: true,
+    },
     lore: 'Shrewd river-traders, alchemists, and bold guild-bargainers.',
   },
   frog: {
@@ -223,6 +291,14 @@ export const SPECIES_CATALOG: Record<SpeciesId, SpeciesDefinition> = {
     accentColor: 0xdba738,
     cloakColor: 0x2e586e,
     silhouette: 'frog',
+    sleep: {
+      chronotype: 'crepuscular',
+      sleepWindows: [[0.38, 0.62], [0.9, 0.12]],
+      durationScale: 0.95,
+      winterTorpor: 0.65,
+      outdoorPosture: 'amphibious',
+      prefersShelter: false,
+    },
     lore: 'Amphibious mystics and reed-ferrymen attuned to rain and river omens.',
   },
   rabbit: {
@@ -248,6 +324,14 @@ export const SPECIES_CATALOG: Record<SpeciesId, SpeciesDefinition> = {
     accentColor: 0xdca5a5,
     cloakColor: 0x3b5f7a,
     silhouette: 'rabbit',
+    sleep: {
+      chronotype: 'crepuscular',
+      sleepWindows: [[0.4, 0.6], [0.86, 0.15]],
+      durationScale: 0.85,
+      winterTorpor: 0.25,
+      outdoorPosture: 'curled',
+      prefersShelter: true,
+    },
     lore: 'Swift burrow-builders and joyful festival-keepers of the sunlit meadows.',
   },
   fox: {
@@ -273,6 +357,14 @@ export const SPECIES_CATALOG: Record<SpeciesId, SpeciesDefinition> = {
     accentColor: 0x26211e,
     cloakColor: 0x293b30,
     silhouette: 'fox',
+    sleep: {
+      chronotype: 'crepuscular',
+      sleepWindows: [[0.42, 0.6], [0.88, 0.14]],
+      durationScale: 0.85,
+      winterTorpor: 0.15,
+      outdoorPosture: 'curled',
+      prefersShelter: true,
+    },
     lore: 'Charismatic diplomats, rangers, and cunning captains of woodland militias.',
   },
   hedgehog: {
@@ -298,6 +390,14 @@ export const SPECIES_CATALOG: Record<SpeciesId, SpeciesDefinition> = {
     accentColor: 0x3a2b20,
     cloakColor: 0x6b4f2b,
     silhouette: 'hedgehog',
+    sleep: {
+      chronotype: 'nocturnal',
+      sleepWindows: [[0.3, 0.71]],
+      durationScale: 1.15,
+      winterTorpor: 0.7,
+      outdoorPosture: 'curled',
+      prefersShelter: true,
+    },
     lore: 'Stalwart quill-armored masons, brewers, and gentle guardians of the hedgerow.',
   },
   badger: {
@@ -323,6 +423,14 @@ export const SPECIES_CATALOG: Record<SpeciesId, SpeciesDefinition> = {
     accentColor: 0x1b1c1f,
     cloakColor: 0x6e3a2c,
     silhouette: 'badger',
+    sleep: {
+      chronotype: 'nocturnal',
+      sleepWindows: [[0.32, 0.7]],
+      durationScale: 1.15,
+      winterTorpor: 0.45,
+      outdoorPosture: 'curled',
+      prefersShelter: true,
+    },
     lore: 'Stone-carving elders and unyielding champions of ancient woodland halls.',
   },
   owl: {
@@ -348,6 +456,14 @@ export const SPECIES_CATALOG: Record<SpeciesId, SpeciesDefinition> = {
     accentColor: 0xe8b638,
     cloakColor: 0x353c59,
     silhouette: 'owl',
+    sleep: {
+      chronotype: 'nocturnal',
+      sleepWindows: [[0.3, 0.68]],
+      durationScale: 1.05,
+      winterTorpor: 0.1,
+      outdoorPosture: 'roost',
+      prefersShelter: true,
+    },
     lore: 'Nocturnal scholars and shrine-oracles who decipher the moods of the forest deity.',
   },
   bear: {
@@ -373,6 +489,14 @@ export const SPECIES_CATALOG: Record<SpeciesId, SpeciesDefinition> = {
     accentColor: 0x211711,
     cloakColor: 0x2d4a36,
     silhouette: 'bear',
+    sleep: {
+      chronotype: 'diurnal',
+      sleepWindows: [[0.75, 0.27]],
+      durationScale: 1.35,
+      winterTorpor: 0.85,
+      outdoorPosture: 'curled',
+      prefersShelter: true,
+    },
     lore: 'Gentle giants of the timberlands — master beam-raisers, honey-keepers, and steadfast protectors.',
   },
   wolf: {
@@ -398,6 +522,14 @@ export const SPECIES_CATALOG: Record<SpeciesId, SpeciesDefinition> = {
     accentColor: 0x2b2e33,
     cloakColor: 0x364454,
     silhouette: 'wolf',
+    sleep: {
+      chronotype: 'crepuscular',
+      sleepWindows: [[0.44, 0.6], [0.9, 0.14]],
+      durationScale: 0.85,
+      winterTorpor: 0.1,
+      outdoorPosture: 'curled',
+      prefersShelter: true,
+    },
     lore: 'Loyal pack-wardens and swift alpine scouts who watch the high ridges by starlight.',
   },
   cat: {
@@ -423,6 +555,14 @@ export const SPECIES_CATALOG: Record<SpeciesId, SpeciesDefinition> = {
     accentColor: 0x633519,
     cloakColor: 0x69343d,
     silhouette: 'cat',
+    sleep: {
+      chronotype: 'polyphasic',
+      sleepWindows: [[0.34, 0.47], [0.58, 0.7], [0.88, 0.1]],
+      durationScale: 0.65,
+      winterTorpor: 0.2,
+      outdoorPosture: 'curled',
+      prefersShelter: true,
+    },
     lore: 'Graceful hearth-artisans, lantern-menders, and sharp-eyed traders of fine woodland wares.',
   },
   raccoon: {
@@ -448,6 +588,14 @@ export const SPECIES_CATALOG: Record<SpeciesId, SpeciesDefinition> = {
     accentColor: 0x1f2023,
     cloakColor: 0x78562b,
     silhouette: 'raccoon',
+    sleep: {
+      chronotype: 'nocturnal',
+      sleepWindows: [[0.33, 0.69]],
+      durationScale: 1.0,
+      winterTorpor: 0.35,
+      outdoorPosture: 'curled',
+      prefersShelter: true,
+    },
     lore: 'Clever masked tinkers and riverfront merchants renowned for nimble paws and curious bargains.',
   },
   weasel: {
@@ -473,6 +621,14 @@ export const SPECIES_CATALOG: Record<SpeciesId, SpeciesDefinition> = {
     accentColor: 0x261a14,
     cloakColor: 0x4b5c34,
     silhouette: 'weasel',
+    sleep: {
+      chronotype: 'polyphasic',
+      sleepWindows: [[0.36, 0.48], [0.64, 0.74], [0.9, 0.08]],
+      durationScale: 0.65,
+      winterTorpor: 0.15,
+      outdoorPosture: 'curled',
+      prefersShelter: true,
+    },
     lore: 'Lithe, quick-witted trail runners and daring couriers who dart between hedgerows and ridges.',
   },
   snake: {
@@ -498,6 +654,14 @@ export const SPECIES_CATALOG: Record<SpeciesId, SpeciesDefinition> = {
     accentColor: 0x283821,
     cloakColor: 0x7a402c,
     silhouette: 'snake',
+    sleep: {
+      chronotype: 'diurnal',
+      sleepWindows: [[0.74, 0.28]],
+      durationScale: 1.15,
+      winterTorpor: 0.75,
+      outdoorPosture: 'coiled',
+      prefersShelter: true,
+    },
     lore: 'Silent sun-basking herbalists and desert-wayfinders steeped in ancient root-lore.',
   },
   turtle: {
@@ -523,6 +687,14 @@ export const SPECIES_CATALOG: Record<SpeciesId, SpeciesDefinition> = {
     accentColor: 0x4b3f28,
     cloakColor: 0x355c5e,
     silhouette: 'turtle',
+    sleep: {
+      chronotype: 'diurnal',
+      sleepWindows: [[0.74, 0.27]],
+      durationScale: 1.15,
+      winterTorpor: 0.65,
+      outdoorPosture: 'shell_tucked',
+      prefersShelter: true,
+    },
     lore: 'Patient amphibious chroniclers and stone-bridge architects who carry wisdom wherever they roam.',
   },
   pigeon: {
@@ -548,6 +720,14 @@ export const SPECIES_CATALOG: Record<SpeciesId, SpeciesDefinition> = {
     accentColor: 0x2c323b,
     cloakColor: 0x54445c,
     silhouette: 'bird',
+    sleep: {
+      chronotype: 'diurnal',
+      sleepWindows: [[0.76, 0.24]],
+      durationScale: 0.95,
+      winterTorpor: 0.12,
+      outdoorPosture: 'roost',
+      prefersShelter: true,
+    },
     lore: 'Tireless sky-post couriers and peace-brokers who link distant harbors and sunlit plazas.',
   },
   magpie: {
@@ -573,6 +753,14 @@ export const SPECIES_CATALOG: Record<SpeciesId, SpeciesDefinition> = {
     accentColor: 0x265461,
     cloakColor: 0x294442,
     silhouette: 'bird',
+    sleep: {
+      chronotype: 'diurnal',
+      sleepWindows: [[0.77, 0.23]],
+      durationScale: 0.95,
+      winterTorpor: 0.1,
+      outdoorPosture: 'roost',
+      prefersShelter: true,
+    },
     lore: 'Iridescent treasure-seekers and garrulous jewelers who prize every gleaming coin and glass bead.',
   },
   beaver: {
@@ -600,6 +788,14 @@ export const SPECIES_CATALOG: Record<SpeciesId, SpeciesDefinition> = {
     accentColor: 0x2e231e,
     cloakColor: 0x2f6964,
     silhouette: 'beaver',
+    sleep: {
+      chronotype: 'crepuscular',
+      sleepWindows: [[0.36, 0.62], [0.92, 0.12]],
+      durationScale: 1.0,
+      winterTorpor: 0.3,
+      outdoorPosture: 'curled',
+      prefersShelter: true,
+    },
     lore: 'Tireless river-engineers and dam-architects who weave timber lodges and spinning waterwheels across the currents.',
   },
   otter: {
@@ -627,6 +823,14 @@ export const SPECIES_CATALOG: Record<SpeciesId, SpeciesDefinition> = {
     accentColor: 0x3b2b22,
     cloakColor: 0x2d7680,
     silhouette: 'otter',
+    sleep: {
+      chronotype: 'crepuscular',
+      sleepWindows: [[0.42, 0.58], [0.87, 0.15]],
+      durationScale: 0.85,
+      winterTorpor: 0.1,
+      outdoorPosture: 'back_float',
+      prefersShelter: true,
+    },
     lore: 'Playful river-swimmers, boathouse weavers, and joyful traders who glide between lily markets holding lucky pebbles.',
   },
   fish: {
@@ -654,6 +858,14 @@ export const SPECIES_CATALOG: Record<SpeciesId, SpeciesDefinition> = {
     accentColor: 0x2b8c9e,
     cloakColor: 0x236f7d,
     silhouette: 'fish',
+    sleep: {
+      chronotype: 'polyphasic',
+      sleepWindows: [[0.82, 0.16], [0.46, 0.56]],
+      durationScale: 0.75,
+      winterTorpor: 0.35,
+      outdoorPosture: 'hover_calm',
+      prefersShelter: true,
+    },
     lore: 'Shimmering iridescent river koi who tend coral-glass sanctuaries, gather water-pearls, and guide lantern parades along woodland streams.',
   },
   duck: {
@@ -681,11 +893,40 @@ export const SPECIES_CATALOG: Record<SpeciesId, SpeciesDefinition> = {
     accentColor: 0xe69422,
     cloakColor: 0x2c5c52,
     silhouette: 'bird',
+    sleep: {
+      chronotype: 'diurnal',
+      sleepWindows: [[0.78, 0.23]],
+      durationScale: 0.9,
+      winterTorpor: 0.15,
+      outdoorPosture: 'roost',
+      prefersShelter: true,
+    },
     lore: 'Cheerful iridescent-crowned waterfowl who paddle along winding rivers, waddle through reed markets, and lead lively pond regattas.',
   },
 };
 
 export const ALL_SPECIES_IDS = Object.keys(SPECIES_CATALOG) as SpeciesId[];
+
+/**
+ * Returns true when `timeOfDay` (in [0, 1)) falls within any of the species' natural circadian
+ * sleep windows, shifted by an optional per-creature phase jitter (e.g. ±0.035).
+ */
+export function isInSpeciesSleepWindow(
+  profile: SpeciesSleepProfile,
+  timeOfDay: number,
+  phaseOffset = 0,
+): boolean {
+  const t = (((timeOfDay + phaseOffset) % 1) + 1) % 1;
+  for (let i = 0; i < profile.sleepWindows.length; i++) {
+    const [start, end] = profile.sleepWindows[i];
+    if (start <= end) {
+      if (t >= start && t <= end) return true;
+    } else if (t >= start || t <= end) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /** Species-tailored natural lifespans (in simulation days) reflecting woodland biology at game scale. */
 export const SPECIES_BASE_LIFESPAN_DAYS: Record<SpeciesId, number> = {

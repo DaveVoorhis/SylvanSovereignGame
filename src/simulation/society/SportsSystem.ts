@@ -525,6 +525,9 @@ export class SportsSystem {
 
     let recruited = 0;
     const assign = (c: Creature, team: SportTeam, slot: number, thought: string) => {
+      if (c.insideBuildingId !== null || c.sleepPhase !== 'awake') {
+        world.wakeCreatureFromShelter(c, true, false);
+      }
       c.activeSportId = match.id;
       c.sportTeam = team;
       c.sportSlot = slot;

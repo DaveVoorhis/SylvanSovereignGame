@@ -14,6 +14,7 @@ import {
   ALL_SPECIES_IDS,
   SPECIES_BASE_LIFESPAN_DAYS,
   SPECIES_CATALOG,
+  isInSpeciesSleepWindow,
 } from '@simulation/creatures/SpeciesCatalog';
 import { ALL_BUILDING_TYPES, BUILDING_CATALOG } from '@simulation/settlements/BuildingCatalog';
 import { getBuildingStage, getConstructionStageLabel } from '@simulation/settlements/Settlement';
@@ -458,7 +459,15 @@ describe('Forest Procedural God Game — Headless Simulation', () => {
 
       // Check ALL grounded creatures stay outside buildings, trees, rocks, bushes, benches, and fires
       for (const c of world.creatures) {
-        if (!c.alive || c.def.aerial) continue;
+        if (
+          !c.alive ||
+          c.def.aerial ||
+          c.insideBuildingId !== null ||
+          c.sleepPhase === 'entering_door' ||
+          c.sleepPhase === 'exiting_door'
+        ) {
+          continue;
+        }
         const cR = Math.max(0.26, c.def.bodyScale * 0.36);
         world.obstacles.queryNearby(c.x, c.z, 4.5, nearby);
         for (const obs of nearby) {
@@ -2276,5 +2285,208 @@ describe('Forest Procedural God Game — Headless Simulation', () => {
       expect(Number.isFinite(c.y)).toBe(true);
       expect(Number.isFinite(c.z)).toBe(true);
     }
+  });
+
+  it('assigns species-appropriate circadian sleep profiles across all 25 species', () => {
+    const chronotypes = new Set<string>();
+    for (const sp of ALL_SPECIES_IDS) {
+      const sleep = SPECIES_CATALOG[sp].sleep;
+      expect(sleep.sleepWindows.length).toBeGreaterThanOrEqual(1);
+      expect(sleep.durationScale).toBeGreaterThanOrEqual(0.5);
+      expect(sleep.durationScale).toBeLessThanOrEqual(1.5);
+      chronotypes.add(sleep.chronotype);
+    }
+    expect(chronotypes.has('diurnal')).toBe(true);
+    expect(chronotypes.has('nocturnal')).toBe(true);
+    expect(chronotypes.has('crepuscular')).toBe(true);
+    expect(chronotypes.has('polyphasic')).toBe(true);
+
+    // Diurnal squirrels & robins sleep at midnight (0.04) and stay awake at midday (0.50)
+    expect(isInSpeciesSleepWindow(SPECIES_CATALOG.squirrel.sleep, 0.04)).toBe(true);
+    expect(isInSpeciesSleepWindow(SPECIES_CATALOG.squirrel.sleep, 0.5)).toBe(false);
+    // Nocturnal owls & badgers sleep at midday (0.50) and stay active at midnight (0.04)
+    expect(isInSpeciesSleepWindow(SPECIES_CATALOG.owl.sleep, 0.5)).toBe(true);
+    expect(isInSpeciesSleepWindow(SPECIES_CATALOG.owl.sleep, 0.04)).toBe(false);
+    // Crepuscular foxes rest both midday and midnight while active at dawn & dusk
+    expect(isInSpeciesSleepWindow(SPECIES_CATALOG.fox.sleep, 0.5)).toBe(true);
+    expect(isInSpeciesSleepWindow(SPECIES_CATALOG.fox.sleep, 0.25)).toBe(false);
+    expect(isInSpeciesSleepWindow(SPECIES_CATALOG.fox.sleep, 0.78)).toBe(false);
+    // Polyphasic cats have multiple short nap windows across the day
+    expect(SPECIES_CATALOG.cat.sleep.sleepWindows.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('co-houses mates, opens doors realistically as creatures enter/exit houses, and restores energy indoors', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 20260801,
+      initialSettlements: 1,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 2,
+      deityDecisionIntervalSec: 999,
+    });
+    const home = world.settlements[0];
+    // Ensure a completed cottage exists near village center
+    let cottage = home.buildings.find((b) => b.completed && BUILDING_CATALOG[b.type].door);
+    if (!cottage) {
+      cottage = {
+        id: 'test_sleep_cottage',
+        type: 'burrow_cottage',
+        settlementId: home.id,
+        position: { x: home.center.x + 5, z: home.center.z + 3 },
+        groundY: world.terrain.getHeightAt(home.center.x + 5, home.center.z + 3),
+        rotation: 0,
+        progress: 100,
+        completed: true,
+      };
+      home.buildings.push(cottage);
+    }
+
+    const a = world.spawnCreature(home, 'squirrel', 'forager', { ageDays: 5 });
+    const b = world.spawnCreature(home, 'squirrel', 'builder', { ageDays: 5 });
+    a.mateId = b.id;
+    b.mateId = a.id;
+    a.x = cottage.position.x;
+    a.z = cottage.position.z + 4.0;
+    b.x = cottage.position.x + 1.0;
+    b.z = cottage.position.z + 4.2;
+    a.energy = 32;
+    b.energy = 34;
+    a.sleepDebt = 75;
+    b.sleepDebt = 75;
+    a.sleepCheckTimer = 0;
+    b.sleepCheckTimer = 0;
+
+    // Set midnight (diurnal sleep window)
+    world.timeOfDay = 0.02;
+
+    let sawDoorOpening = false;
+    let sawEnteredIndoors = false;
+    let sawExitedIndoors = false;
+    let sawDoorClosingAfterExit = false;
+
+    for (let step = 0; step < 300; step++) {
+      world.step(0.1);
+      if ((cottage.doorOpen ?? 0) > 0.2) sawDoorOpening = true;
+      if (a.insideBuildingId === cottage.id && a.sleepPhase === 'sleeping_indoors') {
+        sawEnteredIndoors = true;
+        // Once safely inside and rested, advance to sunny morning so they wake and step out
+        if (a.energy > 55) {
+          world.timeOfDay = 0.35;
+          a.energy = 98;
+          a.sleepDebt = 4;
+        }
+      }
+      if (sawEnteredIndoors && a.insideBuildingId === null && a.sleepPhase === 'awake') {
+        sawExitedIndoors = true;
+        // Keep stepping a moment so the door closes smoothly behind them
+        for (let k = 0; k < 25; k++) {
+          world.step(0.1);
+        }
+        if ((cottage.doorOpen ?? 0) < 0.25) {
+          sawDoorClosingAfterExit = true;
+        }
+        break;
+      }
+    }
+
+    expect(a.homeBuildingId).toBe(cottage.id);
+    expect(b.homeBuildingId).toBe(cottage.id); // Mates share the same home cottage
+    expect(sawDoorOpening).toBe(true);
+    expect(sawEnteredIndoors).toBe(true);
+    expect(sawExitedIndoors).toBe(true);
+    expect(sawDoorClosingAfterExit).toBe(true);
+  });
+
+  it('lets traveling traders sleep outdoors and cleanly resume their caravan journey on waking', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 20260802,
+      initialSettlements: 2,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 2,
+      deityDecisionIntervalSec: 999,
+    });
+    const home = world.settlements[0];
+    const dest = world.settlements[1];
+    const trader = world.spawnCreature(home, 'robin', 'merchant', { ageDays: 5 });
+    // Place trader midway in the wilds far from any village
+    trader.x = (home.center.x + dest.center.x) * 0.5;
+    trader.z = (home.center.z + dest.center.z) * 0.5;
+    trader.y = world.terrain.getHeightAt(trader.x, trader.z);
+    trader.activity = 'trading';
+    trader.tradeDestinationSettlementId = dest.id;
+    trader.tradeCarrying = 'berries';
+    trader.tradeCargoAmount = 4;
+    trader.targetX = dest.center.x;
+    trader.targetZ = dest.center.z;
+    trader.energy = 26;
+    trader.sleepDebt = 78;
+    trader.sleepCheckTimer = 0;
+    world.timeOfDay = 0.02; // midnight
+
+    let sawOutdoorCamp = false;
+    let sawResumedTrade = false;
+    for (let step = 0; step < 260; step++) {
+      world.step(0.1);
+      const curActivity = trader.activity as string;
+      if (trader.sleepPhase === 'sleeping_outdoors' && curActivity === 'resting') {
+        sawOutdoorCamp = true;
+        // Advance to morning & refreshed energy to wake trader
+        world.timeOfDay = 0.36;
+        trader.energy = 97;
+        trader.sleepDebt = 3;
+      } else if (sawOutdoorCamp && curActivity === 'trading' && trader.sleepPhase === 'awake') {
+        sawResumedTrade = true;
+        break;
+      }
+    }
+
+    expect(sawOutdoorCamp).toBe(true);
+    expect(sawResumedTrade).toBe(true);
+    expect(trader.tradeCarrying).toBe('berries');
+    expect(trader.tradeDestinationSettlementId).toBe(dest.id);
+  });
+
+  it('postpones bedtime during combat/holidays and wakes sleeping indoor guards on enemy raids', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 20260803,
+      initialSettlements: 2,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 3,
+      deityDecisionIntervalSec: 999,
+    });
+    const [home, rival] = world.settlements;
+    const cottage = home.buildings.find((b) => b.completed && BUILDING_CATALOG[b.type].door)!;
+    expect(cottage).toBeDefined();
+
+    // 1. Active fighting postpones bedtime even at midnight with high sleep debt
+    const fighter = world.spawnCreature(home, 'squirrel', 'guard', { ageDays: 6 });
+    fighter.activity = 'fighting';
+    fighter.energy = 20;
+    fighter.sleepDebt = 92;
+    fighter.sleepCheckTimer = 0;
+    world.timeOfDay = 0.02;
+    world.step(0.1);
+    expect(fighter.activity).not.toBe('resting');
+    expect(fighter.sleepPhase).toBe('awake');
+
+    // 2. A guard sleeping indoors wakes immediately and flings open the door when a hostile raider approaches
+    world.diplomacy.adjustRelation(home, rival, -100, world, 'border raid');
+    const guard = world.spawnCreature(home, 'squirrel', 'guard', { ageDays: 6 });
+    guard.homeBuildingId = cottage.id;
+    guard.insideBuildingId = cottage.id;
+    guard.targetBuildingId = cottage.id;
+    guard.activity = 'resting';
+    guard.sleepPhase = 'sleeping_indoors';
+    guard.x = cottage.position.x;
+    guard.z = cottage.position.z;
+
+    const raider = world.spawnCreature(rival, 'wolf', 'guard', { ageDays: 6 });
+    raider.x = cottage.position.x + 8;
+    raider.z = cottage.position.z + 4;
+    raider.y = world.terrain.getHeightAt(raider.x, raider.z);
+
+    world.step(0.1);
+    expect(guard.insideBuildingId).toBeNull();
+    expect(guard.sleepPhase).toBe('awake');
+    expect(cottage.doorOpen ?? 0).toBeGreaterThan(0.5);
   });
 });

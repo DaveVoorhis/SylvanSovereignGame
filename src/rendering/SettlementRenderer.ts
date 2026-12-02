@@ -158,6 +158,10 @@ interface RenderedBuilding {
   readonly swayPart?: THREE.Object3D;
   readonly floatGroup?: THREE.Object3D;
   readonly chimneySmokes?: THREE.Points[];
+  readonly doorPivot?: THREE.Object3D;
+  readonly doorPivotRight?: THREE.Object3D;
+  readonly doorSwingMax?: number;
+  readonly doorSwingSign?: number;
   readonly hasAnimation: boolean;
   lastAppliedProgress: number;
   lastAppliedCompleted: boolean;
@@ -299,6 +303,7 @@ export class SettlementRenderer {
   private readonly shrineCrystalMat: THREE.MeshStandardMaterial;
   private readonly brassMat: THREE.MeshStandardMaterial;
   private readonly doorMat: THREE.MeshStandardMaterial;
+  private readonly doorInteriorMat: THREE.MeshStandardMaterial;
   private readonly mossLeafMat: THREE.MeshStandardMaterial;
   private readonly flowerPinkMat: THREE.MeshStandardMaterial;
   private readonly flowerGoldMat: THREE.MeshStandardMaterial;
@@ -348,6 +353,8 @@ export class SettlementRenderer {
   };
   private readonly windowDayColor = new THREE.Color(0x32404a);
   private readonly windowNightColor = new THREE.Color(0xffe094);
+  private readonly doorInteriorDayColor = new THREE.Color(0x16110e);
+  private readonly doorInteriorNightColor = new THREE.Color(0x3a2410);
   private readonly liveBuildingIdsScratch = new Set<string>();
   private lastSyncedStructureRevision = -1;
   private lastSyncedSettlementCount = -1;
@@ -479,6 +486,13 @@ export class SettlementRenderer {
       ...makeNormalOrBump(textures.timber, null, 0.65, 0.12),
       roughnessMap: textures.timber.roughnessMap,
       roughness: 0.82,
+    });
+    this.doorInteriorMat = new THREE.MeshStandardMaterial({
+      color: 0x16110e,
+      emissive: 0xffa64d,
+      emissiveIntensity: 0.04,
+      roughness: 0.98,
+      metalness: 0.0,
     });
     this.mossLeafMat = new THREE.MeshStandardMaterial({
       color: 0x466b32,
@@ -715,6 +729,8 @@ export class SettlementRenderer {
     const windowWarmth = THREE.MathUtils.clamp(1 - daylight * 1.15, 0, 1);
     this.windowMat.color.copy(this.windowDayColor).lerp(this.windowNightColor, windowWarmth);
     this.windowMat.emissiveIntensity = 0.04 + windowWarmth * (0.45 + nightGlow * 0.85);
+    this.doorInteriorMat.color.copy(this.doorInteriorDayColor).lerp(this.doorInteriorNightColor, windowWarmth);
+    this.doorInteriorMat.emissiveIntensity = 0.03 + windowWarmth * (0.28 + nightGlow * 0.42);
     this.fountainWaterMat.emissiveIntensity = 0.015 * daylight;
 
     this.archUniforms.uRainWetness.value =
@@ -859,6 +875,14 @@ export class SettlementRenderer {
         }
         if (entry.swayPart) {
           entry.swayPart.rotation.z = Math.sin(t * 2.1 + b.position.x) * 0.11;
+        }
+        if (entry.doorPivot && b.completed) {
+          const open = b.doorOpen ?? 0;
+          const maxAngle = entry.doorSwingMax ?? 1.58;
+          entry.doorPivot.rotation.y = (entry.doorSwingSign ?? -1) * open * maxAngle;
+          if (entry.doorPivotRight) {
+            entry.doorPivotRight.rotation.y = -(entry.doorSwingSign ?? -1) * open * maxAngle;
+          }
         }
       }
     }
@@ -1871,6 +1895,10 @@ export class SettlementRenderer {
     let fountainSpray: THREE.Points | undefined;
     let swayPart: THREE.Object3D | undefined;
     let floatGroup: THREE.Object3D | undefined;
+    let doorPivot: THREE.Object3D | undefined;
+    let doorPivotRight: THREE.Object3D | undefined;
+    let doorSwingMax: number | undefined;
+    let doorSwingSign: number | undefined;
     const chimneySmokes: THREE.Points[] = [];
 
     const tag = <T extends THREE.Object3D>(obj: T, parent: THREE.Object3D = finishedGroup): T => {
@@ -1941,6 +1969,115 @@ export class SettlementRenderer {
       chimneySmokes.push(plume);
     };
 
+    const addHingedDoor = (
+      x: number,
+      y: number,
+      z: number,
+      w: number,
+      h: number,
+      d: number,
+      mat: THREE.Material,
+      rotY = 0,
+      backingOffsetZ = 0.015,
+      parent: THREE.Object3D = finishedGroup,
+      pivotOffsetZ = 0.02 + d * 0.5,
+    ) => {
+      const assembly = new THREE.Group();
+      assembly.name = 'door_assembly';
+      assembly.position.set(x, y, z);
+      assembly.rotation.y = rotY;
+      assembly.userData.buildPhase = 'exterior';
+      assembly.userData.selectionTarget = { kind: 'building', id: b.id };
+
+      // Shadowed cozy interior opening revealed when the door swings open
+      const interior = tag(new THREE.Mesh(new THREE.PlaneGeometry(w - 0.04, h - 0.04), this.doorInteriorMat), assembly);
+      interior.position.z = backingOffsetZ;
+      interior.castShadow = false;
+
+      // Timber doorframe jambs & lintel
+      const lintel = tag(new THREE.Mesh(new THREE.BoxGeometry(w + 0.14, 0.08, 0.1), this.darkTimberMat), assembly);
+      lintel.position.set(0, h * 0.5 + 0.03, backingOffsetZ + 0.02);
+      for (const sx of [-1, 1]) {
+        const jamb = tag(new THREE.Mesh(new THREE.BoxGeometry(0.07, h + 0.04, 0.1), this.darkTimberMat), assembly);
+        jamb.position.set(sx * (w * 0.5 + 0.03), 0, backingOffsetZ + 0.02);
+      }
+
+      // Left-hinged door leaf that swings smoothly outward around its left edge
+      const pivot = new THREE.Group();
+      pivot.name = 'door_pivot';
+      pivot.position.set(-w * 0.5, 0, pivotOffsetZ);
+      pivot.userData.selectionTarget = { kind: 'building', id: b.id };
+      const leaf = tag(new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat), pivot);
+      leaf.position.set(w * 0.5, 0, 0);
+      const knob = tag(new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 8), this.brassMat), pivot);
+      knob.position.set(w * 0.82, -0.02, d * 0.5 + 0.025);
+      assembly.add(pivot);
+
+      parent.add(assembly);
+      doorPivot = pivot;
+      doorSwingMax = 1.58;
+      doorSwingSign = -1;
+    };
+
+    const addDoubleHingedDoor = (
+      x: number,
+      y: number,
+      z: number,
+      totalW: number,
+      h: number,
+      d: number,
+      mat: THREE.Material,
+      rotY = 0,
+      backingOffsetZ = 0.015,
+    ) => {
+      const assembly = new THREE.Group();
+      assembly.name = 'door_assembly';
+      assembly.position.set(x, y, z);
+      assembly.rotation.y = rotY;
+      assembly.userData.buildPhase = 'exterior';
+      assembly.userData.selectionTarget = { kind: 'building', id: b.id };
+
+      const interior = tag(new THREE.Mesh(new THREE.PlaneGeometry(totalW - 0.06, h - 0.04), this.doorInteriorMat), assembly);
+      interior.position.z = backingOffsetZ;
+      interior.castShadow = false;
+
+      const lintel = tag(new THREE.Mesh(new THREE.BoxGeometry(totalW + 0.18, 0.1, 0.12), this.darkTimberMat), assembly);
+      lintel.position.set(0, h * 0.5 + 0.04, backingOffsetZ + 0.03);
+      for (const sx of [-1, 1]) {
+        const jamb = tag(new THREE.Mesh(new THREE.BoxGeometry(0.08, h + 0.06, 0.12), this.darkTimberMat), assembly);
+        jamb.position.set(sx * (totalW * 0.5 + 0.04), 0, backingOffsetZ + 0.03);
+      }
+
+      const leafW = totalW * 0.5 - 0.01;
+      const pivotZ = 0.02 + d * 0.5;
+
+      const leftPivot = new THREE.Group();
+      leftPivot.name = 'door_pivot';
+      leftPivot.position.set(-totalW * 0.5, 0, pivotZ);
+      leftPivot.userData.selectionTarget = { kind: 'building', id: b.id };
+      const leftLeaf = tag(new THREE.Mesh(new THREE.BoxGeometry(leafW, h, d), mat), leftPivot);
+      leftLeaf.position.set(leafW * 0.5, 0, 0);
+      const leftKnob = tag(new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 8), this.brassMat), leftPivot);
+      leftKnob.position.set(leafW * 0.84, -0.02, d * 0.5 + 0.025);
+      assembly.add(leftPivot);
+
+      const rightPivot = new THREE.Group();
+      rightPivot.name = 'door_pivot_right';
+      rightPivot.position.set(totalW * 0.5, 0, pivotZ);
+      rightPivot.userData.selectionTarget = { kind: 'building', id: b.id };
+      const rightLeaf = tag(new THREE.Mesh(new THREE.BoxGeometry(leafW, h, d), mat), rightPivot);
+      rightLeaf.position.set(-leafW * 0.5, 0, 0);
+      const rightKnob = tag(new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 8), this.brassMat), rightPivot);
+      rightKnob.position.set(-leafW * 0.84, -0.02, d * 0.5 + 0.025);
+      assembly.add(rightPivot);
+
+      finishedGroup.add(assembly);
+      doorPivot = leftPivot;
+      doorPivotRight = rightPivot;
+      doorSwingMax = 1.52;
+      doorSwingSign = -1;
+    };
+
     const type: BuildingType = b.type;
     if (type === 'burrow_cottage') {
       const plinth = tag(new THREE.Mesh(new THREE.CylinderGeometry(1.59, 1.72, 0.4, 20), this.stoneMat));
@@ -1970,11 +2107,23 @@ export class SettlementRenderer {
 
       const doorFrame = tag(new THREE.Mesh(new THREE.TorusGeometry(0.52, 0.085, 10, 20), this.darkTimberMat));
       doorFrame.position.set(0, 0.94, 1.58);
-      const door = tag(new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.48, 0.1, 20), bannerMat));
+      const doorInterior = tag(new THREE.Mesh(new THREE.CircleGeometry(0.47, 18), this.doorInteriorMat));
+      doorInterior.position.set(0, 0.94, 1.55);
+      doorInterior.castShadow = false;
+      const roundPivot = new THREE.Group();
+      roundPivot.name = 'door_pivot';
+      roundPivot.position.set(-0.48, 0.94, 1.595);
+      roundPivot.userData.buildPhase = 'exterior';
+      roundPivot.userData.selectionTarget = { kind: 'building', id: b.id };
+      const door = tag(new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.48, 0.1, 20), bannerMat), roundPivot);
       door.rotation.x = Math.PI / 2;
-      door.position.set(0, 0.94, 1.56);
-      const doorknob = tag(new THREE.Mesh(new THREE.SphereGeometry(0.065, 8, 8), this.brassMat));
-      doorknob.position.set(0.18, 0.94, 1.64);
+      door.position.set(0.48, 0, 0);
+      const doorknob = tag(new THREE.Mesh(new THREE.SphereGeometry(0.065, 8, 8), this.brassMat), roundPivot);
+      doorknob.position.set(0.72, 0, 0.065);
+      finishedGroup.add(roundPivot);
+      doorPivot = roundPivot;
+      doorSwingMax = 1.58;
+      doorSwingSign = -1;
       // Front stone threshold step raised cleanly above the earthen leveling pad (y=0.10) to prevent z-fighting
       const doorstep = tag(new THREE.Mesh(new THREE.CylinderGeometry(0.66, 0.76, 0.22, 14), this.stoneMat));
       doorstep.position.set(0, 0.12, 1.84);
@@ -2012,10 +2161,7 @@ export class SettlementRenderer {
       chimney.position.set(0.85, 4.1, -0.55);
       addChimneySmoke(0.85, 4.98, -0.55);
 
-      const door = tag(new THREE.Mesh(new THREE.BoxGeometry(0.76, 1.12, 0.12), this.doorMat));
-      door.position.set(0, 0.58, 1.08);
-      const knob = tag(new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 8), this.brassMat));
-      knob.position.set(0.22, 0.56, 1.16);
+      addHingedDoor(0, 0.58, 1.08, 0.76, 1.12, 0.12, this.doorMat, 0, 0.015);
       const awning = tag(new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.1, 0.58), this.timberMat));
       awning.position.set(0, 1.28, 1.32);
       awning.rotation.x = 0.25;
@@ -2151,8 +2297,7 @@ export class SettlementRenderer {
       awning.position.set(-0.35, 1.72, 1.38);
       awning.rotation.x = 0.28;
 
-      const door = tag(new THREE.Mesh(new THREE.BoxGeometry(0.68, 1.15, 0.12), this.doorMat));
-      door.position.set(0.82, 0.92, 1.08);
+      addHingedDoor(0.82, 0.92, 1.08, 0.68, 1.15, 0.12, this.doorMat, 0, 0.015);
       addMullionedWindow(-0.42, 1.36, 1.08, 0, 0.72, 0.52);
       addHangingLantern(0.95, 1.56, 1.34);
     } else if (type === 'tavern') {
@@ -2174,8 +2319,8 @@ export class SettlementRenderer {
       chimney.position.set(-1.2, 4.1, -0.7);
       addChimneySmoke(-1.2, 5.18, -0.7);
 
-      const door = tag(new THREE.Mesh(new THREE.BoxGeometry(0.88, 1.25, 0.14), this.doorMat));
-      door.position.set(0, 1.07, 1.35);
+      // Recessed cleanly behind plinth front Z=1.45 while swinging outward when creatures enter
+      addHingedDoor(0, 1.07, 1.35, 0.88, 1.25, 0.14, this.doorMat, 0, 0.04, finishedGroup, 0.01);
       for (const bx of [-1.42, -1.04]) {
         const barrel = tag(new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.56, 12), this.darkTimberMat));
         barrel.position.set(bx, 0.5, 1.72);
@@ -2216,6 +2361,7 @@ export class SettlementRenderer {
       const forge = tag(new THREE.Mesh(new THREE.CircleGeometry(0.42, 14), this.windowMat));
       forge.position.set(0, 0.82, 1.17);
 
+      addHingedDoor(1.35, 0.62, 0, 0.72, 1.12, 0.12, this.doorMat, Math.PI / 2, 0.015);
       for (let i = 0; i < 3; i++) {
         const log = tag(new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 1.1, 8), this.timberMat));
         log.rotation.z = Math.PI / 2;
@@ -2259,8 +2405,7 @@ export class SettlementRenderer {
       finial.position.y = 6.62;
 
       // Arched mill doorway & stacked flour sacks
-      const door = tag(new THREE.Mesh(new THREE.BoxGeometry(0.74, 1.12, 0.24), this.doorMat));
-      door.position.set(0, 0.68, 1.66);
+      addHingedDoor(0, 0.68, 1.66, 0.74, 1.12, 0.16, this.doorMat, 0, 0.02);
       const millStep = tag(new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.68, 0.22, 12), this.stoneMat));
       millStep.position.set(0, 0.12, 1.9);
       for (let i = 0; i < 3; i++) {
@@ -2399,8 +2544,7 @@ export class SettlementRenderer {
       // Tall arched scholar portico & glowing upper gallery windows
       const portico = tag(new THREE.Mesh(new THREE.BoxGeometry(1.32, 1.85, 0.65), this.timberMat));
       portico.position.set(0, 1.28, 1.98);
-      const door = tag(new THREE.Mesh(new THREE.BoxGeometry(0.84, 1.38, 0.12), bannerMat));
-      door.position.set(0, 1.05, 2.3);
+      addHingedDoor(0, 1.05, 2.31, 0.84, 1.38, 0.12, bannerMat, 0, 0.015);
       addMullionedWindow(0, 3.25, 1.74, 0, 0.62, 0.82);
       addMullionedWindow(1.52, 3.25, 0.88, Math.PI / 3, 0.56, 0.78);
       addMullionedWindow(-1.52, 3.25, 0.88, -Math.PI / 3, 0.56, 0.78);
@@ -2527,8 +2671,7 @@ export class SettlementRenderer {
       clockFace.position.set(0, 4.72, 1.91);
 
       // Double civic entrance doors + flanking faction banners
-      const door = tag(new THREE.Mesh(new THREE.BoxGeometry(1.22, 1.48, 0.16), this.doorMat));
-      door.position.set(0, 1.22, 1.58);
+      addDoubleHingedDoor(0, 1.22, 1.58, 1.22, 1.48, 0.16, this.doorMat, 0, 0.015);
       for (const side of [-1, 1]) {
         const col = tag(new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 1.92, 8), this.timberMat));
         col.position.set(side * 1.02, 1.44, 1.92);
@@ -2543,6 +2686,7 @@ export class SettlementRenderer {
     } else if (type === 'watchtower') {
       const base = tag(new THREE.Mesh(new THREE.CylinderGeometry(0.98, 1.24, 1.8, 12), this.stoneMat));
       base.position.y = 0.9;
+      addHingedDoor(0, 0.62, 1.14, 0.64, 1.06, 0.14, this.doorMat, 0, 0.02);
 
       const shaft = tag(new THREE.Mesh(new THREE.CylinderGeometry(0.78, 0.98, 2.9, 12), this.timberMat));
       shaft.position.y = 3.15;
@@ -2679,8 +2823,7 @@ export class SettlementRenderer {
       cabinRoof.scale.set(0.72, 0.58, 0.88);
       cabinRoof.position.set(0, 1.74, -0.1);
       // Warm arched bow door + brass portholes on port & starboard
-      const door = tag(new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.92, 0.08), this.doorMat), boatGroup);
-      door.position.set(0, 0.94, 1.0);
+      addHingedDoor(0, 0.94, 1.0, 0.62, 0.92, 0.08, this.doorMat, 0, 0.012, boatGroup);
       for (const side of [-1, 1]) {
         for (const pz of [-0.55, 0.35]) {
           const rim = tag(new THREE.Mesh(new THREE.TorusGeometry(0.21, 0.04, 8, 14), this.brassMat), boatGroup);
@@ -2723,8 +2866,7 @@ export class SettlementRenderer {
       roof.position.set(-0.28, 3.06, 0);
       addMullionedWindow(-0.28, 2.48, 1.33, 0, 0.62, 0.62);
       addMullionedWindow(-0.28, 2.48, -1.33, Math.PI, 0.62, 0.62);
-      const millDoor = tag(new THREE.Mesh(new THREE.BoxGeometry(0.72, 1.08, 0.1), this.doorMat));
-      millDoor.position.set(-0.28, 1.02, 1.24);
+      addHingedDoor(-0.28, 1.02, 1.23, 0.72, 1.08, 0.1, this.doorMat, 0, 0.015);
       // Outer river-piling trestle & pillow block supporting the outboard end of the wheel axle
       for (const tz of [-0.46, 0.46]) {
         const trestlePiling = tag(new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 2.45, 8), this.driftwoodMat));
@@ -3050,6 +3192,7 @@ export class SettlementRenderer {
     ]);
     const exteriorMaterials = new Set<THREE.Material>([
       this.doorMat,
+      this.doorInteriorMat,
       this.windowMat,
       this.brassMat,
       this.flowerPinkMat,
@@ -3127,7 +3270,8 @@ export class SettlementRenderer {
       rotorMesh ||
       fountainJet ||
       swayPart ||
-      floatGroup,
+      floatGroup ||
+      doorPivot,
     );
 
     return {
@@ -3153,6 +3297,10 @@ export class SettlementRenderer {
       swayPart,
       floatGroup,
       chimneySmokes: chimneySmokes.length > 0 ? chimneySmokes : undefined,
+      doorPivot,
+      doorPivotRight,
+      doorSwingMax,
+      doorSwingSign,
       hasAnimation,
       lastAppliedProgress: -1,
       lastAppliedCompleted: false,
@@ -3660,6 +3808,7 @@ export class SettlementRenderer {
     this.shrineCrystalMat.dispose();
     this.brassMat.dispose();
     this.doorMat.dispose();
+    this.doorInteriorMat.dispose();
     this.mossLeafMat.dispose();
     this.flowerPinkMat.dispose();
     this.flowerGoldMat.dispose();

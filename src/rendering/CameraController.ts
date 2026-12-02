@@ -4,6 +4,15 @@ import type { Vec2, Vec3 } from '@core/Types';
 
 export type CameraMode = 'world' | 'creature_pov';
 
+export interface ShelteredPovView {
+  readonly cameraX: number;
+  readonly cameraY: number;
+  readonly cameraZ: number;
+  readonly lookAtX: number;
+  readonly lookAtY: number;
+  readonly lookAtZ: number;
+}
+
 export interface CreaturePovPose {
   readonly x: number;
   readonly y: number;
@@ -14,6 +23,8 @@ export interface CreaturePovPose {
   /** Optional gentle lateral footstep weight-shift sway (meters, perpendicular to heading). */
   readonly swayOffset?: number;
   readonly alive: boolean;
+  /** When the POV creature enters or sleeps inside a house, smoothly pull back to an exterior view. */
+  readonly shelteredView?: ShelteredPovView | null;
 }
 
 const WORLD_FOV = 46;
@@ -49,6 +60,10 @@ export class CameraController {
   private povHeadingVel = 0;
   private povSmoothedBob = 0;
   private povSmoothedSway = 0;
+  private povShelterBlend = 0;
+  private povHasShelterAnchor = false;
+  private readonly povLastShelterCam = new THREE.Vector3();
+  private readonly povLastShelterLook = new THREE.Vector3();
   private povInitialized = false;
   private povDragging = false;
   private povLastPointerX = 0;
@@ -166,6 +181,9 @@ export class CameraController {
    */
   getFocusTarget(out: THREE.Vector3 = new THREE.Vector3()): THREE.Vector3 {
     if (this.mode === 'creature_pov') {
+      if (this.povShelterBlend > 0.25 && this.povHasShelterAnchor) {
+        return out.copy(this.povLastShelterLook);
+      }
       const yaw = this.povSmoothedHeading + this.povLookYaw;
       const ahead = 16.0;
       return out.set(
@@ -175,6 +193,10 @@ export class CameraController {
       );
     }
     return out.copy(this.controls.target);
+  }
+
+  getPovShelterBlend(): number {
+    return this.povShelterBlend;
   }
 
   /** Enters first-person eye view of a creature. */
@@ -194,6 +216,8 @@ export class CameraController {
     this.povHeadingVel = 0;
     this.povSmoothedBob = 0;
     this.povSmoothedSway = 0;
+    this.povShelterBlend = 0;
+    this.povHasShelterAnchor = false;
     this.povInitialized = false;
     this.povDragging = false;
 
@@ -211,6 +235,8 @@ export class CameraController {
     this.povHeadingVel = 0;
     this.povSmoothedBob = 0;
     this.povSmoothedSway = 0;
+    this.povShelterBlend = 0;
+    this.povHasShelterAnchor = false;
     this.povInitialized = false;
     this.controls.enabled = true;
 
@@ -396,17 +422,31 @@ export class CameraController {
     }
 
     const safeDt = Math.max(0.001, Math.min(dt, 0.08));
+    const sheltered = pose.shelteredView ?? null;
+    if (sheltered) {
+      this.povLastShelterCam.set(sheltered.cameraX, sheltered.cameraY, sheltered.cameraZ);
+      this.povLastShelterLook.set(sheltered.lookAtX, sheltered.lookAtY, sheltered.lookAtZ);
+      this.povHasShelterAnchor = true;
+    }
 
     if (!this.povInitialized) {
       this.povSmoothedHeading = pose.heading;
       this.povHeadingVel = 0;
       this.povSmoothedBob = pose.bobOffset;
       this.povSmoothedSway = pose.swayOffset ?? 0;
-      this.camera.position.set(
-        pose.x + Math.sin(pose.heading) * 0.25,
-        pose.y + pose.eyeHeight + pose.bobOffset,
-        pose.z + Math.cos(pose.heading) * 0.25,
-      );
+      if (sheltered) {
+        this.povShelterBlend = 1;
+        this.camera.position.set(sheltered.cameraX, sheltered.cameraY, sheltered.cameraZ);
+        this.camera.fov = WORLD_FOV + 6;
+        this.camera.updateProjectionMatrix();
+      } else {
+        this.povShelterBlend = 0;
+        this.camera.position.set(
+          pose.x + Math.sin(pose.heading) * 0.25,
+          pose.y + pose.eyeHeight + pose.bobOffset,
+          pose.z + Math.cos(pose.heading) * 0.25,
+        );
+      }
       this.povInitialized = true;
     } else {
       let err = pose.heading - this.povSmoothedHeading;
@@ -434,35 +474,79 @@ export class CameraController {
       while (this.povSmoothedHeading < -Math.PI) this.povSmoothedHeading += Math.PI * 2;
 
       if (!this.povDragging) {
-        this.povLookYaw *= Math.exp(-0.22 * safeDt);
+        this.povLookYaw *= Math.exp((sheltered ? -0.12 : -0.22) * safeDt);
       }
 
       this.povSmoothedBob += (pose.bobOffset - this.povSmoothedBob) * (1 - Math.exp(-7.0 * safeDt));
       const desiredSway = pose.swayOffset ?? 0;
       this.povSmoothedSway += (desiredSway - this.povSmoothedSway) * (1 - Math.exp(-7.0 * safeDt));
 
+      const shelterTarget = sheltered ? 1 : 0;
+      const shelterRate = sheltered ? 2.6 : 3.2;
+      this.povShelterBlend +=
+        (shelterTarget - this.povShelterBlend) * (1 - Math.exp(-shelterRate * safeDt));
+      if (this.povShelterBlend < 0.001) this.povShelterBlend = 0;
+      else if (this.povShelterBlend > 0.999) this.povShelterBlend = 1;
+
       const fwdX = Math.sin(this.povSmoothedHeading);
       const fwdZ = Math.cos(this.povSmoothedHeading);
       const rightX = -fwdZ;
       const rightZ = fwdX;
-      const targetX = pose.x + fwdX * 0.28 + rightX * this.povSmoothedSway;
-      const targetY = pose.y + pose.eyeHeight + this.povSmoothedBob;
-      const targetZ = pose.z + fwdZ * 0.28 + rightZ * this.povSmoothedSway;
+      const eyeX = pose.x + fwdX * 0.28 + rightX * this.povSmoothedSway;
+      const eyeY = pose.y + pose.eyeHeight + this.povSmoothedBob;
+      const eyeZ = pose.z + fwdZ * 0.28 + rightZ * this.povSmoothedSway;
 
-      const xzLerp = 1 - Math.exp(-9.5 * safeDt);
+      let desiredX = eyeX;
+      let desiredY = eyeY;
+      let desiredZ = eyeZ;
+      if (this.povShelterBlend > 0 && this.povHasShelterAnchor) {
+        const b = this.povShelterBlend;
+        const smooth = b * b * (3 - 2 * b);
+        const offX = this.povLastShelterCam.x - this.povLastShelterLook.x;
+        const offZ = this.povLastShelterCam.z - this.povLastShelterLook.z;
+        const orbitAngle = this.povLookYaw * 0.65;
+        const cosA = Math.cos(orbitAngle);
+        const sinA = Math.sin(orbitAngle);
+        const rotOffX = offX * cosA + offZ * sinA;
+        const rotOffZ = -offX * sinA + offZ * cosA;
+        const extX = this.povLastShelterLook.x + rotOffX;
+        const extY = Math.max(
+          this.povLastShelterLook.y + 0.6,
+          this.povLastShelterCam.y - this.povLookPitch * 1.8,
+        );
+        const extZ = this.povLastShelterLook.z + rotOffZ;
+        desiredX = THREE.MathUtils.lerp(eyeX, extX, smooth);
+        desiredY = THREE.MathUtils.lerp(eyeY, extY, smooth);
+        desiredZ = THREE.MathUtils.lerp(eyeZ, extZ, smooth);
+      }
+
+      const xzLerp = 1 - Math.exp(-(this.povShelterBlend > 0 ? 7.5 : 9.5) * safeDt);
       const yLerp = 1 - Math.exp(-6.5 * safeDt);
-      this.camera.position.x += (targetX - this.camera.position.x) * xzLerp;
-      this.camera.position.y += (targetY - this.camera.position.y) * yLerp;
-      this.camera.position.z += (targetZ - this.camera.position.z) * xzLerp;
+      this.camera.position.x += (desiredX - this.camera.position.x) * xzLerp;
+      this.camera.position.y += (desiredY - this.camera.position.y) * yLerp;
+      this.camera.position.z += (desiredZ - this.camera.position.z) * xzLerp;
+    }
+
+    const b = this.povShelterBlend;
+    const smooth = b * b * (3 - 2 * b);
+    const desiredFov = THREE.MathUtils.lerp(POV_FOV, WORLD_FOV + 6, smooth);
+    if (Math.abs(this.camera.fov - desiredFov) > 0.02) {
+      this.camera.fov = desiredFov;
+      this.camera.updateProjectionMatrix();
     }
 
     const yaw = this.povSmoothedHeading + this.povLookYaw;
     const pitch = this.povLookPitch;
     const lookDist = 14;
     const cosPitch = Math.cos(pitch);
-    const lookX = this.camera.position.x + Math.sin(yaw) * cosPitch * lookDist;
-    const lookY = this.camera.position.y + Math.sin(pitch) * lookDist;
-    const lookZ = this.camera.position.z + Math.cos(yaw) * cosPitch * lookDist;
+    let lookX = this.camera.position.x + Math.sin(yaw) * cosPitch * lookDist;
+    let lookY = this.camera.position.y + Math.sin(pitch) * lookDist;
+    let lookZ = this.camera.position.z + Math.cos(yaw) * cosPitch * lookDist;
+    if (smooth > 0 && this.povHasShelterAnchor) {
+      lookX = THREE.MathUtils.lerp(lookX, this.povLastShelterLook.x, smooth);
+      lookY = THREE.MathUtils.lerp(lookY, this.povLastShelterLook.y, smooth);
+      lookZ = THREE.MathUtils.lerp(lookZ, this.povLastShelterLook.z, smooth);
+    }
 
     this.camera.lookAt(lookX, lookY, lookZ);
   }

@@ -556,6 +556,9 @@ export class WarSystem {
 
     for (let i = 0; i < chosen.length; i++) {
       const soldier = chosen[i];
+      if (soldier.insideBuildingId !== null || soldier.sleepPhase !== 'awake') {
+        world.wakeCreatureFromShelter(soldier, true, true);
+      }
       const weapon = this.assignWeapon(soldier, archerCount < maxArchers, world);
       if (weapon === 'bow') archerCount++;
 

@@ -56,6 +56,9 @@ interface CreatureRig {
   readonly leftEar?: THREE.Object3D;
   readonly rightEar?: THREE.Object3D;
   readonly tail?: THREE.Object3D;
+  readonly eyes: { obj: THREE.Object3D; baseScale: number }[];
+  readonly baseHeadY: number;
+  readonly baseHeadZ: number;
   readonly workTools: WorkToolKit;
   readonly warGear: WarGearKit;
   readonly guardStaticGear: THREE.Object3D[];
@@ -84,8 +87,10 @@ interface CreatureRig {
   tiltZ: number;
   headPitch: number;
   headRoll: number;
+  headYaw: number;
   squashY: number;
   bodyYaw: number;
+  sleepBlend: number;
 }
 
 interface SparkVisual {
@@ -1784,9 +1789,14 @@ export class CreatureRenderer {
       const rig = this.rigs.get(c.id);
       if (!rig) continue;
 
-      if (!c.alive || c.id === povCreatureId) {
+      const isPovExteriorView =
+        c.id === povCreatureId &&
+        (c.insideBuildingId !== null ||
+          c.sleepPhase === 'entering_door' ||
+          c.sleepPhase === 'exiting_door');
+      if (!c.alive || c.insideBuildingId !== null || (c.id === povCreatureId && !isPovExteriorView)) {
         rig.root.visible = false;
-        // Keep rig synced quietly while hidden in Eye View so exiting POV never snaps
+        // Keep rig synced quietly while indoors or in Eye View so stepping out / exiting POV never snaps
         rig.root.position.set(c.x, c.y, c.z);
         rig.root.rotation.y = c.heading;
         rig.stridePhase = c.animPhase;
@@ -1858,6 +1868,12 @@ export class CreatureRenderer {
       // Only treat resting as seated/sleeping when actually stationary at home — never while walking/sprinting home!
       const isActivelyResting =
         c.activity === 'resting' && c.moveIntensity < 0.08 && renderSpeed < 0.18;
+      const isSleepingOutdoors =
+        isActivelyResting &&
+        (c.sleepPhase === 'sleeping_outdoors' || (c.sleepPhase === 'awake' && c.energy < 70));
+      const sleepLerp = 1 - Math.exp(-3.6 * safeDt);
+      rig.sleepBlend += ((isSleepingOutdoors ? 1 : 0) - rig.sleepBlend) * sleepLerp;
+      const sleep = rig.sleepBlend;
 
       // Smooth locomotion blend (0 at rest, 1 at full stride) so stationary creatures settle gently
       const visualMoveFloor =
@@ -1877,6 +1893,9 @@ export class CreatureRenderer {
       let squashY = 1.0;
       let headPitch = Math.sin(t * 1.6 + seed) * 0.04;
       let headRoll = Math.sin(t * 1.15 + seed * 2.1) * 0.055;
+      let headYaw = 0;
+      let targetHeadY = rig.baseHeadY;
+      let targetHeadZ = rig.baseHeadZ;
 
       const effectiveScale = c.getSizeScale();
       const preScaleXZ = effectiveScale / Math.sqrt(Math.max(0.5, rig.squashY));
@@ -2361,15 +2380,98 @@ export class CreatureRenderer {
           rightArmX = -0.72;
         }
       } else if (isActivelyResting) {
-        if (isFish) {
-          bobY = -0.04 + Math.sin(t * 1.5 + seed) * 0.018;
-          tiltX = 0.04;
-          headPitch = 0.05;
+        const posture = c.def.sleep.outdoorPosture;
+        const breath = Math.sin(t * 1.15 + seed);
+        const curlSide = seed > Math.PI ? 1 : -1;
+        if (posture === 'hover_calm' || isFish) {
+          bobY = -0.04 + Math.sin(t * 1.2 + seed) * 0.015;
+          tiltX = 0.03;
+          headPitch = 0.04;
+        } else if (posture === 'back_float' && isSwimmingInWater) {
+          // Otters drift peacefully on their backs in calm river water with paws folded on their chests
+          bobY = -0.06 + Math.sin(t * 1.3 + seed) * 0.025;
+          tiltX = -1.25;
+          tiltZ = Math.sin(t * 0.85 + seed) * 0.08;
+          squashY = 0.96 + breath * 0.022;
+          headPitch = -0.22;
+          headRoll = Math.sin(t * 0.7 + seed) * 0.06;
+          leftArmX = -0.78;
+          rightArmX = -0.78;
+          leftArmZ = -0.22;
+          rightArmZ = 0.22;
+          leftFootX = 0.24;
+          rightFootX = 0.24;
+        } else if (posture === 'roost') {
+          // Birds settle low, fold wings tightly, and tuck their head gently toward one shoulder
+          bobY = -0.21 * effectiveScale;
+          tiltX = 0.24;
+          tiltZ = 0.05 * curlSide;
+          squashY = 0.86 + breath * 0.024;
+          headYaw = curlSide * 0.68;
+          headPitch = 0.36;
+          headRoll = -curlSide * 0.24;
+          leftArmX = 0.14;
+          rightArmX = 0.14;
+          leftArmZ = 0.04;
+          rightArmZ = -0.04;
+          leftFootX = -0.45;
+          rightFootX = -0.45;
+          leftFootY = rig.baseFootY + 0.08;
+          rightFootY = rig.baseFootY + 0.08;
+        } else if (posture === 'coiled') {
+          bobY = -0.14 * effectiveScale;
+          tiltX = 0.34;
+          tiltZ = 0.12 * curlSide;
+          squashY = 0.8 + breath * 0.02;
+          headYaw = curlSide * 0.42;
+          headPitch = 0.32;
+          headRoll = curlSide * 0.16;
+        } else if (posture === 'shell_tucked') {
+          // Turtle lowers carapace flush to the earth and retracts head & limbs inside its shell
+          bobY = -0.24 * effectiveScale;
+          tiltX = 0.08;
+          squashY = 0.9 + breath * 0.014;
+          headPitch = 0.16;
+          targetHeadZ = rig.baseHeadZ - 0.14;
+          targetHeadY = rig.baseHeadY - 0.04;
+          leftArmX = 0.65;
+          rightArmX = 0.65;
+          leftArmZ = -0.25;
+          rightArmZ = 0.25;
+          leftFootX = -0.58;
+          rightFootX = -0.58;
+          leftFootY = rig.baseFootY + 0.12;
+          rightFootY = rig.baseFootY + 0.12;
+        } else if (posture === 'amphibious') {
+          bobY = -0.22 * effectiveScale;
+          tiltX = 0.16;
+          squashY = 0.82 + breath * 0.024;
+          headPitch = 0.18;
+          leftArmX = 0.25;
+          rightArmX = 0.25;
+          leftFootX = -0.42;
+          rightFootX = -0.42;
+          leftFootY = rig.baseFootY + 0.08;
+          rightFootY = rig.baseFootY + 0.08;
         } else {
-          bobY = -0.085 * effectiveScale;
-          tiltX = 0.2;
-          squashY = 0.94 + Math.sin(t * 1.9 + seed) * 0.018;
-          headPitch = 0.25;
+          // Curled mammal sleep: settle low, curl slightly to one side, tuck paws & head peacefully
+          bobY = -0.28 * effectiveScale;
+          tiltX = 0.46;
+          tiltZ = curlSide * 0.26;
+          squashY = 0.86 + breath * 0.025;
+          headYaw = curlSide * 0.44;
+          headPitch = 0.34;
+          headRoll = curlSide * 0.22;
+          leftArmX = -0.62;
+          rightArmX = -0.52;
+          leftArmZ = -0.18;
+          rightArmZ = 0.18;
+          leftFootX = -0.72;
+          rightFootX = -0.72;
+          leftFootY = rig.baseFootY + 0.13;
+          rightFootY = rig.baseFootY + 0.13;
+          leftFootZ = rig.baseFootZ + 0.06;
+          rightFootZ = rig.baseFootZ + 0.06;
         }
       }
 
@@ -2410,6 +2512,7 @@ export class CreatureRenderer {
       rig.tiltZ += (tiltZ - rig.tiltZ) * poseLerp;
       rig.headPitch += (headPitch - rig.headPitch) * poseLerp;
       rig.headRoll += (headRoll - rig.headRoll) * poseLerp;
+      rig.headYaw += (headYaw - rig.headYaw) * poseLerp;
       rig.squashY += (squashY - rig.squashY) * poseLerp;
       const yawLerp = c.activity === 'fighting' ? 1 - Math.exp(-22 * safeDt) : poseLerp;
       rig.bodyYaw += (bodyYaw - rig.bodyYaw) * yawLerp;
@@ -2598,7 +2701,17 @@ export class CreatureRenderer {
       const headScale = c.lifeStage === 'young' ? 1.18 : c.lifeStage === 'juvenile' ? 1.08 : 1.0;
       rig.headGroup.scale.setScalar(headScale);
       rig.headGroup.rotation.x = rig.headPitch;
+      rig.headGroup.rotation.y = rig.headYaw;
       rig.headGroup.rotation.z = rig.headRoll;
+      rig.headGroup.position.y += (targetHeadY - rig.headGroup.position.y) * poseLerp;
+      rig.headGroup.position.z += (targetHeadZ - rig.headGroup.position.z) * poseLerp;
+      // Gently close eyelids during natural sleep (fish have no eyelids and keep calm open eyes)
+      const eyeOpenFactor = isFish ? 1 : THREE.MathUtils.lerp(1, 0.14, sleep);
+      for (let e = 0; e < rig.eyes.length; e++) {
+        const eye = rig.eyes[e];
+        eye.obj.scale.y = eye.baseScale * eyeOpenFactor;
+      }
+
       if (rig.elderBrow) {
         rig.elderBrow.visible = c.lifeStage === 'elder';
       }
@@ -2612,10 +2725,12 @@ export class CreatureRenderer {
 
       // Playful lively ear twitches!
       if (rig.leftEar && rig.rightEar) {
-        const twitch = Math.pow(Math.max(0, Math.sin(t * 2.0 + seed * 5.3)), 10) * 0.22;
+        const awakeEar = 1 - sleep * 0.88;
+        const twitch = Math.pow(Math.max(0, Math.sin(t * 2.0 + seed * 5.3)), 10) * 0.22 * awakeEar;
         const bounce = c.def.locomotion === 'hop' ? Math.sin(phase) * 0.11 * move : 0;
-        rig.leftEar.rotation.z = rig.baseLeftEarZ + twitch + bounce;
-        rig.rightEar.rotation.z = rig.baseRightEarZ - twitch * 0.5 - bounce;
+        const droop = sleep * 0.2;
+        rig.leftEar.rotation.z = rig.baseLeftEarZ + twitch + bounce + droop;
+        rig.rightEar.rotation.z = rig.baseRightEarZ - twitch * 0.5 - bounce - droop;
       }
 
       // Expressive wagging / bobbing / swimming tails
@@ -2632,11 +2747,17 @@ export class CreatureRenderer {
           rig.tail.rotation.y = Math.sin(phase * 1.7 + seed) * 0.38 * (0.2 + 0.8 * move);
           rig.tail.rotation.x = rig.baseTailX;
         } else if (c.species === 'cat') {
-          rig.tail.rotation.y = Math.sin(t * 1.8 + phase * 0.5 + seed) * 0.32;
-          rig.tail.rotation.x = rig.baseTailX + Math.sin(t * 1.3 + seed) * 0.06;
+          const awakeTailY = Math.sin(t * 1.8 + phase * 0.5 + seed) * 0.32;
+          const awakeTailX = rig.baseTailX + Math.sin(t * 1.3 + seed) * 0.06;
+          const curlSide = seed > Math.PI ? 1 : -1;
+          rig.tail.rotation.y = THREE.MathUtils.lerp(awakeTailY, curlSide * 0.92, sleep);
+          rig.tail.rotation.x = THREE.MathUtils.lerp(awakeTailX, rig.baseTailX - 0.18, sleep);
         } else {
-          rig.tail.rotation.y = Math.sin(phase * 1.05 + t * 0.9 + seed) * (0.14 + 0.16 * move);
-          rig.tail.rotation.x = rig.baseTailX + Math.sin(phase * 1.6 + seed) * 0.09 * move;
+          const awakeTailY = Math.sin(phase * 1.05 + t * 0.9 + seed) * (0.14 + 0.16 * move);
+          const awakeTailX = rig.baseTailX + Math.sin(phase * 1.6 + seed) * 0.09 * move;
+          const curlSide = seed > Math.PI ? 1 : -1;
+          rig.tail.rotation.y = THREE.MathUtils.lerp(awakeTailY, curlSide * 0.82, sleep);
+          rig.tail.rotation.x = THREE.MathUtils.lerp(awakeTailX, rig.baseTailX - 0.16, sleep);
         }
       }
 
@@ -3117,6 +3238,7 @@ export class CreatureRenderer {
 
     // Photographic wet clearcoated animal eyes recessed inside a subtle dark eyelid rim
     // (real sky & sun reflections come naturally from the PMREM environment map, no painted dots)
+    const eyes: { obj: THREE.Object3D; baseScale: number }[] = [];
     const buildCuteEye = (
       x: number,
       y: number,
@@ -3125,6 +3247,7 @@ export class CreatureRenderer {
       irisRingMat?: THREE.MeshStandardMaterial,
     ) => {
       const eyeHolder = new THREE.Group();
+      eyeHolder.name = 'creature_eye';
       eyeHolder.position.set(x, y, z);
       eyeHolder.scale.setScalar(scale);
 
@@ -3144,6 +3267,7 @@ export class CreatureRenderer {
       pupil.position.z = 0.006;
 
       headGroup.add(eyeHolder);
+      eyes.push({ obj: eyeHolder, baseScale: scale });
       return eyeHolder;
     };
 
@@ -4614,6 +4738,9 @@ export class CreatureRenderer {
       leftEar,
       rightEar,
       tail,
+      eyes,
+      baseHeadY: headGroup.position.y,
+      baseHeadZ: headGroup.position.z,
       workTools,
       warGear,
       guardStaticGear,
@@ -4642,8 +4769,10 @@ export class CreatureRenderer {
       tiltZ: 0,
       headPitch: 0,
       headRoll: 0,
+      headYaw: 0,
       squashY: 1.0,
       bodyYaw: 0,
+      sleepBlend: 0,
     };
   }
 

@@ -113,7 +113,26 @@ export class InspectorPanel {
       this.setVisible(true);
       const home = world.getSettlement(c.settlementId);
       const homeProfile = home?.getAdaptationProfile();
-      const statusText = c.alive ? c.activity.replace(/_/g, ' ') : 'fallen';
+      const insideBuilding = c.insideBuildingId ? world.getBuildingById(c.insideBuildingId)?.building : null;
+      const homeBuilding = c.homeBuildingId ? world.getBuildingById(c.homeBuildingId)?.building : null;
+      const statusText = !c.alive
+        ? 'fallen'
+        : insideBuilding
+          ? `Sleeping inside ${BUILDING_CATALOG[insideBuilding.type].displayName}`
+          : c.sleepPhase === 'heading_home'
+            ? 'Heading home to sleep'
+            : c.sleepPhase === 'entering_door'
+              ? 'Stepping inside'
+              : c.sleepPhase === 'exiting_door'
+                ? 'Stepping outside'
+                : c.sleepPhase === 'sleeping_outdoors'
+                  ? 'Sleeping outdoors'
+                  : c.activity.replace(/_/g, ' ');
+      const rhythmLabel =
+        c.def.sleep.chronotype[0].toUpperCase() + c.def.sleep.chronotype.slice(1);
+      const homeBuildingLabel = homeBuilding
+        ? BUILDING_CATALOG[homeBuilding.type].displayName
+        : null;
       const weaponStats = c.warWeapon ? getWeaponStats(c.warWeapon) : null;
       const creatureWar = c.activeWarId ? world.wars.getWarById(c.activeWarId) : undefined;
       const creatureSport = c.activeSportId ? world.sports.getMatchById(c.activeSportId) : undefined;
@@ -184,6 +203,8 @@ export class InspectorPanel {
         <div class="kv-grid">
           <div>Life Stage</div><div><strong>${stageLabel}</strong> (${c.ageDays.toFixed(1)}d)</div>
           <div>Activity</div><div><strong>${statusText}</strong></div>
+          <div>Sleep Rhythm</div><div>${rhythmLabel}${c.def.sleep.winterTorpor ? ' · Winter torpor' : ''}</div>
+          ${homeBuildingLabel ? `<div>Dwelling</div><div>🏡 ${homeBuildingLabel}</div>` : ''}
           ${weaponStats ? `<div>War Gear</div><div><strong>${weaponStats.icon} ${weaponStats.label}</strong>${warEnemyName ? ` (vs ${warEnemyName})` : ''}</div>` : ''}
           ${sportRowHtml}
           ${mate ? `<div>Mate</div><div>❤️ ${mate.name}${mate.alive ? '' : ' (late)'}</div>` : ''}
@@ -350,6 +371,7 @@ export class InspectorPanel {
       const bp = BUILDING_CATALOG[foundBuilding.type];
       const stage = getBuildingStage(foundBuilding);
       const ownerProfile = owner.getAdaptationProfile();
+      const occupants = world.getBuildingOccupantStats(foundBuilding.id);
       const statusLabel = foundBuilding.disassembling
         ? `Disassembling for ${
             foundBuilding.replacementType
@@ -370,6 +392,14 @@ export class InspectorPanel {
         <div class="inspector-lore">${bp.description}</div>
         <div class="kv-grid">
           <div>Housing</div><div>+${bp.housingCapacity}</div>
+          ${
+            bp.housingCapacity > 0 || occupants.assigned > 0 || occupants.inside > 0
+              ? `<div>Residents</div><div>${occupants.assigned}${bp.housingCapacity > 0 ? ` / ${bp.housingCapacity}` : ''}</div>
+                 <div>Inside Now</div><div>${
+                   occupants.inside > 0 ? `${occupants.inside} sleeping` : 'Empty'
+                 }</div>`
+              : ''
+          }
           <div>Prosperity</div><div>+${bp.prosperityValue}</div>
           <div>Devotion</div><div>+${bp.devotionValue}</div>
         </div>

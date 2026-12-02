@@ -27,7 +27,13 @@ import {
   generateOffspringName,
 } from './creatures/SpeciesCatalog';
 import { ProceduralGod, type DeitySnapshot } from './deity/ProceduralGod';
-import { Settlement, type SettlementSnapshot } from './settlements/Settlement';
+import {
+  Settlement,
+  getBuildingDoorThresholdPos,
+  getBuildingDoorTransform,
+  type BuildingInstance,
+  type SettlementSnapshot,
+} from './settlements/Settlement';
 import { SettlementManager, type SettlementManagerSnapshot } from './settlements/SettlementManager';
 import { Chronicle, type ChronicleSnapshot } from './society/Chronicle';
 import { DiplomacySystem, type DiplomacySnapshot } from './society/DiplomacySystem';
@@ -119,8 +125,8 @@ export function getTimeOfDayPace(timeOfDay: number): number {
   const sunY = Math.sin((timeOfDay - 0.25) * Math.PI * 2);
   const t = Math.max(0, Math.min(1, (sunY + 0.18) / 0.33));
   const smooth = t * t * (3 - 2 * t);
-  // Deep night (smooth = 0): 3.0x speed; bright daylight (smooth = 1): 0.68x speed
-  return 3.0 + (0.68 - 3.0) * smooth;
+  // Deep night (smooth = 0): 2.15x speed (eased for nocturnal life & homecomings); bright daylight: 0.64x
+  return 2.15 + (0.64 - 2.15) * smooth;
 }
 
 /**
@@ -604,6 +610,12 @@ export class WorldState {
   markCreatureDead(creature: Creature): void {
     if (!creature.alive) return;
     creature.alive = false;
+    creature.insideBuildingId = null;
+    creature.homeBuildingId = null;
+    creature.sleepPhase = 'awake';
+    creature.sleepResumeActivity = null;
+    creature.sleepResumeTargetX = null;
+    creature.sleepResumeTargetZ = null;
     const prev = this.settlementPopCache.get(creature.settlementId) ?? 0;
     if (prev > 0) this.settlementPopCache.set(creature.settlementId, prev - 1);
   }
@@ -611,6 +623,12 @@ export class WorldState {
   /** Transfers a living creature to a new settlement while keeping O(1) population counts synchronized. */
   transferCreatureSettlement(creature: Creature, nextSettlementId: string): void {
     if (creature.settlementId === nextSettlementId) return;
+    creature.homeBuildingId = null;
+    creature.insideBuildingId = null;
+    creature.sleepPhase = 'awake';
+    creature.sleepResumeActivity = null;
+    creature.sleepResumeTargetX = null;
+    creature.sleepResumeTargetZ = null;
     if (creature.alive) {
       const prev = this.settlementPopCache.get(creature.settlementId) ?? 0;
       if (prev > 0) this.settlementPopCache.set(creature.settlementId, prev - 1);
@@ -620,6 +638,106 @@ export class WorldState {
       );
     }
     creature.settlementId = nextSettlementId;
+  }
+
+  /** Locates a building and its owning settlement by building ID. */
+  getBuildingById(
+    buildingId: string,
+  ): { building: BuildingInstance; settlement: Settlement } | undefined {
+    for (let i = 0; i < this.settlements.length; i++) {
+      const settlement = this.settlements[i];
+      for (let j = 0; j < settlement.buildings.length; j++) {
+        const building = settlement.buildings[j];
+        if (building.id === buildingId) {
+          return { building, settlement };
+        }
+      }
+    }
+    return undefined;
+  }
+
+  /** Triggers a building's door to swing open and stay held while a creature crosses the threshold. */
+  openBuildingDoor(building: BuildingInstance, holdSec = 1.4, snapOpen = false): void {
+    building.doorHoldTimer = Math.max(building.doorHoldTimer ?? 0, holdSec);
+    if (snapOpen) {
+      building.doorOpen = Math.max(building.doorOpen ?? 0, 0.85);
+    }
+  }
+
+  /** Counts assigned living residents and creatures currently sheltered inside a building. */
+  getBuildingOccupantStats(buildingId: string): { assigned: number; inside: number } {
+    let assigned = 0;
+    let inside = 0;
+    const list = this.aliveCreatures;
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      if (!c.alive) continue;
+      if (c.homeBuildingId === buildingId) assigned++;
+      if (c.insideBuildingId === buildingId) inside++;
+    }
+    return { assigned, inside };
+  }
+
+  /**
+   * Immediately wakes a sleeping or sheltered creature (for combat, raids, holidays, or demolition),
+   * opening their house door and placing them cleanly at the outdoor threshold if they were indoors.
+   */
+  wakeCreatureFromShelter(creature: Creature, openDoor = true, snapDoorOpen = false): void {
+    if (creature.insideBuildingId) {
+      const found = this.getBuildingById(creature.insideBuildingId);
+      if (found) {
+        if (openDoor) {
+          this.openBuildingDoor(found.building, 1.55, snapDoorOpen);
+        }
+        const doorT = getBuildingDoorTransform(found.building);
+        const threshold = getBuildingDoorThresholdPos(
+          found.building,
+          Math.max(0.45, creature.getSizeScale() * 0.45 + 0.25),
+          found.settlement.adaptation,
+        );
+        creature.x = threshold.x;
+        creature.z = threshold.z;
+        creature.heading = doorT.outwardHeading;
+        creature.steerHeading = doorT.outwardHeading;
+        const groundY = this.terrain.getHeightAt(creature.x, creature.z);
+        const waterLevel = this.getEffectiveWaterLevel();
+        if (creature.def.strictlyAquatic) {
+          creature.y = Math.min(waterLevel - 0.28, Math.max(groundY + 0.12, waterLevel - 0.45));
+        } else if (creature.def.aquatic && groundY < waterLevel - 0.02) {
+          creature.y = waterLevel - 0.08 * creature.getSizeScale();
+        } else {
+          creature.y = groundY;
+        }
+      }
+      creature.insideBuildingId = null;
+    }
+    creature.sleepPhase = 'awake';
+    creature.sleepResumeActivity = null;
+    creature.sleepResumeTargetX = null;
+    creature.sleepResumeTargetZ = null;
+    creature.resetNavigationState();
+  }
+
+  /** Evicts any sheltered residents and clears home assignments for a removed or disassembling building. */
+  evictBuildingOccupants(buildingId: string): void {
+    const list = this.creatures;
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      if (c.insideBuildingId === buildingId) {
+        this.wakeCreatureFromShelter(c, true, true);
+        if (c.activity === 'resting') {
+          c.activity = 'idle';
+          c.actionTimer = 0.5;
+        }
+      }
+      if (c.homeBuildingId === buildingId) {
+        c.homeBuildingId = null;
+      }
+      if (c.targetBuildingId === buildingId && c.activity === 'resting') {
+        c.targetBuildingId = null;
+        c.sleepPhase = 'awake';
+      }
+    }
   }
 
   getSettlementPopulation(settlementId: string): number {
@@ -870,6 +988,28 @@ export class WorldState {
       this.creatureAI.resolveCreatureCollisions(this);
     } finally {
       this.aliveCacheSyncedDuringStep = false;
+    }
+
+    // Smoothly animate building doors opening/closing as creatures enter and exit
+    const openAlpha = 1 - Math.exp(-9.5 * dt);
+    const closeAlpha = 1 - Math.exp(-5.2 * dt);
+    for (let sIdx = 0; sIdx < this.settlements.length; sIdx++) {
+      const buildings = this.settlements[sIdx].buildings;
+      for (let bIdx = 0; bIdx < buildings.length; bIdx++) {
+        const b = buildings[bIdx];
+        const hold = b.doorHoldTimer ?? 0;
+        if (hold > 0) {
+          b.doorHoldTimer = Math.max(0, hold - dt);
+          const cur = b.doorOpen ?? 0;
+          b.doorOpen = cur + (1 - cur) * openAlpha;
+        } else if ((b.doorOpen ?? 0) > 0.002) {
+          const cur = b.doorOpen ?? 0;
+          const next = cur + (0 - cur) * closeAlpha;
+          b.doorOpen = next < 0.004 ? 0 : next;
+        } else if (b.doorOpen !== 0 && b.doorOpen !== undefined) {
+          b.doorOpen = 0;
+        }
+      }
     }
 
     // Refresh visual trade routes periodically

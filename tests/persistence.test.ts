@@ -121,6 +121,16 @@ describe('WorldState persistence & IndexedDB SaveStore', () => {
     creatures[1].mateId = creatures[0].id;
     creatures[0].adjustRelationship(creatures[1].id, 62);
     creatures[0].wealth = 147;
+    const firstHouse = home.buildings.find((b) => b.completed);
+    if (firstHouse) {
+      creatures[0].homeBuildingId = firstHouse.id;
+      creatures[0].insideBuildingId = firstHouse.id;
+      creatures[0].sleepPhase = 'sleeping_indoors';
+      creatures[0].sleepDebt = 63.5;
+      creatures[0].sleepResumeActivity = 'trading';
+      creatures[0].sleepResumeTargetX = 42.5;
+      creatures[0].sleepResumeTargetZ = -18.25;
+    }
     const sampleNode = world.terrain.resourceNodes[0];
     sampleNode.amount = Math.max(0, sampleNode.maxAmount - 4.25);
     // Trigger rare Deity ecological influences to verify active epochs, scars, and adaptations persist
@@ -201,6 +211,15 @@ describe('WorldState persistence & IndexedDB SaveStore', () => {
     expect(restored.creatures.length).toBe(world.creatures.length);
     expect(restored.creatures[0].mateId).toBe(creatures[1].id);
     expect(restored.creatures[0].wealth).toBe(147);
+    if (firstHouse) {
+      expect(restored.creatures[0].homeBuildingId).toBe(creatures[0].homeBuildingId);
+      expect(restored.creatures[0].insideBuildingId).toBe(creatures[0].insideBuildingId);
+      expect(restored.creatures[0].sleepPhase).toBe(creatures[0].sleepPhase);
+      expect(restored.creatures[0].sleepDebt).toBeCloseTo(creatures[0].sleepDebt, 4);
+      expect(restored.creatures[0].sleepResumeActivity).toBe(creatures[0].sleepResumeActivity);
+      expect(restored.creatures[0].sleepResumeTargetX).toBe(creatures[0].sleepResumeTargetX);
+      expect(restored.creatures[0].sleepResumeTargetZ).toBe(creatures[0].sleepResumeTargetZ);
+    }
     expect(restored.creatures[0].relationships.get(creatures[1].id)).toBe(
       creatures[0].relationships.get(creatures[1].id),
     );

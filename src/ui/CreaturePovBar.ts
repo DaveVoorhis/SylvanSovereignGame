@@ -1,3 +1,4 @@
+import { BUILDING_CATALOG } from '@simulation/settlements/BuildingCatalog';
 import type { WorldState } from '@simulation/WorldState';
 
 export interface CreaturePovBarCallbacks {
@@ -14,10 +15,12 @@ export interface CreaturePovBarCallbacks {
  */
 export class CreaturePovBar {
   readonly element: HTMLElement;
+  private readonly badgeEl: HTMLElement;
   private readonly infoEl: HTMLElement;
   private currentCreatureId: string | null = null;
   private visible = false;
   private lastInfoHtml = '';
+  private lastBadgeText = '👁 EYE VIEW';
 
   constructor(private readonly callbacks: CreaturePovBarCallbacks) {
     this.element = document.createElement('div');
@@ -26,15 +29,15 @@ export class CreaturePovBar {
     const leftRow = document.createElement('div');
     leftRow.className = 'pov-bar-top';
 
-    const badge = document.createElement('span');
-    badge.className = 'pov-badge';
-    badge.textContent = '👁 EYE VIEW';
-    badge.title = 'Drag bar to move · Double-click to reset position';
+    this.badgeEl = document.createElement('span');
+    this.badgeEl.className = 'pov-badge';
+    this.badgeEl.textContent = '👁 EYE VIEW';
+    this.badgeEl.title = 'Drag bar to move · Double-click to reset position';
 
     this.infoEl = document.createElement('div');
     this.infoEl.className = 'pov-info';
 
-    leftRow.append(badge, this.infoEl);
+    leftRow.append(this.badgeEl, this.infoEl);
 
     const actions = document.createElement('div');
     actions.className = 'pov-actions';
@@ -128,9 +131,24 @@ export class CreaturePovBar {
       aliveCount++;
     }
 
+    const isExteriorView =
+      c.insideBuildingId !== null ||
+      c.sleepPhase === 'entering_door' ||
+      c.sleepPhase === 'exiting_door';
+    const nextBadgeText = isExteriorView ? '🏠 EXTERIOR VIEW' : '👁 EYE VIEW';
+    if (nextBadgeText !== this.lastBadgeText) {
+      this.lastBadgeText = nextBadgeText;
+      this.badgeEl.textContent = nextBadgeText;
+    }
+
+    const insideBuilding = c.insideBuildingId ? world.getBuildingById(c.insideBuildingId)?.building : null;
+    const shelterNote = insideBuilding
+      ? ` · Sleeping inside ${BUILDING_CATALOG[insideBuilding.type].displayName}`
+      : '';
+
     const nextHtml = `
       <div class="pov-name">${c.name} <small>(${idx + 1}/${aliveCount})</small></div>
-      <div class="pov-meta">${c.def.displayName} ${c.role} · ${home?.name ?? 'Wanderer'} · <em>“${c.thought}”</em></div>
+      <div class="pov-meta">${c.def.displayName} ${c.role} · ${home?.name ?? 'Wanderer'}${shelterNote} · <em>“${c.thought}”</em></div>
     `;
     if (nextHtml !== this.lastInfoHtml) {
       this.lastInfoHtml = nextHtml;

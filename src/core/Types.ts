@@ -71,6 +71,25 @@ export type CreatureGait = 'idle' | 'stroll' | 'walk' | 'run';
 
 export type LifeStage = 'young' | 'juvenile' | 'adult' | 'elder';
 
+export type CircadianChronotype = 'diurnal' | 'nocturnal' | 'crepuscular' | 'polyphasic';
+
+export type OutdoorSleepPosture =
+  | 'curled'
+  | 'roost'
+  | 'coiled'
+  | 'shell_tucked'
+  | 'amphibious'
+  | 'back_float'
+  | 'hover_calm';
+
+export type SleepPhase =
+  | 'awake'
+  | 'heading_home'
+  | 'entering_door'
+  | 'sleeping_indoors'
+  | 'exiting_door'
+  | 'sleeping_outdoors';
+
 export type CreatureActivity =
   | 'idle'
   | 'foraging'

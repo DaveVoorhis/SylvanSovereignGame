@@ -703,6 +703,9 @@ export class FestivalSystem {
     venueSettlement: Settlement,
     world: WorldState,
   ): void {
+    if (creature.insideBuildingId !== null || creature.sleepPhase !== 'awake') {
+      world.wakeCreatureFromShelter(creature, true, false);
+    }
     creature.activity = 'celebrating';
     creature.activeCelebrationId = celebration.id;
     creature.celebrationHostSettlementId = venueSettlement.id;
