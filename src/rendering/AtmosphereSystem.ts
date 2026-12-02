@@ -986,8 +986,11 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
 
       if (density > 0.005) {
         // Directional offset sample toward sun (day) or moon (night) for bright tops & shaded undersides
-        vec2 lightXZ = mix(uMoonDirection.xz, sunDir.xz, uDaylight);
-        vec2 sunStep = normalize(lightXZ + vec2(0.0001)) * 0.095;
+        float cloudSunW = smoothstep(0.0, 0.18, sunDir.y);
+        float cloudMoonW = smoothstep(0.0, 0.18, uMoonDirection.y);
+        vec2 lightXZ = sunDir.y >= 0.0 ? sunDir.xz : uMoonDirection.xz;
+        float cloudDirStrength = max(cloudSunW, cloudMoonW);
+        vec2 sunStep = normalize(lightXZ + vec2(0.0001)) * (0.095 * cloudDirStrength);
         float densSun = fbm5(cloudUv + sunStep + vec2(warp * 0.32, -warp * 0.22));
         float litTop = clamp((densRaw - densSun) * 3.4 + 0.56, 0.0, 1.0);
         float thickness = clamp(density * (0.55 + uCloudCoverage * 0.55), 0.0, 1.0);
@@ -1177,6 +1180,7 @@ export class AtmosphereSystem {
 
   private readonly lightDirState = new THREE.Vector3(0.5, 0.7, 0.4).normalize();
   private currentDaylight = 1.0;
+  private currentKeyLightStrength = 1.0;
   private currentWindStrength = 0.25;
   private currentIsWinter = false;
   private currentCloudTime = 0;
@@ -1192,6 +1196,8 @@ export class AtmosphereSystem {
   // Reusable per-frame scratch math objects (zero GC pressure in update())
   private readonly skyLightingStateScratch: {
     sunDirection: THREE.Vector3;
+    solarDirection: THREE.Vector3;
+    keyLightStrength: number;
     sunColor: THREE.Color;
     skyTopColor: THREE.Color;
     skyHorizonColor: THREE.Color;
@@ -1318,6 +1324,8 @@ export class AtmosphereSystem {
 
     this.skyLightingStateScratch = {
       sunDirection: this.lightDirState,
+      solarDirection: this.skyUniforms.uSunDirection.value,
+      keyLightStrength: this.currentKeyLightStrength,
       sunColor: this.skyUniforms.uSunColor.value,
       skyTopColor: this.skyUniforms.uTopColor.value,
       skyHorizonColor: this.skyUniforms.uHorizonColor.value,
@@ -1544,8 +1552,14 @@ export class AtmosphereSystem {
 
     const sunLightDir = this.tmpSunLightDir.set(sunX, Math.max(0.18, sunY), sunZ).normalize();
     const moonLightDir = this.tmpMoonLightDir.set(moonX, Math.max(0.22, moonY), moonZ).normalize();
-    const moonBlend = THREE.MathUtils.smoothstep(nightFactor, 0.68, 0.98);
-    const lightDir = this.tmpLightDir.copy(sunLightDir).lerp(moonLightDir, moonBlend).normalize();
+    // Keep the directional key light locked to whichever celestial body is above the horizon,
+    // fading direct intensity cleanly to 0 across the horizon handoff so ground/water specular
+    // highlights and cast shadows never sweep horizontally from one side of the world to the other.
+    const isSunActive = sunY >= 0;
+    const sunDirectWeight = THREE.MathUtils.smoothstep(sunY, 0.01, 0.20);
+    const moonDirectWeight = THREE.MathUtils.smoothstep(moonDir.y, 0.01, 0.20);
+    const keyLightStrength = isSunActive ? sunDirectWeight : moonDirectWeight;
+    const lightDir = this.tmpLightDir.copy(isSunActive ? sunLightDir : moonLightDir);
 
     // Camera-distance-adaptive shadow frustum: crisp ~2–4 cm/texel shadows close-up, wide coverage at overview
     const targetExtent = THREE.MathUtils.clamp(focusDist * 1.15 + 16, 42, 205);
@@ -1572,6 +1586,7 @@ export class AtmosphereSystem {
     this.sunLight.position.set(shadowFocusX, 0, shadowFocusZ).addScaledVector(lightDir, 280);
     this.lightDirState.copy(lightDir);
     this.currentDaylight = daylight;
+    this.currentKeyLightStrength = keyLightStrength;
     this.currentFloodSurge = world.floodSurge;
     this.currentClimateHeat = world.climateHeat;
     this.currentClimateFreeze = world.climateFreeze;
@@ -1686,13 +1701,18 @@ export class AtmosphereSystem {
     if (world.climateHeat > 0.05) {
       sunTint.lerp(this.tmpHeatSun, Math.min(1, world.climateHeat) * 0.48);
     }
-    this.sunLight.color.copy(moonTint).lerp(sunTint, daylight);
+    this.sunLight.color.copy(isSunActive ? sunTint : moonTint);
     const heatGlare = 1 + world.climateHeat * 0.24;
     const nightMoonIntensity = 0.88 + 0.28 * moonElev;
-    const baseKeyIntensity = THREE.MathUtils.lerp(nightMoonIntensity, 3.53, daylight);
+    const daySunIntensity = THREE.MathUtils.lerp(1.35, 3.53, daylight);
+    const baseKeyIntensity = isSunActive
+      ? daySunIntensity * sunDirectWeight
+      : nightMoonIntensity * moonDirectWeight;
     this.sunLight.intensity = baseKeyIntensity * stormDim * heatGlare;
 
-    this.hemiLight.intensity = (0.44 + daylight * 0.40) * (0.72 + stormDim * 0.28);
+    // Diffuse twilight sky bounce compensates gently while direct sunlight/moonlight dips to 0 at the horizon
+    const twilightFill = (1 - keyLightStrength) * 0.16;
+    this.hemiLight.intensity = (0.44 + daylight * 0.40 + twilightFill) * (0.72 + stormDim * 0.28);
     this.hemiLight.color
       .copy(this.skyUniforms.uHorizonColor.value)
       .lerp(this.tmpMoonSkyFill, nightFactor * 0.58);
@@ -1949,6 +1969,7 @@ export class AtmosphereSystem {
     const s = this.skyLightingStateScratch;
     s.fogDensity = this.fog.density;
     s.daylight = this.currentDaylight;
+    s.keyLightStrength = this.currentKeyLightStrength;
     s.windStrength = this.currentWindStrength;
     s.isWinter = this.currentIsWinter;
     s.cloudTime = this.currentCloudTime;

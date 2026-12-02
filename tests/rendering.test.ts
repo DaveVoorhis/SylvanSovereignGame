@@ -3085,6 +3085,104 @@ describe('High-Resolution Whimsical Procedural Models', () => {
     }
   });
 
+  it('hands off directional sun and moon lighting at zero intensity across dawn and dusk without sweeping along the horizon', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 90127,
+      initialSettlements: 1,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 2,
+    });
+    world.weather = 'clear';
+
+    const atmoScene = new THREE.Scene();
+    const dummyRenderer = {
+      capabilities: { isWebGL2: true },
+      compile: () => {},
+      getRenderTarget: () => null,
+      setRenderTarget: () => {},
+    } as unknown as THREE.WebGLRenderer;
+    const dummyEnvTex = new THREE.DataTexture(new Uint8Array([128, 128, 128, 255]), 1, 1);
+    const pmremSpy = vi
+      .spyOn(THREE.PMREMGenerator.prototype, 'fromScene')
+      .mockReturnValue({ texture: dummyEnvTex, dispose: () => {} } as unknown as THREE.WebGLRenderTarget);
+
+    try {
+      const atmo = new AtmosphereSystem(atmoScene, dummyRenderer, 512);
+      const water = createRealisticWaterSurface(world.terrain, world.config.worldSize, 24);
+      const waterMat = water.mesh.material as THREE.ShaderMaterial;
+      const camera = new THREE.PerspectiveCamera(50, 1.6, 0.1, 500);
+      camera.position.set(0, 16, 28);
+      const focus = new THREE.Vector3(0, 2, 0);
+
+      const skyMesh = atmoScene.children.find(
+        (obj): obj is THREE.Mesh => obj instanceof THREE.Mesh && obj.material instanceof THREE.ShaderMaterial,
+      );
+      const skyMat = skyMesh!.material as THREE.ShaderMaterial;
+      const uSunDir = skyMat.uniforms.uSunDirection.value as THREE.Vector3;
+      const uMoonDir = skyMat.uniforms.uMoonDirection.value as THREE.Vector3;
+
+      // Sweep finely through both dawn (0.20..0.30) and dusk (0.70..0.80)
+      const windows: [number, number][] = [
+        [0.2, 0.3],
+        [0.7, 0.8],
+      ];
+      for (const [startTod, endTod] of windows) {
+        let prevDir: THREE.Vector3 | null = null;
+        let prevIntensity = 0;
+        let prevStrength = 0;
+        let sawZeroHandoff = false;
+
+        for (let step = 0; step <= 100; step++) {
+          world.timeOfDay = startTod + ((endTod - startTod) * step) / 100;
+          atmo.update(world, 0.05, camera, focus);
+          const sky = atmo.getSkyLightingState();
+          water.update(0.05, sky);
+
+          const dir = sky.sunDirection.clone().normalize();
+          const strength = sky.keyLightStrength ?? 1;
+
+          // Water shader must stay synced with keyLightStrength so specular glitter fades smoothly to 0
+          expect(waterMat.uniforms.uKeyLightStrength.value).toBeCloseTo(strength, 5);
+          // True solar direction must always track the sun, never jumping to the moon
+          expect(sky.solarDirection?.dot(uSunDir)).toBeGreaterThan(0.9999);
+
+          // While direct light is non-zero, it must stay locked near East/West on the active body's side
+          // (never passing near x ~= 0 along the southern horizon)
+          if (atmo.sunLight.intensity > 0.001 || strength > 0.001) {
+            expect(Math.abs(dir.x)).toBeGreaterThan(0.75);
+            const activeHorizontal =
+              uSunDir.y >= 0
+                ? new THREE.Vector2(uSunDir.x, uSunDir.z).normalize()
+                : new THREE.Vector2(uMoonDir.x, uMoonDir.z).normalize();
+            const lightHorizontal = new THREE.Vector2(dir.x, dir.z).normalize();
+            expect(lightHorizontal.dot(activeHorizontal)).toBeGreaterThan(0.99);
+          }
+
+          if (prevDir && dir.dot(prevDir) < 0.5) {
+            // Direction flipped across the horizon: both sides of the flip must be at strictly 0 intensity
+            expect(prevIntensity).toBe(0);
+            expect(atmo.sunLight.intensity).toBe(0);
+            expect(prevStrength).toBe(0);
+            expect(strength).toBe(0);
+            sawZeroHandoff = true;
+          }
+
+          prevDir = dir;
+          prevIntensity = atmo.sunLight.intensity;
+          prevStrength = strength;
+        }
+
+        expect(sawZeroHandoff).toBe(true);
+      }
+
+      water.dispose();
+      atmo.dispose();
+    } finally {
+      pmremSpy.mockRestore();
+      dummyEnvTex.dispose();
+    }
+  });
+
   it('never allows low cinematic drift, panning, flyTo, or sheltered POV to pierce mountainous terrain or near-plane frustum', () => {
     const world = new WorldState(new EventBus(), {
       seed: 42197,

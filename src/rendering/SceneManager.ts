@@ -480,7 +480,7 @@ export class SceneManager {
       p.worldHorizonEnd = worldExtent * 0.97;
       p.horizonColor = sky.fogColor;
       p.isPov = isPov;
-      p.sunDirection = sky.sunDirection;
+      p.sunDirection = sky.solarDirection ?? sky.sunDirection;
       p.sunColor = sky.sunColor;
       p.daylight = sky.daylight;
       p.waterLevel = effectiveWaterLevel;
@@ -497,7 +497,7 @@ export class SceneManager {
       rp.daylight = sky.daylight;
       rp.skyColor = sky.fogColor;
       rp.sunColor = sky.sunColor;
-      rp.sunDirection = sky.sunDirection;
+      rp.sunDirection = sky.solarDirection ?? sky.sunDirection;
       rp.windStrength = sky.windStrength;
       rp.isUnderwater = this.povUnderwaterNear;
       this.raindropPass.update(rp);

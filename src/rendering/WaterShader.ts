@@ -3,6 +3,8 @@ import type { TerrainMap } from '@simulation/terrain/TerrainMap';
 
 export interface SkyLightingState {
   readonly sunDirection: THREE.Vector3;
+  readonly solarDirection?: THREE.Vector3;
+  readonly keyLightStrength?: number;
   readonly sunColor: THREE.Color;
   readonly skyTopColor: THREE.Color;
   readonly skyHorizonColor: THREE.Color;
@@ -70,6 +72,7 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uFogColor;
   uniform float uFogDensity;
   uniform float uDaylight;
+  uniform float uKeyLightStrength;
   uniform float uWindStrength;
   uniform float uWinter;
   uniform float uMaxExtent;
@@ -302,7 +305,7 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
       float snellWindow = smoothstep(0.46, 0.80, cosTheta);
       vec3 underDeep = mix(vec3(0.035, 0.165, 0.185), vec3(0.045, 0.145, 0.210), uWinter) * lightLevel;
       vec3 underSky = mix(uSkyHorizonColor, uSkyTopColor, 0.45) * mix(0.48, 0.92, uDaylight);
-      float sunTrans = pow(max(dot(-V, L), 0.0), 14.0) * smoothstep(-0.05, 0.25, L.y) * uDaylight;
+      float sunTrans = pow(max(dot(-V, L), 0.0), 14.0) * smoothstep(-0.05, 0.25, L.y) * uDaylight * uKeyLightStrength;
       float underCaust = causticsPattern(vWorldPos.xz + Nu.xz * 0.6, adv0, adv1, flowBlend, hasFlow, uTime);
       vec3 underCol = mix(underDeep, underSky, snellWindow * 0.62);
       underCol += uSunColor * (sunTrans * 0.85 + underCaust * 0.16 * uDaylight * snellWindow);
@@ -363,7 +366,7 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
     float specScale = mix(0.62, 2.25, detailAtten);
     float glitter = pow(NdotH, specPower) * specScale + pow(NdotH, 32.0) * 0.18;
     vec3 specTint = mix(vec3(0.70, 0.84, 1.0), uSunColor, uDaylight);
-    color += specTint * glitter * (0.38 + 0.72 * sunHeightFade) * clearSkySun;
+    color += specTint * glitter * (0.38 + 0.72 * sunHeightFade) * clearSkySun * uKeyLightStrength;
 
     // 6. Delicate natural shore meniscus & subtle shallow-riffle crest froth (no polka-dot noise)
     float shoreBand = (1.0 - smoothstep(0.01, 0.14, depth)) * smoothstep(0.0, 0.03, depth);
@@ -546,6 +549,7 @@ export function createRealisticWaterSurface(
     uFogColor: { value: new THREE.Color(0xc8dece) },
     uFogDensity: { value: 0.0048 },
     uDaylight: { value: 1.0 },
+    uKeyLightStrength: { value: 1.0 },
     uWindStrength: { value: 0.25 },
     uWinter: { value: 0.0 },
     uMaxExtent: { value: half },
@@ -578,6 +582,7 @@ export function createRealisticWaterSurface(
       uniforms.uFogColor.value.copy(sky.fogColor);
       uniforms.uFogDensity.value = sky.fogDensity;
       uniforms.uDaylight.value = sky.daylight;
+      uniforms.uKeyLightStrength.value = sky.keyLightStrength ?? 1.0;
       uniforms.uWindStrength.value = sky.windStrength;
       uniforms.uWinter.value = sky.isWinter ? 1.0 : 0.0;
       uniforms.uCloudTime.value = sky.cloudTime ?? uniforms.uTime.value;

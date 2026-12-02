@@ -1401,7 +1401,7 @@ export class FountainWaterSystem {
     this.uniforms.uWind.value.set(windX, windZ);
 
     if (sky) {
-      this.uniforms.uSunDirection.value.copy(sky.sunDirection).normalize();
+      this.uniforms.uSunDirection.value.copy(sky.solarDirection ?? sky.sunDirection).normalize();
       this.uniforms.uSunColor.value.copy(sky.sunColor);
       this.uniforms.uSkyTopColor.value.copy(sky.skyTopColor);
       this.uniforms.uSkyHorizonColor.value.copy(sky.skyHorizonColor);

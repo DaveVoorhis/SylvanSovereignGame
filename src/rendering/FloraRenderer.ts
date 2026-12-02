@@ -2099,7 +2099,7 @@ export class FloraRenderer {
     this.foliageUniforms.uTime.value += dt;
     if (sky) {
       this.foliageUniforms.uWindStrength.value = sky.windStrength;
-      this.foliageUniforms.uSunDir.value.copy(sky.sunDirection).normalize();
+      this.foliageUniforms.uSunDir.value.copy(sky.solarDirection ?? sky.sunDirection).normalize();
       this.foliageUniforms.uSunColor.value.copy(sky.sunColor);
       this.foliageUniforms.uDaylight.value = sky.daylight;
       this.foliageUniforms.uCloudTime.value = sky.cloudTime ?? 0;
