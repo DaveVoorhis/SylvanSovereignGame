@@ -1,23 +1,25 @@
 # Sylvan Sovereign — Procedural Woodland God Game
 
-A 3D, high-resolution, browser-based largely-spectator god game set in a vast procedural world populated by **24 anthropomorphic woodland, alpine, aerial, and aquatic species** (**crows, sparrows, robins, pigeons, magpies, owls, squirrels, mice, rats, frogs, rabbits, foxes, hedgehogs, badgers, bears, wolves, cats, raccoons, weasels, snakes, turtles, beavers, otters, and River Koi**).
+A 3D, high-resolution, browser-based largely-spectator god game set in a vast procedural world populated by **25 anthropomorphic woodland, alpine, aerial, and aquatic species** (**crows, sparrows, robins, pigeons, magpies, owls, squirrels, mice, rats, frogs, rabbits, foxes, hedgehogs, badgers, bears, wolves, cats, raccoons, weasels, snakes, turtles, beavers, otters, mallard ducks, and River Koi**).
 
 Unlike traditional god games where the player micromanages miracles, the **deity itself is dynamically procedural**: it awakens with a generated mythic identity and evolving temperament (`Benevolence`, `Verdancy`, `Curiosity`, `Chaos`, `Wrath`), watches civilizations rise across land and water biomes, and autonomously triggers rare, weighty ecological upheavals and restorative epochs. As a spectator, you freely orbit across the country-scale map, jump into any creature's first-person eye view (including underwater River Koi view), follow expanding towns and waterway havens, browse multi-generation bloodline family trees and realm ledgers, save/load realms in the browser, and optionally offer subtle *Whispers* to the canopy.
 
 ## Key Features
 
 - **Vast Naturally-Bounded World (`1120 m × 1120 m`)**: Framed by towering, craggy, impassable alpine mountains at the back (with settleable foothill edges and slopes) and an impassable front sea extending to a flat oceanic horizon (with settleable sandy shores). Between them lie amorphous regions of **lush verdant forests**, **flat treeless grassy prairies**, and **arid sandy deserts** positioned in the driest inland basins farthest from the sea and rivers, with inland lakes dotting the fertile valleys.
-- **Meandering Dendritic River Watershed & Natural Realism**: A geological tree-shaped river system where upland streams feed meandering primary tributaries from both flanks into a progressively widening main trunk that winds through S-bends and carves continuously through the coastal beach into the open sea — rendered with a dual-phase flow-aware water shader, uniquely seed-grown procedural conifers across six botanical habits, and GPU-animated ambient critters (**butterflies, bees, dragonflies, ladybugs, and fireflies**).
+- **Meandering Dendritic River Watershed & Natural Realism**: A geological tree-shaped river system where upland streams feed meandering primary tributaries from both flanks into a progressively widening main trunk that winds through S-bends and carves continuously through the coastal beach into the open sea — rendered with a dual-phase flow-aware water shader, uniquely seed-grown procedural conifers across six botanical habits, continuous seasonal deciduous leaf phenology, ephemeral woodland mushrooms, ambient wild **mallard duck flocks** (drakes, hens, and trailing ducklings gliding and dabbling on ponds and rivers), GPU-animated ambient critters (**butterflies, bees, dragonflies, ladybugs, and fireflies**), and glass screen raindrops during wet weather.
 - **Organic Civilization, Aquatic Waterway Villages & Pioneer Expansion**: Each new browser realm begins with a founding land village and a founding aquatic waterway village. As populations flourish, emigrating pioneers cross valleys and waterways to found up to 16 settlements that grow from `Hamlet → Village → Town → City` and autonomously plan, construct, and cross arched timber-and-stone bridges.
-- **Seven Environmental Village Adaptations**: Settlements adapt structurally and culturally to their biome — `forest_canopy`, `coastal_harbor`, `desert_oasis`, `prairie_pastoral`, `mountain_stone`, `riverside_stilts`, and `waterway_haven` (aquatic river/lake havens for beavers, otters, and River Koi) — shaping foundations (stilts, pilings, floating moorings, retaining terraces, awnings, gardens), building materials, economy bonuses, and villager attire.
+- **Seven Environmental Village Adaptations**: Settlements adapt structurally and culturally to their biome — `forest_canopy`, `coastal_harbor`, `desert_oasis`, `prairie_pastoral`, `mountain_stone`, `riverside_stilts`, and `waterway_haven` (aquatic river/lake havens for beavers, otters, mallard ducks, and River Koi) — shaping foundations (stilts, pilings, floating moorings, retaining terraces, awnings, gardens), building materials, economy bonuses, and villager attire.
 - **20 Storybook Building Types & 5-Stage Construction**:
   - **14 Land Buildings**: Moss-roof cottages, gabled timber houses, acorn granaries, canopy market stalls, hearth bakeries, artisan workshops, lantern taverns, meadow windmills, canopy conservatories, bough watchtowers, sylvan shrines, owl archives, grand guildhalls, and carved two-tier stone plaza fountains (with submerged chromatic Voronoi caustics, dynamic capillary-wave Fresnel water surfaces, flowing aerated parabolic jets, ray-marched volumetric mist, splash-boil foam, and a 4-class GPU particle system).
   - **6 Waterway-Only Buildings**: Beaver timber lodges, otter floating boathouses, river waterwheel mills (with unobstructed undershot river wheels), floating lily-pad bazaars, coral-glass koi sanctuaries, and river-pearl tide shrines.
   - Structures progress visually through `clearing → leveling → foundation → framing → finishing` with sculpted animated builder tools and reclaim older plots when upgrading.
-- **Full Creature Lifecycle & Ground-Locked Kinematics**: Adults pair off, raise youthful litters (`young → juvenile → adult`), and form multi-generation bloodlines across generations. Creatures feature sculpted feet, physically reconciled stride kinematics with ground-locked gaits, smooth locomotion, natural walking head-bob in Eye View, and submerged underwater optics (with Snell's window and aquatic haze) when viewing through a River Koi's eyes.
-- **Procedural Deity & Rare Ecological Influences**: The procedural deity acts as a subtle ecological metaphor, triggering rare, lasting disruptive upheavals (*The Rising Deluge*, *The Long Scorch*, *The Great Clearing*, *The Ashen Pall*, *The Unseasonal Freeze*) and restorative epochs (*The Living Rewilding*, *The Safe Corridor*, *Steward's Harvest*) — accompanied by sky-reaching post-fog supernatural beams with translucent cathedral stained-glass rose-window light displays, aurora curtains, and clickable epicenter badges.
-- **Festivals, Regional Events & National Holidays**: Occasional local village/town/city festivals tailored to each settlement's biome adaptation and season, occasional regional inter-settlement gatherings attended by roughly half the neighboring population, and very occasional realm-wide national holidays celebrated by everyone — complete with plaza bunting garlands, glowing paper lanterns, floating sky lanterns, dancing creatures, and clickable HUD/Chronicle highlights.
-- **Woodland Census, Family Trees & Realm Overview Modals**: Inspect every living (or fallen) creature in a searchable, sortable **Woodland Census** or trace multi-generation **Family Trees**, and open the 4-tab **Realm Overview** (`Young`, `Buildings`, `Trade`, `Pioneers`) directly from the top-bar telemetry strip.
+- **Full Creature Lifecycle, Old Age & Ground-Locked Kinematics**: Adults pair off, raise youthful litters, and age in sync with the world day clock across species-tailored lifespans (`young → juvenile → adult → elder`, with silver elder brow tufts and peaceful passing that preserves multi-generation bloodlines). Creatures feature sculpted feet, slope-aware ground-locked stride kinematics matched to the exact rendered terrain mesh and bridge decks, aerial bridge clearance for flying birds, natural walking head-bob in Eye View, and submerged underwater optics (with Snell's window and aquatic haze) when viewing through a River Koi's eyes.
+- **Woodland Sports & Friendly Tournaments**: Villages host spontaneous local pickup matches and inter-village friendly tournaments across three disciplines — **Meadow Acorn-Ball** (live 3D ball passing, dribbling, shooting, timber goalposts & scoreboards), **River Regatta** (aquatic lap races around buoyant reed buoys), and **Village Footraces** (oval pennant circuits) — with team sashes, cheering spectators, diplomatic goodwill boosts, live Inspector/TopBar banners, and Chronicle match reports.
+- **Procedural Deity, Shrine Whispers & Rare Ecological Influences**: The procedural deity acts as a subtle ecological metaphor, triggering rare, lasting disruptive upheavals (*The Rising Deluge*, *The Long Scorch*, *The Great Clearing*, *The Ashen Pall*, *The Unseasonal Freeze*) and restorative epochs (*The Living Rewilding*, *The Safe Corridor*, *Steward's Harvest*) — accompanied by sky-reaching post-fog supernatural beams with translucent cathedral stained-glass rose-window light displays, aurora curtains, and clickable epicenter badges. Village shrines periodically channel rate-limited poetic **Shrine Whispers** to the Deity, appearing in the Living Chronicle with click-to-focus on the shrine.
+- **Festivals, Regional Events, National Holidays & Inter-Village Wars**: Occasional local village/town/city festivals tailored to each settlement's biome adaptation and season, regional inter-settlement gatherings, rare realm-wide national holidays (complete with bunting garlands, sky lanterns, and dancing), and emergent inter-village wars with mustering armies, weapons, battlefields, and truces.
+- **Procedural Web Audio Soundscape**: Synthesized vocalizations for all 25 species (including mallard quacks and duckling peeps), biome/weather/water-aware ambient soundscape (with distant pond ducks), festival music, and spatial interaction Foley (carpentry taps, trade coins, shrine chimes, and sports whistles/kicks).
+- **Woodland Census, Family Trees & Realm Overview Modals**: Inspect every living (or fallen) creature in a searchable, sortable **Woodland Census** or trace multi-generation **Family Trees**, open the 4-tab **Realm Overview** (`Young`, `Buildings` with a 6-column sortable Structure Directory table and bottom-anchored Active Construction Sites, `Trade`, `Pioneers`), and jump to any of the up to 16 villages from a compact non-scrolling Villages dropdown.
 - **IndexedDB Save/Load, Autosave & Illustrated Loading Screen**: Realms automatically save to a default browser IndexedDB autosave slot (periodically and on tab hide/close) and auto-restore on reload, alongside named manual save slots, JSON export/import, persisted graphics quality presets, optional `?seed=<int>` URL booting, and an illustrated progressive world-building splash screen.
 
 ## Quick Start
@@ -37,7 +39,7 @@ Open the local URL printed by Vite (default `http://localhost:5173`). To force a
 | `npm run build` | Type-check (`tsc --noEmit`) and build single-file production bundle (`dist/index.html`) |
 | `npm run preview` | Preview the production build locally |
 | `npm run typecheck` | Run strict TypeScript type checking |
-| `npm test` | Run Vitest simulation, rendering, persistence, and UI unit test suites |
+| `npm test` | Run Vitest simulation, rendering, persistence, UI, and audio unit test suites |
 | `npm run test:watch` | Run Vitest in interactive watch mode |
 
 ## Project Structure
@@ -53,6 +55,7 @@ Forest/
 ├── public/
 │   └── favicon.svg
 ├── tests/
+│   ├── audio.test.ts            # Procedural voice synth, foley, music & soundscape tests
 │   ├── persistence.test.ts      # World snapshot & IndexedDB save/load round-trip tests
 │   ├── rendering.test.ts        # Three.js procedural geometry, water, fountain & rig tests
 │   ├── simulation.test.ts       # Deterministic headless simulation, ecology & watershed tests
@@ -60,6 +63,12 @@ Forest/
 └── src/
     ├── main.ts                  # Application bootstrap & splash lifecycle
     ├── style.css                # Glassmorphic dark-forest spectator HUD & modal styles
+    ├── audio/                   # Procedural Web Audio synthesis (zero audio file assets)
+    │   ├── AmbientSoundscape.ts # Spatial wind, rain, rivers, ocean, hearths & pond ducks
+    │   ├── AnimalVoiceSynth.ts  # Synthesized voices for all 25 species & interaction Foley
+    │   ├── AudioEngine.ts       # Web Audio lifecycle, spatial mixing & mute/volume control
+    │   ├── AudioUtils.ts        # Noise buffers, spatial attenuation & DSP helpers
+    │   └── FestivalMusicPlayer.ts # Procedural seasonal & regional festival melodies
     ├── core/                    # Engine loop, config, PRNG, persistence, event bus, types
     │   ├── Config.ts
     │   ├── EventBus.ts
@@ -70,17 +79,18 @@ Forest/
     ├── simulation/              # Pure headless TypeScript simulation (zero Three.js)
     │   ├── WorldState.ts
     │   ├── terrain/
-    │   │   ├── Bridge.ts        # Autonomous arched bridge planning & deck geometry
+    │   │   ├── Bridge.ts        # Autonomous arched bridge planning, deck & aerial clearance
+    │   │   ├── MushroomSystem.ts # Ephemeral woodland mushroom habitat & lifecycle simulation
     │   │   ├── Noise.ts         # Seeded gradient FBM & ridge noise
     │   │   ├── ObstacleMap.ts   # Spatial collision avoidance for structures & flora
-    │   │   └── TerrainMap.ts    # Naturally-bounded terrain, biomes & dendritic rivers
+    │   │   └── TerrainMap.ts    # Naturally-bounded terrain, biomes, rendered height & rivers
     │   ├── deity/
     │   │   ├── DivineEvents.ts  # Disruptive & restorative ecological influence catalog
     │   │   └── ProceduralGod.ts # Autonomous procedural deity psyche & ecological epochs
     │   ├── creatures/
     │   │   ├── Creature.ts
     │   │   ├── CreatureAI.ts
-    │   │   ├── SpeciesCatalog.ts    # 24 woodland, aerial & aquatic species definitions
+    │   │   ├── SpeciesCatalog.ts    # 25 woodland, aerial & aquatic species + lifespans
     │   │   └── StrideKinematics.ts  # Ground-locked stride & hop kinematics
     │   ├── settlements/
     │   │   ├── BuildingCatalog.ts   # 14 land + 6 waterway building blueprints
@@ -91,12 +101,16 @@ Forest/
     │       ├── Chronicle.ts
     │       ├── DiplomacySystem.ts
     │       ├── EconomySystem.ts
-    │       └── FestivalSystem.ts    # Local festivals, regional events & national holidays
+    │       ├── FestivalSystem.ts    # Local festivals, regional events & national holidays
+    │       ├── SportsSystem.ts      # Meadow Acorn-Ball, River Regatta & Village Footraces
+    │       └── WarSystem.ts         # Inter-village army mustering, battles & truces
     ├── rendering/               # Three.js WebGL2 PBR presentation layer
     │   ├── AmbientCritterRenderer.ts # GPU wing-flapping butterflies, bees, dragonflies & fireflies
-    │   ├── AtmosphereSystem.ts       # Dynamic sky shader, lighting, weather & deity beams
+    │   ├── AtmosphereSystem.ts       # Dynamic sky shader, lighting, world-anchored motes & deity beams
     │   ├── CameraController.ts       # World orbit, Overview, Follow & first-person POV
-    │   ├── CreatureRenderer.ts       # 24 articulated rigs, sculpted feet, attire & tools
+    │   ├── CombatGoreSystem.ts       # Directional combat sprays, gibs & battle effects
+    │   ├── CreatureRenderer.ts       # 25 articulated rigs, sculpted feet, attire, sashes & tools
+    │   ├── DeciduousPhenology.ts     # Continuous seasonal leaf sprouting, browning & drop
     │   ├── DistanceFocusBlurPass.ts  # Distance depth-of-field post-processing pass
     │   ├── FireEffect.ts             # Volumetric blackbody hearth fires, sparks & smoke
     │   ├── FountainWaterEffect.ts    # Caustics, capillary waves, volumetric mist & 4-class spray
@@ -105,20 +119,25 @@ Forest/
     │   ├── ProceduralPineBuilder.ts  # Unique seed-grown procedural conifers (6 habits)
     │   ├── ProceduralTextures.ts     # Synthesized seamless PBR albedo/bump/roughness maps
     │   ├── SceneManager.ts           # WebGL2 renderer, composer, underwater POV & orchestration
+    │   ├── ScreenRaindropPass.ts     # Physical water-on-glass raindrop post-processing pass
     │   ├── SettlementRenderer.ts     # 20 buildings, 5-stage kits, bridges, mills & fountains
+    │   ├── SportsRenderer.ts         # Live 3D goalposts, spinning Acorn-Ball, buoys & race gates
     │   ├── TerrainRenderer.ts        # Multi-biome terrain mesh & shoreline blending
-    │   └── WaterShader.ts            # Dual-phase flow-aware water & Snell's window shaders
+    │   ├── WaterShader.ts            # Dual-phase flow-aware water & Snell's window shaders
+    │   └── WaterfowlRenderer.ts      # Instanced wild mallard drakes, hens, ducklings & wakes
     └── ui/                      # Modular spectator HUD & modal components
         ├── ChroniclePanel.ts
+        ├── ConfirmModal.ts           # Glassmorphic confirmation dialog
         ├── CreatureDirectoryLogic.ts # Census filtering, sorting & bloodline tree builder
         ├── CreatureDirectoryModal.ts # Woodland Census & Family Tree modal
         ├── CreaturePovBar.ts         # Floating Eye View bar with Prev/Next/Random/Follow
         ├── DeityPanel.ts             # Closable Deity panel with ecological Whispers
         ├── DialogPillController.ts   # Unified toggle controller for top-bar dialog pills
         ├── HudManager.ts             # Throttled HUD coordinator, modals & Zen Mode
-        ├── InspectorPanel.ts         # Live creature, settlement & building inspector
+        ├── HudPanelDragManager.ts    # Draggable HUD side-panel positioning
+        ├── InspectorPanel.ts         # Live creature, settlement, sports & building inspector
         ├── RealmOverviewLogic.ts     # Summaries for Young, Buildings, Trade & Pioneers
-        ├── RealmOverviewModal.ts     # 4-tab Realm Overview modal
+        ├── RealmOverviewModal.ts     # 4-tab Realm Overview modal with sortable Buildings table
         ├── SaveLoadModal.ts          # Saved Realms modal (autosave, slots, JSON I/O)
         ├── SplashScreen.ts           # Progressive world-building splash controller
         └── TopBar.ts                 # 2-band top bar, telemetry strip & view controls
@@ -131,12 +150,12 @@ Forest/
 - **Right-drag / WASD / Arrow keys**: Pan across valleys, forests, prairies, deserts, rivers, and shores
 - **Scroll wheel**: Zoom smoothly from creature-eye level out to country-wide overview
 - **Left-click creature / building / town square**: Open live Inspector
-- **Click Chronicle events / Settlement pills / Active celebration or deity-epoch badges**: Smoothly fly camera to the location (clicking an active settlement or celebration pill again closes the Inspector)
+- **Click Chronicle events (including Shrine Whispers & Sports) / Villages dropdown / Active celebration, sports, war, or deity-epoch badges**: Smoothly fly camera to the location (clicking an active settlement or event pill again closes the Inspector)
 - **Top Bar Telemetry**: Click **`🐾 Kin`** (or press **`C`**) to open the **Woodland Census & Family Trees** modal; click **`🐣 Young`**, **`🏡 Bldgs`**, **`⚖️ Trade`**, or **`🧭 Pioneers`** to open the 4-tab **Realm Overview** modal
 - **Side Panels**: Click **`✦ Deity`** or **`📜 Chronicle`** in the top bar (or each panel's `✕` button) to toggle those panels
 - **Top Bar Controls**: Adjust simulation speed (`⏸`, `1×`, `2×`, `4×`), jump to **`Overview`** (full country view), toggle **`Drift`** (gentle cinematic orbit), select graphics preset (`Balanced` / `High` / `Ultra GFX`, persisted locally), open **`💾 Saves`** (autosave, manual slots, JSON export/import), or click **`New World`** to generate a fresh procedural world
 - **`⛶ Fullscreen` button or press `F`**: Toggle browser full-screen mode while keeping the HUD and controls visible
-- **`🌿 Zen` button or press `Z`**: Enter full-screen Zen Mode, hiding all floating dialogs, panels, and text for complete immersion; press **`Z`** or **`Esc`** to return (stays in full-screen if you were already in full-screen beforehand)
+- **`🌿 Zen` button or press `Z`**: Toggle Zen Mode, hiding all floating dialogs, panels, and text for pure scenic immersion without changing your current Fullscreen state; press **`Z`** or **`Esc`** to restore the HUD
 
 ### Creature Eye View (First-Person POV)
 - **`👁 Creature View` button or press `V`**: Enter first-person eye view of the selected (or first living) creature — including submerged underwater view with Snell's window for River Koi; press `V` again or **`Esc`** / **`🌍 World View`** to smoothly return to viewing the world
