@@ -1,4 +1,4 @@
-import type { SelectionTarget } from '@core/Types';
+import type { SelectionTarget, Vec2 } from '@core/Types';
 import { BUILDING_CATALOG } from '@simulation/settlements/BuildingCatalog';
 import { getBuildingStage, getConstructionStageLabel } from '@simulation/settlements/Settlement';
 import { getBiomeDisplayName } from '@simulation/settlements/VillageAdaptation';
@@ -11,8 +11,11 @@ export interface InspectorCallbacks {
   onEnterCreaturePov: (creatureId: string) => void;
   onExitCreaturePov: () => void;
   onFocusSettlement: (settlementId: string) => void;
+  onFocusPosition?: (pos: Vec2, distance?: number) => void;
   onViewLineage?: (creatureId: string) => void;
 }
+
+const SPORT_FOCUS_DISTANCE = 18;
 
 export class InspectorPanel {
   readonly element: HTMLElement;
@@ -23,7 +26,7 @@ export class InspectorPanel {
   private cachedLittermates: string[] = [];
   private currentActionState:
     | { kind: 'creature'; creatureId: string; isInPov: boolean; homeId: string | null }
-    | { kind: 'settlement'; settlementId: string }
+    | { kind: 'settlement'; settlementId: string; sportPos: Vec2 | null }
     | { kind: 'building'; ownerId: string }
     | null = null;
 
@@ -60,6 +63,8 @@ export class InspectorPanel {
       } else if (state.kind === 'settlement') {
         if (action === 'focus') {
           this.callbacks.onFocusSettlement(state.settlementId);
+        } else if (action === 'focus-sport' && state.sportPos) {
+          this.callbacks.onFocusPosition?.(state.sportPos, SPORT_FOCUS_DISTANCE);
         }
       } else if (state.kind === 'building') {
         if (action === 'owner') {
@@ -242,7 +247,11 @@ export class InspectorPanel {
             : activeSport.discipline === 'river_regatta'
               ? `${activeSport.totalLaps}-Lap River Regatta`
               : `${activeSport.totalLaps}-Lap Meadow Footrace`;
-        sportBannerHtml = `<div class="sport-banner">
+        sportBannerHtml = `<div class="sport-banner${this.callbacks.onFocusPosition ? ' clickable' : ''}"${
+          this.callbacks.onFocusPosition
+            ? ' data-action="focus-sport" title="Click to go to the games"'
+            : ''
+        }>
           <div class="sport-banner-title">${activeSport.icon} ${activeSport.name}</div>
           <div class="sport-banner-meta">${activeSport.isTournament ? 'Friendly Tournament' : 'Pickup Match'} · ${sportPlayers} gathered</div>
           <div class="sport-banner-theme">${scoreLine}</div>
@@ -275,7 +284,11 @@ export class InspectorPanel {
         })
         .join('');
 
-      this.currentActionState = { kind: 'settlement', settlementId: s.id };
+      this.currentActionState = {
+        kind: 'settlement',
+        settlementId: s.id,
+        sportPos: activeSport ? { x: activeSport.center.x, z: activeSport.center.z } : null,
+      };
       this.setContentHtml(`
         <div class="panel-header" title="Drag to move · Double-click to reset position">
           <span>${profile.icon} ${s.name}</span>

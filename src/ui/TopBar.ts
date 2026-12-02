@@ -29,7 +29,7 @@ export interface TopBarCallbacks {
   onNewWorld: () => void;
   onChangeQuality: (preset: QualityPreset) => void;
   onFocusSettlement: (settlementId: string) => void;
-  onFocusPosition: (pos: Vec2) => void;
+  onFocusPosition: (pos: Vec2, distance?: number) => void;
   onCloseInspector: () => void;
 }
 
@@ -74,6 +74,8 @@ const WEATHER_ICONS: Record<WeatherType, string> = {
   snow: '🌨️',
   blossom: '🌸',
 };
+
+const SPORT_FOCUS_DISTANCE = 18;
 
 export class TopBar {
   readonly element: HTMLElement;
@@ -149,6 +151,7 @@ export class TopBar {
   private readonly eventTextEl: HTMLElement;
   private activeSelection: SelectionTarget = null;
   private activeEventSettlementIds: string[] = [];
+  private activeEventFocus: { pos: Vec2; distance?: number } | null = null;
   private eventTooltipClosed = '';
   private eventTooltipOpen = '';
   private lastInCreaturePov = false;
@@ -561,10 +564,18 @@ export class TopBar {
     this.eventPill = bindDialogPill({
       button: this.eventBadgeEl,
       isOpen: () =>
+        this.activeEventFocus === null &&
         this.activeEventSettlementIds.length > 0 &&
         this.activeSelection?.kind === 'settlement' &&
         this.activeEventSettlementIds.includes(this.activeSelection.id),
       open: () => {
+        if (this.activeEventFocus) {
+          this.callbacks.onFocusPosition(
+            this.activeEventFocus.pos,
+            this.activeEventFocus.distance,
+          );
+          return;
+        }
         const targetId = this.activeEventSettlementIds[0];
         if (targetId) {
           this.callbacks.onFocusSettlement(targetId);
@@ -850,6 +861,7 @@ export class TopBar {
     const activeLocals = world.festivals.activeCelebrations.filter((c) => c.scope === 'local');
 
     let nextTargets: string[] = [];
+    let nextFocus: { pos: Vec2; distance?: number } | null = null;
     let nextEventBadgeClass: string;
 
     if (nationalHoliday) {
@@ -904,15 +916,17 @@ export class TopBar {
       this.setTextIfChanged(this.eventTextEl, `${celebratingCount} Celebrating`);
     } else if (world.sports.activeMatches.length > 0) {
       const primaryMatch = world.sports.activeMatches[0];
-      const hostName = world.getSettlement(primaryMatch.hostSettlementId)?.name ?? 'village';
-      nextTargets = [primaryMatch.hostSettlementId];
+      nextFocus = {
+        pos: { x: primaryMatch.center.x, z: primaryMatch.center.z },
+        distance: SPORT_FOCUS_DISTANCE,
+      };
       nextEventBadgeClass = 'scope-sports';
       const scoreTag =
         primaryMatch.discipline === 'acorn_ball'
           ? ` (${primaryMatch.homeScore}–${primaryMatch.awayScore})`
           : '';
-      this.eventTooltipClosed = `${primaryMatch.name}${scoreTag} — Click to go to ${hostName}`;
-      this.eventTooltipOpen = `${primaryMatch.name}${scoreTag} — Click to close inspector`;
+      this.eventTooltipClosed = `${primaryMatch.name}${scoreTag} — Click to go to the games`;
+      this.eventTooltipOpen = this.eventTooltipClosed;
       this.setTextIfChanged(this.eventIconEl, primaryMatch.icon);
       this.setTextIfChanged(
         this.eventTextEl,
@@ -931,7 +945,8 @@ export class TopBar {
     }
 
     this.activeEventSettlementIds = nextTargets;
-    const nextEventDisabled = nextTargets.length === 0;
+    this.activeEventFocus = nextFocus;
+    const nextEventDisabled = nextTargets.length === 0 && nextFocus === null;
     if (this.lastEventBadgeDisabled !== nextEventDisabled) {
       this.lastEventBadgeDisabled = nextEventDisabled;
       this.eventBadgeEl.disabled = nextEventDisabled;

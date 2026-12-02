@@ -246,13 +246,17 @@ export class GameEngine {
         this.refreshHudNow();
         return msg;
       },
-      onFocusPosition: (pos) => {
+      onFocusPosition: (pos, distance = 24) => {
         this.exitCreaturePov(false);
+        const wasFollowing = this.sceneManager.cameraController.isFollowing();
         const y = Math.max(
-          this.world.terrain.getHeightAt(pos.x, pos.z),
-          this.world.terrain.waterLevel,
+          this.world.terrain.getRenderedSurfaceHeightAt(pos.x, pos.z),
+          this.world.getEffectiveWaterLevel(),
         );
-        this.sceneManager.cameraController.flyTo(pos, y + 1.5, 24);
+        this.sceneManager.cameraController.flyTo(pos, y + 1.2, distance);
+        if (wasFollowing) {
+          this.refreshHudNow();
+        }
       },
       onFocusSettlement: (settlementId) => {
         const s = this.world.getSettlement(settlementId);

@@ -31,7 +31,7 @@ export interface HudCallbacks {
   onChangeQuality: (preset: QualityPreset) => void;
   onWhisper: (intent: PrayerIntent) => string;
   onSetDeityDisposition: (disposition: number, commit: boolean) => string;
-  onFocusPosition: (pos: Vec2) => void;
+  onFocusPosition: (pos: Vec2, distance?: number) => void;
   onFocusSettlement: (settlementId: string) => void;
   onInspectCreature: (creatureId: string) => void;
   onFollowCreature: (creatureId: string) => void;
@@ -92,6 +92,7 @@ export class HudManager {
       onEnterCreaturePov: callbacks.onEnterCreaturePov,
       onExitCreaturePov: callbacks.onExitCreaturePov,
       onFocusSettlement: callbacks.onFocusSettlement,
+      onFocusPosition: callbacks.onFocusPosition,
       onViewLineage: (creatureId) => this.openCreatureLineage(creatureId),
     });
 

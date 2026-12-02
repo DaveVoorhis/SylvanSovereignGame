@@ -7,6 +7,7 @@ import { DeityPanel } from '@ui/DeityPanel';
 import { CreatureDirectoryModal } from '@ui/CreatureDirectoryModal';
 import { bindDialogPill, type DialogPillButton } from '@ui/DialogPillController';
 import { HudPanelDragManager } from '@ui/HudPanelDragManager';
+import { InspectorPanel } from '@ui/InspectorPanel';
 import {
   buildBuildingsSummary,
   buildPioneersSummary,
@@ -2112,6 +2113,262 @@ describe('RealmOverviewLogic', () => {
       else (globalThis as { document?: unknown }).document = prevDoc;
       if (prevWin === undefined) delete (globalThis as { window?: unknown }).window;
       else (globalThis as { window?: unknown }).window = prevWin;
+    }
+  });
+
+  it('flies directly to the active sports venue when clicking the TopBar active game button or Inspector sport banner', () => {
+    type FakeNode = {
+      tagName: string;
+      type: string;
+      className: string;
+      textContent: string;
+      innerHTML: string;
+      title: string;
+      value: string;
+      selected: boolean;
+      disabled: boolean;
+      dataset: Record<string, string>;
+      style: Record<string, string>;
+      attrs: Map<string, string>;
+      children: FakeNode[];
+      classList: {
+        classes: Set<string>;
+        add: (...c: string[]) => void;
+        remove: (...c: string[]) => void;
+        toggle: (c: string, force?: boolean) => boolean;
+        contains: (c: string) => boolean;
+      };
+      append: (...nodes: FakeNode[]) => void;
+      appendChild: (node: FakeNode) => FakeNode;
+      contains: (target: unknown) => boolean;
+      remove: () => void;
+      setAttribute: (name: string, value: string) => void;
+      addEventListener: (event: string, fn: (ev?: unknown) => void) => void;
+      removeEventListener: (event: string, fn: (ev?: unknown) => void) => void;
+      click: (ev?: unknown) => void;
+    };
+
+    const makeNode = (tagName: string): FakeNode => {
+      const classes = new Set<string>();
+      const attrs = new Map<string, string>();
+      const listeners = new Map<string, Set<(ev?: unknown) => void>>();
+      let classNameVal = '';
+      const node: FakeNode = {
+        tagName,
+        type: '',
+        get className() {
+          return classNameVal;
+        },
+        set className(val: string) {
+          classNameVal = val;
+          classes.clear();
+          for (const token of val.split(/\s+/).filter(Boolean)) {
+            classes.add(token);
+          }
+        },
+        textContent: '',
+        innerHTML: '',
+        title: '',
+        value: '',
+        selected: false,
+        disabled: false,
+        dataset: {},
+        style: {},
+        attrs,
+        children: [],
+        classList: {
+          classes,
+          add: (...c: string[]) => c.forEach((t) => classes.add(t)),
+          remove: (...c: string[]) => c.forEach((t) => classes.delete(t)),
+          toggle: (c: string, force?: boolean) => {
+            const next = force !== undefined ? force : !classes.has(c);
+            if (next) classes.add(c);
+            else classes.delete(c);
+            return next;
+          },
+          contains: (c: string) => classes.has(c),
+        },
+        append: (...nodes: FakeNode[]) => {
+          node.children.push(...nodes);
+        },
+        appendChild: (child: FakeNode) => {
+          node.children.push(child);
+          return child;
+        },
+        contains: (target: unknown): boolean =>
+          target === node || node.children.some((c) => c.contains(target)),
+        remove: () => {},
+        setAttribute: (name: string, value: string) => {
+          attrs.set(name, value);
+        },
+        addEventListener: (event: string, fn: (ev?: unknown) => void) => {
+          let set = listeners.get(event);
+          if (!set) {
+            set = new Set();
+            listeners.set(event, set);
+          }
+          set.add(fn);
+        },
+        removeEventListener: (event: string, fn: (ev?: unknown) => void) => {
+          listeners.get(event)?.delete(fn);
+        },
+        click: (ev?: unknown) => {
+          for (const fn of [...(listeners.get('click') ?? [])]) fn(ev);
+        },
+      };
+      return node;
+    };
+
+    const prevDocument = (globalThis as { document?: unknown }).document;
+    (globalThis as { document?: unknown }).document = {
+      createElement: (tag: string) => makeNode(tag),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+
+    try {
+      const world = new WorldState(new EventBus(), {
+        seed: 424242,
+        initialSettlements: 1,
+        initialWaterwaySettlements: 0,
+        initialCreaturesPerSettlement: 8,
+      });
+      const host = world.settlements[0];
+      const match = world.sports.startMatch(world, host, 'acorn_ball', null);
+      expect(match).not.toBeNull();
+      // Venue center is outside the village center
+      expect(
+        Math.hypot(match!.center.x - host.center.x, match!.center.z - host.center.z),
+      ).toBeGreaterThan(2);
+
+      const focusedSettlements: string[] = [];
+      const focusedPositions: Array<{ pos: { x: number; z: number }; distance?: number }> = [];
+      let closeInspectorCalls = 0;
+
+      const topBar = new TopBar({
+        onSetSpeed: () => {},
+        onToggleCinematic: () => false,
+        onToggleCreatureView: () => {},
+        isCreatureDirectoryOpen: () => false,
+        onSetCreatureDirectoryOpen: () => {},
+        isRealmOverviewTabOpen: () => false,
+        onOpenRealmOverviewTab: () => {},
+        onCloseRealmOverview: () => {},
+        isDeityPanelOpen: () => false,
+        onSetDeityPanelOpen: () => {},
+        isChroniclePanelOpen: () => false,
+        onSetChroniclePanelOpen: () => {},
+        isSaveModalOpen: () => false,
+        onSetSaveModalOpen: () => {},
+        onToggleFullscreen: () => {},
+        onToggleZenMode: () => {},
+        onToggleMute: () => false,
+        onResetOverview: () => {},
+        onNewWorld: () => {},
+        onChangeQuality: () => {},
+        onFocusSettlement: (id) => {
+          focusedSettlements.push(id);
+        },
+        onFocusPosition: (pos, distance) => {
+          focusedPositions.push({ pos, distance });
+        },
+        onCloseInspector: () => {
+          closeInspectorCalls++;
+        },
+      });
+
+      topBar.update(world, false, null);
+
+      const root = topBar.element as unknown as FakeNode;
+      const subRow = root.children[1];
+      const eventSlot = subRow.children[1];
+      const eventBadgeBtn = eventSlot.children[1];
+
+      expect(eventBadgeBtn.disabled).toBe(false);
+      expect(eventBadgeBtn.classList.contains('scope-sports')).toBe(true);
+      expect(eventBadgeBtn.title).toContain('Click to go to the games');
+
+      // Clicking the active game button flies directly to the sports pitch, not the village center
+      eventBadgeBtn.click();
+      expect(focusedSettlements).toEqual([]);
+      expect(closeInspectorCalls).toBe(0);
+      expect(focusedPositions.length).toBe(1);
+      expect(focusedPositions[0].pos.x).toBeCloseTo(match!.center.x, 5);
+      expect(focusedPositions[0].pos.z).toBeCloseTo(match!.center.z, 5);
+      expect(focusedPositions[0].distance).toBe(18);
+
+      // Even when the host village is currently selected in the inspector, clicking the active game button
+      // still flies directly to the games rather than closing the inspector
+      topBar.update(world, false, { kind: 'settlement', id: host.id });
+      expect(eventBadgeBtn.classList.contains('active')).toBe(false);
+      eventBadgeBtn.click();
+      expect(focusedSettlements).toEqual([]);
+      expect(closeInspectorCalls).toBe(0);
+      expect(focusedPositions.length).toBe(2);
+      expect(focusedPositions[1].pos.x).toBeCloseTo(match!.center.x, 5);
+      expect(focusedPositions[1].pos.z).toBeCloseTo(match!.center.z, 5);
+
+      // Clicking the sport banner inside the Settlement Inspector also flies directly to the games
+      const inspectorPositions: Array<{ pos: { x: number; z: number }; distance?: number }> = [];
+      const inspector = new InspectorPanel({
+        onClose: () => {},
+        onFollowCreature: () => {},
+        onEnterCreaturePov: () => {},
+        onExitCreaturePov: () => {},
+        onFocusSettlement: () => {},
+        onFocusPosition: (pos, distance) => {
+          inspectorPositions.push({ pos, distance });
+        },
+      });
+      inspector.update({ kind: 'settlement', id: host.id }, world, false, null);
+      const inspectorRoot = inspector.element as unknown as FakeNode;
+      const contentEl = inspectorRoot.children[0];
+      expect(contentEl.innerHTML).toContain('data-action="focus-sport"');
+      contentEl.click({
+        target: {
+          closest: (sel: string) =>
+            sel === '[data-action]' ? { dataset: { action: 'focus-sport' } } : null,
+        },
+      });
+      expect(inspectorPositions.length).toBe(1);
+      expect(inspectorPositions[0].pos.x).toBeCloseTo(match!.center.x, 5);
+      expect(inspectorPositions[0].pos.z).toBeCloseTo(match!.center.z, 5);
+      expect(inspectorPositions[0].distance).toBe(18);
+
+      // When a festival takes precedence in the event pill, clicking still focuses the host settlement
+      // and toggles the settlement inspector as before
+      world.festivals.activeCelebrations.push({
+        id: 'cel_test_1',
+        scope: 'local',
+        name: 'Lantern Jubilee',
+        theme: 'Lanterns and fiddles',
+        icon: '🏮',
+        hostSettlementId: host.id,
+        participatingSettlementIds: [host.id],
+        position: { x: host.center.x, z: host.center.z },
+        startedAt: world.elapsedSeconds,
+        startedDay: world.day,
+        duration: 60,
+        colorHex: 0xffc857,
+        secondaryColorHex: 0x62d68b,
+        attendanceRatio: 0.75,
+      });
+      topBar.update(world, false, null);
+      expect(eventBadgeBtn.classList.contains('scope-local')).toBe(true);
+      eventBadgeBtn.click();
+      expect(focusedSettlements).toEqual([host.id]);
+      topBar.update(world, false, { kind: 'settlement', id: host.id });
+      expect(eventBadgeBtn.classList.contains('active')).toBe(true);
+      eventBadgeBtn.click();
+      expect(closeInspectorCalls).toBe(1);
+
+      topBar.dispose();
+    } finally {
+      if (prevDocument === undefined) {
+        delete (globalThis as { document?: unknown }).document;
+      } else {
+        (globalThis as { document?: unknown }).document = prevDocument;
+      }
     }
   });
 });
