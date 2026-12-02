@@ -27,10 +27,13 @@ import {
   generateOffspringName,
 } from './creatures/SpeciesCatalog';
 import { ProceduralGod, type DeitySnapshot } from './deity/ProceduralGod';
+import { BUILDING_CATALOG } from './settlements/BuildingCatalog';
 import {
   Settlement,
+  computeDryStructureGroundY,
   getBuildingDoorThresholdPos,
   getBuildingDoorTransform,
+  isDryFootprintAboveWater,
   type BuildingInstance,
   type SettlementSnapshot,
 } from './settlements/Settlement';
@@ -41,7 +44,7 @@ import { EconomySystem } from './society/EconomySystem';
 import { FestivalSystem, type FestivalSnapshot } from './society/FestivalSystem';
 import { SportsSystem, type SportsSnapshot } from './society/SportsSystem';
 import { WarSystem, type WarSnapshot } from './society/WarSystem';
-import type { BridgeInstance } from './terrain/Bridge';
+import { isPointNearBridge, type BridgeInstance } from './terrain/Bridge';
 import { MushroomSystem, type MushroomSystemSnapshot } from './terrain/MushroomSystem';
 import { ObstacleMap } from './terrain/ObstacleMap';
 import { TerrainMap } from './terrain/TerrainMap';
@@ -1122,9 +1125,6 @@ export class WorldState {
     for (const br of snapshot.bridges) {
       const copy = { ...br };
       world.bridges.push(copy);
-      if (copy.completed) {
-        world.terrain.registerCompletedBridge(copy);
-      }
     }
     for (const cSnap of snapshot.creatures) {
       world.creatures.push(Creature.fromSnapshot(cSnap));
@@ -1172,10 +1172,417 @@ export class WorldState {
       }
     }
 
-    world.structureRevision++;
-    world.obstacles.sync(world.terrain, world.settlements, world.bridges, world.structureRevision, world.habitatScars);
+    // Reconcile saved bridges, settlements, buildings, and creatures against the live terrain
+    // so saves created before terrain height/shape changes never leave structures submerged or buried.
+    world.reconcileLoadedTerrainPlacements();
+
     world.mushrooms.importSnapshot(snapshot.mushrooms, world);
     world.economy.rebuildRouteSummary(world);
     return world;
+  }
+
+  /**
+   * Deterministically reconciles saved structures and creatures with the current terrain map
+   * (without consuming `this.rng`), re-elevating buildings onto the live surface and relocating any
+   * structure or settlement center that became submerged, impassable, or stranded on dry land.
+   */
+  private reconcileLoadedTerrainPlacements(): void {
+    const terrain = this.terrain;
+
+    // 1. Re-seat bridge abutments on the live banks and register completed spans on the terrain map.
+    for (const br of this.bridges) {
+      br.startY = Math.max(
+        terrain.waterLevel + 0.25,
+        terrain.getHeightAt(br.startX, br.startZ),
+        terrain.getRenderedSurfaceHeightAt(br.startX, br.startZ),
+      );
+      br.endY = Math.max(
+        terrain.waterLevel + 0.25,
+        terrain.getHeightAt(br.endX, br.endZ),
+        terrain.getRenderedSurfaceHeightAt(br.endX, br.endZ),
+      );
+      if (br.completed) {
+        terrain.registerCompletedBridge(br);
+      }
+    }
+
+    // 2. Validate settlement hearth centers, relocating any center that is now underwater,
+    //    impassable, or stranded on dry land (for waterway havens), and update every center's groundY.
+    const validatedCenters: { x: number; z: number }[] = [];
+    const settlementShifts = new Map<string, { oldX: number; oldZ: number; dx: number; dz: number }>();
+
+    for (const s of this.settlements) {
+      const isWaterway = s.adaptation === 'waterway_haven';
+      const isStilt = s.adaptation === 'riverside_stilts' || s.adaptation === 'coastal_harbor';
+      const maxCenterSlope = s.adaptation === 'mountain_stone' ? 0.28 : 0.24;
+      const keepCenterRimOffset = isStilt ? -0.65 : -0.25;
+      const strictCenterRimOffset = isStilt ? -0.45 : -0.08;
+
+      const isCenterTerrainValid = (
+        x: number,
+        z: number,
+        slopeLimit: number,
+        rimOffset: number | null,
+      ): boolean => {
+        if (!terrain.isWithinPlayableArea(x, z, 5)) return false;
+        if (isWaterway) {
+          return terrain.isSwimmable(x, z);
+        }
+        if (!terrain.isWalkable(x, z, false)) return false;
+        if (terrain.getHeightAt(x, z) < terrain.waterLevel + 0.12) return false;
+        if (terrain.getSlopeAt(x, z) > slopeLimit) return false;
+        if (rimOffset !== null && !isDryFootprintAboveWater(terrain, x, z, 2.4, rimOffset)) {
+          return false;
+        }
+        return true;
+      };
+
+      const hasCenterConflict = (
+        x: number,
+        z: number,
+        minSettlementSpacing: number,
+        bridgePad: number,
+      ): boolean => {
+        for (const other of validatedCenters) {
+          if (Math.hypot(other.x - x, other.z - z) < minSettlementSpacing) return true;
+        }
+        for (const br of this.bridges) {
+          if (isPointNearBridge(br, x, z, bridgePad)) return true;
+        }
+        return false;
+      };
+
+      if (!isCenterTerrainValid(s.center.x, s.center.z, maxCenterSlope, keepCenterRimOffset)) {
+        const oldX = s.center.x;
+        const oldZ = s.center.z;
+
+        const searchCenter = (
+          slopeLimit: number,
+          rimOffset: number | null,
+          minSpacing: number,
+          bridgePad: number,
+        ): Vec2 | null => {
+          for (let r = 2.5; r <= 96; r += 2.5) {
+            const steps = 24;
+            for (let i = 0; i < steps; i++) {
+              const a = (i / steps) * Math.PI * 2;
+              const x = oldX + Math.cos(a) * r;
+              const z = oldZ + Math.sin(a) * r;
+              if (
+                isCenterTerrainValid(x, z, slopeLimit, rimOffset) &&
+                !hasCenterConflict(x, z, minSpacing, bridgePad)
+              ) {
+                return { x, z };
+              }
+            }
+          }
+          for (let r = 102; r <= 240; r += 6) {
+            const steps = 32;
+            for (let i = 0; i < steps; i++) {
+              const a = (i / steps) * Math.PI * 2;
+              const x = oldX + Math.cos(a) * r;
+              const z = oldZ + Math.sin(a) * r;
+              if (
+                isCenterTerrainValid(x, z, slopeLimit, rimOffset) &&
+                !hasCenterConflict(x, z, minSpacing, bridgePad)
+              ) {
+                return { x, z };
+              }
+            }
+          }
+          return null;
+        };
+
+        const relocated =
+          searchCenter(maxCenterSlope, strictCenterRimOffset, 26, 5.5) ??
+          searchCenter(0.36, null, 14, 4.0);
+
+        if (relocated) {
+          const dx = relocated.x - oldX;
+          const dz = relocated.z - oldZ;
+          s.center.x = relocated.x;
+          s.center.z = relocated.z;
+          settlementShifts.set(s.id, { oldX, oldZ, dx, dz });
+          for (const b of s.buildings) {
+            b.position.x += dx;
+            b.position.z += dz;
+          }
+        }
+      }
+
+      validatedCenters.push({ x: s.center.x, z: s.center.z });
+      s.groundY = isWaterway
+        ? terrain.waterLevel
+        : computeDryStructureGroundY(terrain, s.center.x, s.center.z, 2.4);
+    }
+
+    // 3. Validate every building footprint against live terrain/water/slope/overlaps,
+    //    relocating submerged or stranded structures deterministically and re-seating groundY.
+    const placedBuildings: { x: number; z: number; footprintRadius: number }[] = [];
+    const buildingById = new Map<string, BuildingInstance>();
+
+    for (const s of this.settlements) {
+      const isStilt = s.adaptation === 'riverside_stilts' || s.adaptation === 'coastal_harbor';
+      const baseMaxSlope = s.adaptation === 'mountain_stone' ? 0.28 : 0.23;
+      const keepRimOffset = isStilt ? -0.6 : -0.25;
+      const strictRimOffset = isStilt ? -0.45 : -0.08;
+      let anyMoved = settlementShifts.has(s.id);
+
+      for (const b of s.buildings) {
+        const bp = BUILDING_CATALOG[b.type];
+        const isWaterwayBuilding = Boolean(bp.waterwayOnly) || s.adaptation === 'waterway_haven';
+
+        const isSpotTerrainValid = (
+          x: number,
+          z: number,
+          slopeLimit: number,
+          rimWaterOffset: number | null,
+        ): boolean => {
+          if (!terrain.isWithinPlayableArea(x, z, 3.5)) return false;
+          if (isWaterwayBuilding) {
+            const swimmable = terrain.isSwimmable(x, z);
+            const bankEdgeOk =
+              !swimmable &&
+              (b.type === 'beaver_lodge' || b.type === 'waterwheel_mill') &&
+              terrain.getCoastSignedDistance(x, z) > 12 &&
+              terrain.getHeightAt(x, z) <= terrain.waterLevel + 0.26 &&
+              terrain.getWaterDistance(x, z) < 3.6;
+            return swimmable || bankEdgeOk;
+          }
+          if (!terrain.isWalkable(x, z, false)) return false;
+          if (terrain.getHeightAt(x, z) < terrain.waterLevel + 0.12) return false;
+          if (terrain.getSlopeAt(x, z) > slopeLimit) return false;
+          if (
+            rimWaterOffset !== null &&
+            !isDryFootprintAboveWater(terrain, x, z, bp.footprintRadius, rimWaterOffset)
+          ) {
+            return false;
+          }
+          return true;
+        };
+
+        const hasSpotConflict = (
+          x: number,
+          z: number,
+          gapScale: number,
+          bridgePad: number,
+          plazaPad: number,
+        ): boolean => {
+          for (const otherS of this.settlements) {
+            if (Math.hypot(otherS.center.x - x, otherS.center.z - z) < plazaPad + bp.footprintRadius * 0.45) {
+              return true;
+            }
+          }
+          for (const br of this.bridges) {
+            if (isPointNearBridge(br, x, z, bp.footprintRadius + bridgePad)) return true;
+          }
+          for (const placed of placedBuildings) {
+            const minGap = bp.footprintRadius + placed.footprintRadius + 0.8 * gapScale;
+            if (Math.hypot(placed.x - x, placed.z - z) < minGap) return true;
+          }
+          return false;
+        };
+
+        const keepCurrent =
+          isSpotTerrainValid(b.position.x, b.position.z, baseMaxSlope, keepRimOffset) &&
+          !hasSpotConflict(b.position.x, b.position.z, 0.75, 2.2, 3.1);
+
+        if (!keepCurrent) {
+          const origX = b.position.x;
+          const origZ = b.position.z;
+
+          const findValidSpot = (
+            slopeLimit: number,
+            rimWaterOffset: number | null,
+            gapScale: number,
+            bridgePad: number,
+            plazaPad: number,
+            maxCenterRadius: number,
+          ): Vec2 | null => {
+            // First search near the building's saved coordinates to keep village layouts recognizable
+            for (let r = 2; r <= 24; r += 2) {
+              const steps = 18;
+              for (let i = 0; i < steps; i++) {
+                const a = (i / steps) * Math.PI * 2;
+                const x = origX + Math.cos(a) * r;
+                const z = origZ + Math.sin(a) * r;
+                if (
+                  isSpotTerrainValid(x, z, slopeLimit, rimWaterOffset) &&
+                  !hasSpotConflict(x, z, gapScale, bridgePad, plazaPad)
+                ) {
+                  return { x, z };
+                }
+              }
+            }
+            // Then fan out in concentric rings around the settlement hearth center
+            const innerLimit = Math.min(44, maxCenterRadius);
+            for (let r = 4; r <= innerLimit; r += 2) {
+              const steps = 24;
+              for (let i = 0; i < steps; i++) {
+                const a = (i / steps) * Math.PI * 2;
+                const x = s.center.x + Math.cos(a) * r;
+                const z = s.center.z + Math.sin(a) * r;
+                if (
+                  isSpotTerrainValid(x, z, slopeLimit, rimWaterOffset) &&
+                  !hasSpotConflict(x, z, gapScale, bridgePad, plazaPad)
+                ) {
+                  return { x, z };
+                }
+              }
+            }
+            for (let r = innerLimit + 4; r <= maxCenterRadius; r += 4) {
+              const steps = 24;
+              for (let i = 0; i < steps; i++) {
+                const a = (i / steps) * Math.PI * 2;
+                const x = s.center.x + Math.cos(a) * r;
+                const z = s.center.z + Math.sin(a) * r;
+                if (
+                  isSpotTerrainValid(x, z, slopeLimit, rimWaterOffset) &&
+                  !hasSpotConflict(x, z, gapScale, bridgePad, plazaPad)
+                ) {
+                  return { x, z };
+                }
+              }
+            }
+            return null;
+          };
+
+          const relocated =
+            findValidSpot(baseMaxSlope, strictRimOffset, 1.0, 2.5, 3.4, Math.max(48, s.radius + 20)) ??
+            findValidSpot(baseMaxSlope + 0.1, isStilt ? -0.65 : -0.25, 0.4, 2.0, 3.0, 96) ??
+            findValidSpot(0.42, null, 0.0, 1.5, 2.6, 150);
+
+          if (relocated) {
+            b.position.x = relocated.x;
+            b.position.z = relocated.z;
+            b.rotation = Math.atan2(s.center.x - relocated.x, s.center.z - relocated.z);
+            anyMoved = true;
+          }
+        }
+
+        b.groundY = isWaterwayBuilding
+          ? terrain.waterLevel
+          : computeDryStructureGroundY(terrain, b.position.x, b.position.z, bp.footprintRadius);
+
+        placedBuildings.push({
+          x: b.position.x,
+          z: b.position.z,
+          footprintRadius: bp.footprintRadius,
+        });
+        buildingById.set(b.id, b);
+      }
+
+      if (anyMoved) {
+        let farthest = s.radius;
+        for (const b of s.buildings) {
+          const d = Math.hypot(b.position.x - s.center.x, b.position.z - s.center.z) + 4.5;
+          if (d > farthest) farthest = d;
+        }
+        s.radius = Math.min(36, Math.max(s.radius, farthest));
+      }
+    }
+
+    // Sync obstacle map with final reconciled structures before validating outdoor creature positions
+    this.structureRevision++;
+    this.obstacles.sync(
+      this.terrain,
+      this.settlements,
+      this.bridges,
+      this.structureRevision,
+      this.habitatScars,
+    );
+
+    // 4. Sync creatures inside relocated/re-elevated buildings and nudge stranded outdoor creatures.
+    const settlementById = new Map<string, Settlement>();
+    for (const s of this.settlements) {
+      settlementById.set(s.id, s);
+    }
+
+    for (const c of this.creatures) {
+      if (!c.alive) continue;
+
+      if (c.insideBuildingId !== null) {
+        const shelter = buildingById.get(c.insideBuildingId);
+        if (shelter) {
+          c.x = shelter.position.x;
+          c.z = shelter.position.z;
+          c.y = shelter.groundY;
+          continue;
+        }
+      }
+
+      const shift = settlementShifts.get(c.settlementId);
+      if (shift && Math.hypot(c.x - shift.oldX, c.z - shift.oldZ) <= 42) {
+        const sx = c.x + shift.dx;
+        const sz = c.z + shift.dz;
+        if (terrain.isWithinPlayableArea(sx, sz, 2.5) && terrain.canCreatureTraverse(sx, sz, c.def)) {
+          c.x = sx;
+          c.z = sz;
+          if (Math.hypot(c.targetX - shift.oldX, c.targetZ - shift.oldZ) <= 42) {
+            c.targetX += shift.dx;
+            c.targetZ += shift.dz;
+          }
+        }
+      }
+
+      if (!terrain.isWithinPlayableArea(c.x, c.z, 2.5) || !terrain.canCreatureTraverse(c.x, c.z, c.def)) {
+        const home = settlementById.get(c.settlementId);
+        const anchors: Vec2[] = [{ x: c.x, z: c.z }];
+        if (home) anchors.push({ x: home.center.x, z: home.center.z });
+        let found: Vec2 | null = null;
+        for (const anchor of anchors) {
+          for (let r = 1.5; r <= 36 && !found; r += 1.5) {
+            const steps = 16;
+            for (let i = 0; i < steps; i++) {
+              const a = (i / steps) * Math.PI * 2;
+              const px = anchor.x + Math.cos(a) * r;
+              const pz = anchor.z + Math.sin(a) * r;
+              if (
+                terrain.isWithinPlayableArea(px, pz, 2.5) &&
+                terrain.canCreatureTraverse(px, pz, c.def)
+              ) {
+                found = { x: px, z: pz };
+                break;
+              }
+            }
+          }
+          if (found) break;
+        }
+        if (found) {
+          c.x = found.x;
+          c.z = found.z;
+        }
+      }
+
+      if (c.sleepPhase !== 'entering_door' && c.sleepPhase !== 'exiting_door') {
+        const cRadius = Math.max(0.26, c.def.bodyScale * 0.36);
+        const alt = c.def.aerial ? c.flightAltitude : 0;
+        this.obstacles.resolveCollisionsInto(c.x, c.z, cRadius, alt, c.heading);
+        if (
+          this.obstacles.resCollided &&
+          terrain.isWithinPlayableArea(this.obstacles.resX, this.obstacles.resZ, 2.0) &&
+          terrain.canCreatureTraverse(this.obstacles.resX, this.obstacles.resZ, c.def)
+        ) {
+          c.x = this.obstacles.resX;
+          c.z = this.obstacles.resZ;
+        }
+      }
+
+      const groundY = Math.max(
+        terrain.getHeightAt(c.x, c.z),
+        terrain.getRenderedSurfaceHeightAt(c.x, c.z),
+      );
+      const bridgeY = terrain.getBridgeDeckY(c.x, c.z);
+      const surfaceY = bridgeY !== null ? Math.max(groundY, bridgeY) : groundY;
+      if (c.def.strictlyAquatic) {
+        c.y = Math.max(groundY + 0.16, terrain.waterLevel - 0.14);
+      } else if (c.def.aquatic && terrain.isSwimmable(c.x, c.z)) {
+        c.y = terrain.waterLevel - 0.04;
+      } else if (c.def.aerial) {
+        c.y = Math.max(surfaceY, terrain.waterLevel) + Math.max(0, c.flightAltitude);
+      } else {
+        c.y = surfaceY;
+      }
+    }
   }
 }

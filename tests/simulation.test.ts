@@ -7,7 +7,10 @@ import { getCreaturePersonalRadius } from '@simulation/creatures/CreatureAI';
 import {
   HEARTH_FIRE_KEEP_OUT_RADIUS,
   getBuildingCollisionRadius,
+  getOutcropCollisionCircles,
+  getRockCollisionRadius,
   getTreeTrunkRadius,
+  isOutcropCleared,
   type SolidObstacle,
 } from '@simulation/terrain/ObstacleMap';
 import {
@@ -2488,5 +2491,421 @@ describe('Forest Procedural God Game — Headless Simulation', () => {
     expect(guard.insideBuildingId).toBeNull();
     expect(guard.sleepPhase).toBe('awake');
     expect(cottage.doorOpen ?? 0).toBeGreaterThan(0.5);
+  });
+
+  it('sculpts prominent rolling hills and valleys outside prairies while keeping prairies flat and retaining mountains and sea', () => {
+    for (const seed of [20261123, 20260501, 424242, 8675309]) {
+      const world = new WorldState(new EventBus(), { seed, initialSettlements: 1 });
+      const t = world.terrain;
+      const r = t.playableRadius;
+      let hillSum = 0;
+      let hillSq = 0;
+      let hillCount = 0;
+      let valleyCount = 0;
+      let highHillCount = 0;
+      let hillSlopeSum = 0;
+      let prairieSlopeSum = 0;
+      let prairieCount = 0;
+      let mtnMax = -Infinity;
+      let seaMin = Infinity;
+
+      for (let x = -r; x <= r; x += 16) {
+        for (let z = -r; z <= r; z += 16) {
+          if (!t.isWithinPlayableArea(x, z)) continue;
+          const h = t.getHeightAt(x, z);
+          const s = t.getSlopeAt(x, z);
+          const b = t.getBiomeAt(x, z);
+          const ad = t.getAlpineDepthAt(x, z);
+          const cd = t.getCoastSignedDistance(x, z);
+          if (ad > 24) mtnMax = Math.max(mtnMax, h);
+          if (cd < -20) seaMin = Math.min(seaMin, h);
+          if (b === 'prairie') {
+            prairieSlopeSum += s;
+            prairieCount++;
+          } else if (ad <= -24 && cd >= 16 && b !== 'water' && b !== 'desert') {
+            hillSum += h;
+            hillSq += h * h;
+            hillSlopeSum += s;
+            hillCount++;
+            if (h < 2.2) valleyCount++;
+            if (h > 9.5) highHillCount++;
+          }
+        }
+      }
+
+      const hillMean = hillSum / Math.max(1, hillCount);
+      const hillStd = Math.sqrt(Math.max(0, hillSq / Math.max(1, hillCount) - hillMean * hillMean));
+      const hillAvgSlope = hillSlopeSum / Math.max(1, hillCount);
+      const prairieAvgSlope = prairieSlopeSum / Math.max(1, prairieCount);
+
+      // Prominent non-prairie rolling hills & distinct valleys
+      expect(hillStd).toBeGreaterThan(4.0);
+      expect(highHillCount / hillCount).toBeGreaterThan(0.18);
+      expect(valleyCount / hillCount).toBeGreaterThan(0.12);
+      // Flat serene prairies contrasting sharply against surrounding hills
+      expect(prairieCount).toBeGreaterThan(25);
+      expect(prairieAvgSlope).toBeLessThan(0.025);
+      expect(hillAvgSlope).toBeGreaterThan(prairieAvgSlope * 3.5);
+      // Back alpine mountains and front open ocean remain intact
+      expect(mtnMax).toBeGreaterThan(55);
+      expect(seaMin).toBeLessThan(t.waterLevel - 2.0);
+    }
+  });
+
+  it('prevents creatures from walking through mossy boulders, desert/ridge crags, companion stones, and stratified rock outcrops', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 271828,
+      initialSettlements: 2,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 6,
+      deityDecisionIntervalSec: 999,
+    });
+
+    const walker = world.creatures.find((c) => !c.def.aerial && !c.def.strictlyAquatic);
+    expect(walker).toBeDefined();
+    if (!walker) return;
+    const creatureR = Math.max(0.26, walker.def.bodyScale * 0.36);
+
+    // 1. Verify stratified outcrops exist on TerrainMap and all non-cleared outcrops are solid in ObstacleMap
+    expect(world.terrain.outcrops.length).toBeGreaterThan(80);
+    const rockObstacles = world.obstacles.getObstacles().filter((o) => o.kind === 'rock');
+    const activeOutcrops = world.terrain.outcrops.filter(
+      (o) => !isOutcropCleared(o, world.settlements, world.bridges),
+    );
+    expect(activeOutcrops.length).toBeGreaterThan(50);
+    // Every rock contributes 2 circles (main + companion) and every active outcrop contributes 3 circles
+    expect(rockObstacles.length).toBeGreaterThanOrEqual(
+      world.terrain.rocks.length * 2 + activeOutcrops.length * 3,
+    );
+
+    // 2. Verify biome-specific crag rocks (desert / rocky_ridge) get wider collision radii than mossy boulders
+    const desertOrRidgeRock = world.terrain.rocks.find((r) => {
+      const b = world.terrain.getBiomeAtKnownHeight(r.x, r.z, r.y);
+      return b === 'desert' || b === 'rocky_ridge';
+    });
+    expect(desertOrRidgeRock).toBeDefined();
+    if (desertOrRidgeRock) {
+      const b = world.terrain.getBiomeAtKnownHeight(
+        desertOrRidgeRock.x,
+        desertOrRidgeRock.z,
+        desertOrRidgeRock.y,
+      );
+      const matchedObs = rockObstacles.find(
+        (o) => o.x === desertOrRidgeRock.x && o.z === desertOrRidgeRock.z,
+      );
+      expect(matchedObs).toBeDefined();
+      expect(matchedObs!.radius).toBeCloseTo(getRockCollisionRadius(desertOrRidgeRock, b), 6);
+      expect(matchedObs!.radius).toBeGreaterThanOrEqual(1.3 * desertOrRidgeRock.scale - 1e-6);
+    }
+
+    // 3. Pick an active stratified rock outcrop with walkable approaches and walk straight at it
+    const testOutcrop = activeOutcrops.find((o) => {
+      const reach = Math.max(o.sx, o.sz) * 2.4 + 3.0;
+      return (
+        world.terrain.isWalkable(o.x - reach, o.z, false) &&
+        world.terrain.isWalkable(o.x + reach, o.z, false) &&
+        world.terrain.isWalkable(o.x, o.z + reach, false) &&
+        world.terrain.isWalkable(o.x, o.z - reach, false)
+      );
+    });
+    expect(testOutcrop).toBeDefined();
+    if (!testOutcrop) return;
+
+    const circles = getOutcropCollisionCircles(testOutcrop);
+    const reach = Math.max(testOutcrop.sx, testOutcrop.sz) * 2.4 + 3.0;
+    const safeStart = world.obstacles.pushPointOutsideObstacles(
+      testOutcrop.x - reach,
+      testOutcrop.z,
+      testOutcrop.x - reach - 2,
+      testOutcrop.z,
+      creatureR,
+      0,
+      0.2,
+      Math.PI,
+    );
+    walker.x = safeStart.x;
+    walker.z = safeStart.z;
+    walker.insideBuildingId = null;
+    walker.sleepPhase = 'awake';
+    walker.activity = 'socialising';
+    walker.actionTimer = 30;
+    walker.targetX = testOutcrop.x + reach;
+    walker.targetZ = testOutcrop.z;
+
+    for (let i = 0; i < 160; i++) {
+      world.step(0.08);
+      for (const c of circles) {
+        const dist = Math.hypot(walker.x - c.x, walker.z - c.z);
+        expect(dist).toBeGreaterThanOrEqual(c.radius + creatureR - 0.05);
+      }
+    }
+    // Confirm the creature actually walked around/past the rock outcrop rather than clipping through it
+    expect(walker.x).toBeGreaterThan(testOutcrop.x - reach + 1.5);
+  });
+
+  it('detects and resolves water-and-rock movement loop deadlocks for amphibious creatures like turtles', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 202607,
+      initialSettlements: 1,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 0,
+      deityDecisionIntervalSec: 999,
+    });
+    const home = world.settlements[0];
+    const terrain = world.terrain;
+
+    // Locate a real shallow-water bank beside deep unwalkable water with open dry land laterally
+    let site: {
+      x: number;
+      z: number;
+      wx: number;
+      wz: number;
+      lx: number;
+      lz: number;
+      px: number;
+      pz: number;
+    } | null = null;
+
+    outer: for (let gx = -120; gx <= 120; gx += 3) {
+      for (let gz = -120; gz <= 120; gz += 3) {
+        if (!terrain.isWithinPlayableArea(gx, gz, 24)) continue;
+        const h = terrain.getHeightAt(gx, gz);
+        if (h < terrain.waterLevel - 0.45 || h > terrain.waterLevel + 0.08) continue;
+        if (!terrain.isWalkable(gx, gz, true)) continue;
+        if (world.obstacles.resolveCollisions(gx, gz, 0.7, 0, 0).collided) continue;
+
+        for (let a = 0; a < 8; a++) {
+          const ang = (a * Math.PI) / 4;
+          const wx = Math.cos(ang);
+          const wz = Math.sin(ang);
+          const lx = -wx;
+          const lz = -wz;
+          const px = -wz;
+          const pz = wx;
+          // Deep unwalkable water 2.2m ahead, solid dry bank 3.5m behind, clear lateral escape along bank
+          if (terrain.isWalkable(gx + wx * 2.2, gz + wz * 2.2, true)) continue;
+          if (terrain.getHeightAt(gx + wx * 2.2, gz + wz * 2.2) >= terrain.waterLevel - 0.5) continue;
+          if (!terrain.isWalkable(gx + lx * 3.5, gz + lz * 3.5, false)) continue;
+          if (terrain.getHeightAt(gx + lx * 4.5, gz + lz * 4.5) < terrain.waterLevel + 0.35) continue;
+          // Ensure at least one clean dry lateral escape corridor exists 6..12m away
+          const sideClear = (sign: number): boolean => {
+            for (const d of [4, 7, 10]) {
+              const cx = gx + px * sign * d + lx * 3.2;
+              const cz = gz + pz * sign * d + lz * 3.2;
+              if (!terrain.isWalkable(cx, cz, false)) return false;
+              if (terrain.getHeightAt(cx, cz) < terrain.waterLevel + 0.3) return false;
+              if (world.obstacles.resolveCollisions(cx, cz, 0.8, 0, 0).collided) return false;
+            }
+            return true;
+          };
+          if (sideClear(1) || sideClear(-1)) {
+            site = { x: gx, z: gz, wx, wz, lx, lz, px, pz };
+            break outer;
+          }
+        }
+      }
+    }
+    expect(site).not.toBeNull();
+    if (!site) return;
+
+    // Place a bankside boulder cluster directly behind the turtle so landward path is blocked by rocks
+    // while deep water blocks the front — reproducing the water <-> rock trap pocket
+    const rockX = site.x + site.lx * 2.4;
+    const rockZ = site.z + site.lz * 2.4;
+    terrain.rocks.push(
+      { x: rockX, z: rockZ, y: terrain.getHeightAt(rockX, rockZ), scale: 1.45, rotation: 0, variant: 0 },
+      {
+        x: rockX + site.px * 1.9,
+        z: rockZ + site.pz * 1.9,
+        y: terrain.getHeightAt(rockX + site.px * 1.9, rockZ + site.pz * 1.9),
+        scale: 1.25,
+        rotation: 0.7,
+        variant: 0,
+      },
+    );
+    world.obstacles.sync(
+      terrain,
+      world.settlements,
+      world.bridges,
+      world.structureRevision + 1,
+      world.habitatScars,
+    );
+
+    const turtle = world.spawnCreature(home, 'turtle', 'forager');
+    turtle.x = site.x;
+    turtle.z = site.z;
+    turtle.y = terrain.getRenderedSurfaceHeightAt(site.x, site.z);
+    turtle.insideBuildingId = null;
+    turtle.sleepPhase = 'awake';
+    turtle.energy = 95;
+    turtle.hunger = 15;
+    turtle.sleepDebt = 5;
+    turtle.heading = Math.atan2(site.wx, site.wz);
+    turtle.steerHeading = turtle.heading;
+    turtle.activity = 'socialising';
+    turtle.actionTimer = 30;
+    // Target lies across the deep water channel, enticing the turtle into water -> rock oscillation
+    turtle.targetX = site.x + site.wx * 14;
+    turtle.targetZ = site.z + site.wz * 14;
+    turtle.resetNavigationState();
+    turtle.resetDeadlockState();
+
+    const angleDiff = (a: number, b: number): number => {
+      let d = b - a;
+      while (d > Math.PI) d -= Math.PI * 2;
+      while (d < -Math.PI) d += Math.PI * 2;
+      return d;
+    };
+
+    let sawDeadlockEscape = false;
+    let maxDistFromTrap = 0;
+    let maxHeadingStep = 0;
+    let prevHeading = turtle.heading;
+    let lateWaterReentries = 0;
+    let wasInWater = terrain.getHeightAt(turtle.x, turtle.z) < terrain.waterLevel + 0.1;
+    const dt = 0.05;
+    const totalSteps = 360; // 18s
+
+    for (let step = 0; step < totalSteps; step++) {
+      world.step(dt);
+      if (turtle.deadlockEscapeTimer > 0 || turtle.avoidZoneTimer > 0 || turtle.deadlockEscalation > 0) {
+        sawDeadlockEscape = true;
+      }
+      const dTrap = Math.hypot(turtle.x - site.x, turtle.z - site.z);
+      if (dTrap > maxDistFromTrap) maxDistFromTrap = dTrap;
+
+      const dh = Math.abs(angleDiff(prevHeading, turtle.heading));
+      if (dh > maxHeadingStep) maxHeadingStep = dh;
+      prevHeading = turtle.heading;
+
+      const inWater = terrain.getHeightAt(turtle.x, turtle.z) < terrain.waterLevel + 0.1;
+      if (step > totalSteps * 0.5 && inWater && !wasInWater) {
+        lateWaterReentries++;
+      }
+      wasInWater = inWater;
+    }
+
+    expect(sawDeadlockEscape).toBe(true);
+    expect(maxDistFromTrap).toBeGreaterThanOrEqual(5.5);
+    expect(terrain.getHeightAt(turtle.x, turtle.z)).toBeGreaterThanOrEqual(terrain.waterLevel + 0.12);
+    expect(lateWaterReentries).toBeLessThanOrEqual(1);
+    // Heading rotation remains smooth with zero instantaneous snaps during deadlock breakout
+    expect(maxHeadingStep).toBeLessThan(0.35);
+  });
+
+  it('detects boxed-in oscillation deadlocks and resolves them via alternative escape movement while avoiding the blocked target', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 202609,
+      initialSettlements: 1,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 0,
+      deityDecisionIntervalSec: 999,
+    });
+    const home = world.settlements[0];
+    const terrain = world.terrain;
+
+    // Find an open, dry, obstacle-free 18m clearing for a deterministic 3-sided rock alcove test
+    let originX = 0;
+    let originZ = 0;
+    let foundClearing = false;
+    outer: for (let gx = -90; gx <= 90; gx += 4) {
+      for (let gz = -90; gz <= 90; gz += 4) {
+        if (!terrain.isWithinPlayableArea(gx, gz, 26)) continue;
+        if (Math.hypot(gx - home.center.x, gz - home.center.z) < home.radius + 14) continue;
+        let clear = true;
+        for (let dx = -12; dx <= 12 && clear; dx += 3) {
+          for (let dz = -12; dz <= 12; dz += 3) {
+            if (
+              !terrain.isWalkable(gx + dx, gz + dz, false) ||
+              terrain.getHeightAt(gx + dx, gz + dz) < terrain.waterLevel + 0.45 ||
+              world.obstacles.resolveCollisions(gx + dx, gz + dz, 0.9, 0, 0).collided
+            ) {
+              clear = false;
+              break;
+            }
+          }
+        }
+        if (clear) {
+          originX = gx;
+          originZ = gz;
+          foundClearing = true;
+          break outer;
+        }
+      }
+    }
+    expect(foundClearing).toBe(true);
+
+    // Build a 3-sided U-shaped rock alcove blocking +X (front), +Z (left), and -Z (right), leaving -X open
+    const alcoveRocks = [
+      { x: originX + 2.6, z: originZ, scale: 1.5 },
+      { x: originX + 2.2, z: originZ + 2.2, scale: 1.45 },
+      { x: originX + 2.2, z: originZ - 2.2, scale: 1.45 },
+      { x: originX - 0.2, z: originZ + 2.6, scale: 1.45 },
+      { x: originX - 0.2, z: originZ - 2.6, scale: 1.45 },
+    ];
+    for (const r of alcoveRocks) {
+      terrain.rocks.push({
+        x: r.x,
+        z: r.z,
+        y: terrain.getHeightAt(r.x, r.z),
+        scale: r.scale,
+        rotation: 0,
+        variant: 0,
+      });
+    }
+    world.obstacles.sync(
+      terrain,
+      world.settlements,
+      world.bridges,
+      world.structureRevision + 1,
+      world.habitatScars,
+    );
+
+    // Place a target resource node immediately behind the front rock wall
+    const blockedNode = terrain.resourceNodes[0];
+    blockedNode.position.x = originX + 6.5;
+    blockedNode.position.z = originZ;
+    blockedNode.amount = 40;
+
+    const badger = world.spawnCreature(home, 'badger', 'forager');
+    badger.x = originX;
+    badger.z = originZ;
+    badger.y = terrain.getRenderedSurfaceHeightAt(originX, originZ);
+    badger.insideBuildingId = null;
+    badger.sleepPhase = 'awake';
+    badger.energy = 95;
+    badger.hunger = 20;
+    badger.sleepDebt = 5;
+    badger.heading = Math.PI * 0.5; // Facing +X directly into the front rock wall
+    badger.steerHeading = badger.heading;
+    badger.activity = 'foraging';
+    badger.targetResourceId = blockedNode.id;
+    badger.targetX = blockedNode.position.x;
+    badger.targetZ = blockedNode.position.z;
+    badger.actionTimer = 30;
+    badger.resetNavigationState();
+    badger.resetDeadlockState();
+
+    let sawAvoidTarget = false;
+    let sawEscapeWaypoint = false;
+    let maxDistFromAlcove = 0;
+
+    for (let step = 0; step < 360; step++) {
+      world.step(0.05);
+      if (badger.avoidTargetId === blockedNode.id && badger.avoidTargetTimer > 0) {
+        sawAvoidTarget = true;
+      }
+      if (badger.deadlockEscapeTimer > 0) {
+        sawEscapeWaypoint = true;
+      }
+      const d = Math.hypot(badger.x - originX, badger.z - originZ);
+      if (d > maxDistFromAlcove) maxDistFromAlcove = d;
+    }
+
+    expect(sawEscapeWaypoint).toBe(true);
+    expect(sawAvoidTarget).toBe(true);
+    expect(maxDistFromAlcove).toBeGreaterThanOrEqual(6.0);
+    // Confirm the creature exited cleanly out of the U-shaped pocket instead of staying wedged inside it
+    expect(Math.hypot(badger.x - originX, badger.z - originZ)).toBeGreaterThanOrEqual(4.0);
   });
 });

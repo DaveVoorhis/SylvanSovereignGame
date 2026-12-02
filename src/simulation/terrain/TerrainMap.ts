@@ -56,6 +56,17 @@ export interface PropSpot {
   readonly variant: number;
 }
 
+export interface OutcropSpot {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly rotY: number;
+  readonly sx: number;
+  readonly sy: number;
+  readonly sz: number;
+  readonly colorHex: number;
+}
+
 export interface PondFeature {
   readonly x: number;
   readonly z: number;
@@ -135,6 +146,12 @@ function smoothMin(a: number, b: number, k: number): number {
   return Math.min(a, b) - h * h * k * 0.25;
 }
 
+/** Polynomial smooth maximum so dry inland valley floors stay cleanly above the water table. */
+function smoothMax(a: number, b: number, k: number): number {
+  const h = Math.max(k - Math.abs(a - b), 0) / k;
+  return Math.max(a, b) + h * h * k * 0.25;
+}
+
 /** Signed shortest angular difference (angle - reference) wrapped to [-PI, PI]. */
 function wrapAngleDiff(angle: number, reference: number): number {
   let d = angle - reference;
@@ -177,6 +194,7 @@ export class TerrainMap {
   readonly trees: TreeSpot[] = [];
   readonly undergrowth: PropSpot[] = [];
   readonly rocks: PropSpot[] = [];
+  readonly outcrops: OutcropSpot[] = [];
 
   private readonly elevationNoise: Noise2D;
   private readonly moistureNoise: Noise2D;
@@ -238,6 +256,11 @@ export class TerrainMap {
   private readonly hillAmplitude: number;
   private readonly ridgeScale: number;
   private readonly ridgeAmplitude: number;
+  private readonly macroScale: number;
+  private readonly macroAmplitude: number;
+  private readonly glenScale: number;
+  private readonly glenAmplitude: number;
+  private readonly headlandPhase: number;
   private readonly warpStrength: number;
   private readonly valleyBaseHeight: number;
   private readonly tiltCos: number;
@@ -327,16 +350,22 @@ export class TerrainMap {
     this.fertOffsetZ = rng.range(-100, 100);
     this.climOffsetX = rng.range(-100, 100);
     this.climOffsetZ = rng.range(-100, 100);
-    this.hillScale = rng.range(0.0052, 0.0084);
-    this.hillAmplitude = rng.range(5.4, 7.8);
-    this.ridgeScale = rng.range(0.0046, 0.0076);
-    this.ridgeAmplitude = rng.range(4.4, 7.0);
-    this.warpStrength = rng.range(12.0, 22.0);
-    this.valleyBaseHeight = rng.range(1.75, 2.35);
+    this.hillScale = rng.range(0.0042, 0.0062);
+    this.hillAmplitude = rng.range(21.0, 27.0);
+    this.ridgeScale = rng.range(0.0046, 0.0068);
+    this.ridgeAmplitude = rng.range(9.5, 13.5);
+    this.warpStrength = rng.range(22.0, 34.0);
+    this.valleyBaseHeight = rng.range(4.6, 5.8);
     // Gentle continental slope downhill from back alpine foothills toward front sea
     this.tiltCos = -this.coastCos;
     this.tiltSin = -this.coastSin;
-    this.tiltStrength = rng.range(1.4, 2.3);
+    this.tiltStrength = rng.range(2.4, 3.6);
+    const reliefRng = new SeededRandom(config.seed ^ 0x52454c46);
+    this.macroScale = reliefRng.range(0.002, 0.0029);
+    this.macroAmplitude = reliefRng.range(16.0, 21.5);
+    this.glenScale = reliefRng.range(0.0052, 0.0076);
+    this.glenAmplitude = reliefRng.range(6.2, 9.0);
+    this.headlandPhase = reliefRng.range(0, Math.PI * 2);
 
     // 4. Dendritic Tree-Shaped River Watershed:
     //    Deeply meandering, curvature-integrated central main trunk widening downstream into
@@ -1540,7 +1569,7 @@ export class TerrainMap {
   getHeightAt(x: number, z: number): number {
     const radialDist = Math.sqrt(x * x + z * z) / this.halfSize;
     const coastDist = this.getCoastSignedDistance(x, z);
-    const landMask = smoothstep(-6, 30, coastDist);
+    const landMask = smoothstep(-6, 36, coastDist);
     const alpineDepth = this.getAlpineDepthAt(x, z);
     const freshDist = this.getFreshwaterDistanceFast(x, z, coastDist, alpineDepth, 56);
 
@@ -1562,6 +1591,17 @@ export class TerrainMap {
     const wx = rx + warpX;
     const wz = rz + warpZ;
 
+    // Broad regional swells and wide lowland basins across the continent
+    const macroHills =
+      this.elevationNoise.fbm(
+        wx * this.macroScale + this.elevOffsetX * 0.55 - 11.4,
+        wz * this.macroScale + this.elevOffsetZ * 0.55 + 8.7,
+        3,
+        2.0,
+        0.5,
+      ) * this.macroAmplitude;
+
+    // Prominent domain-warped rolling hills & broad valleys
     const hills =
       this.elevationNoise.fbm(
         wx * this.hillScale + this.elevOffsetX,
@@ -1578,10 +1618,22 @@ export class TerrainMap {
             3,
             2.0,
             0.52,
-          ) * 13.0
+          ) * 18.0
         : 0;
 
-    const ridgeWeight = Math.min(1.35, Math.max(0, radialDist - 0.22)) * landMask;
+    // Sculpted woodland ridges, upland knolls, and escarpment spurs woven across the entire heartland
+    const ridgeMod =
+      0.52 +
+      0.58 *
+        smoothstep(
+          -0.28,
+          0.42,
+          this.elevationNoise.sample(
+            wx * 0.0032 - this.ridgeOffsetZ * 0.6 + 21.7,
+            wz * 0.0032 + this.ridgeOffsetX * 0.6 - 14.3,
+          ),
+        );
+    const ridgeWeight = ridgeMod * (0.76 + Math.min(0.42, radialDist * 0.34)) * landMask;
     const mountainEnvelope =
       alpineDepth > -52 ? smoothstep(-52, 86, alpineDepth) * landMask : 0;
     const ridgeNoise =
@@ -1592,7 +1644,20 @@ export class TerrainMap {
             2,
           )
         : 0;
-    const ridge = ridgeWeight > 0 ? ridgeNoise * this.ridgeAmplitude * ridgeWeight : 0;
+    const ridge =
+      ridgeWeight > 0 ? Math.pow(ridgeNoise, 1.52) * this.ridgeAmplitude * ridgeWeight : 0;
+
+    // Winding dry woodland glens & sheltered sunken dales threading between upland hills
+    const glenWave = Math.abs(
+      this.elevationNoise.fbm(
+        wx * this.glenScale - this.elevOffsetZ * 0.5 + 37.2,
+        wz * this.glenScale + this.elevOffsetX * 0.5 - 23.6,
+        3,
+        2.02,
+        0.48,
+      ),
+    );
+    const glenCarve = (1 - smoothstep(0.015, 0.145, glenWave)) * this.glenAmplitude * landMask;
 
     // 1. Back (-Z) Continuous Craggy Alpine Mountain Cordillera
     //    Foothills & climbable slopes (alpineDepth -48..+55) rise into an impassable towering wall (+60..infinity)
@@ -1696,13 +1761,16 @@ export class TerrainMap {
         const duneU = x * this.duneCos + z * this.duneSin;
         const duneV = -x * this.duneSin + z * this.duneCos;
         const duneWarp = this.climateNoise.sample(duneU * 0.008, duneV * 0.008) * 5.2;
-        const primaryDune = Math.pow(1 - Math.abs(Math.sin(duneU * 0.052 + duneWarp)), 1.35) * 3.4;
+        const primaryDune =
+          Math.pow(1 - Math.abs(Math.sin(duneU * 0.044 + duneWarp)), 1.42) * 5.2;
         const crossDune =
-          (1 - Math.abs(Math.sin(duneU * 0.115 - duneV * 0.032 + duneWarp * 0.6))) * 0.85;
+          (1 - Math.abs(Math.sin(duneU * 0.105 - duneV * 0.03 + duneWarp * 0.6))) * 1.25;
         const mesaRaw =
-          (this.elevationNoise.fbm(x * 0.01 + 31.4, z * 0.01 - 19.2, 2) + 1) * 0.5;
-        const mesa = smoothstep(0.69, 0.78, mesaRaw) * 8.2;
-        desertSculpt = desMask * (1.2 + primaryDune + crossDune + mesa);
+          (this.elevationNoise.fbm(x * 0.009 + 31.4, z * 0.009 - 19.2, 2) + 1) * 0.5;
+        const mesaLower = smoothstep(0.6, 0.67, mesaRaw) * 7.2;
+        const mesaUpper = smoothstep(0.71, 0.77, mesaRaw) * 6.8;
+        const wadiDip = (1 - smoothstep(0.18, 0.34, mesaRaw)) * 2.2;
+        desertSculpt = desMask * (1.4 + primaryDune + crossDune + mesaLower + mesaUpper - wadiDip);
       }
 
       praFlat = smoothstep(0.46, 0.72, prairie) * landMask * alpineSuppress;
@@ -1722,23 +1790,77 @@ export class TerrainMap {
       this.tiltStrength *
       (1.0 - praFlat * 0.78);
 
-    const hillDamping = 1.0 - fenMask * 0.45 - praFlat * 0.88 - desMask * 0.58;
-    const outerLift = outerBlend * (1.0 - praFlat * 0.88 - desMask * 0.52);
-    let h =
-      this.valleyBaseHeight +
+    // Sweeping sculpted river valleys & lake basins: gentle verdant floodplain floors near water (freshDist < 12),
+    // rising into prominent wooded valley walls and flanking hills upslope (12..44m)
+    const valleyWallT = smoothstep(12, 44, freshDist);
+    const riverValleyScale = 0.2 + 0.8 * valleyWallT;
+
+    // Scenic coastal headlands & promontories alternating with sheltered sandy coves behind the beach
+    let coastalHeadland = 0;
+    if (coastDist > 18 && coastDist < 126 && alpineSuppress > 0.01 && praFlat < 0.99) {
+      const alongCoast = -x * this.coastSin + z * this.coastCos;
+      const headlandWave =
+        0.5 +
+        0.5 *
+          Math.sin(alongCoast * 0.015 + this.headlandPhase) *
+          Math.cos(alongCoast * 0.008 - this.headlandPhase * 0.6);
+      const headlandMask =
+        smoothstep(18, 42, coastDist) *
+        (1 - smoothstep(65, 125, coastDist)) *
+        smoothstep(0.42, 0.82, headlandWave) *
+        smoothstep(10, 34, freshDist) *
+        (1 - praFlat) *
+        alpineSuppress;
+      coastalHeadland = headlandMask * (7.2 + ridgeNoise * 4.8);
+    }
+
+    const hillDamping = Math.max(0.08, 1.0 - fenMask * 0.52 - praFlat * 0.92 - desMask * 0.42);
+    const ridgeDamping = Math.max(0.04, 1.0 - fenMask * 0.6 - praFlat * 0.96 - desMask * 0.46);
+    const glenDamping = Math.max(0.0, 1.0 - praFlat * 0.96 - desMask * 0.55 - fenMask * 0.6);
+    const outerLift = outerBlend * (1.0 - praFlat * 0.9 - desMask * 0.52);
+
+    const shapedRelief =
+      (macroHills * 0.92 + hills) * (1.0 - farBlend * 0.26) * hillDamping * riverValleyScale +
+      ridge * ridgeDamping * (0.28 + 0.72 * valleyWallT) -
+      glenCarve * glenDamping * (0.35 + 0.65 * valleyWallT) +
+      coastalHeadland;
+
+    // Subtle organic hillside rock-and-turf terracing on prominent inland slopes (never in prairies)
+    const inlandPositive = Math.max(0, shapedRelief);
+    const hillBench =
+      inlandPositive > 4.5 && praFlat < 0.9 && desMask < 0.85
+        ? Math.sin(inlandPositive * 0.72 + warpX * 0.09) *
+          0.46 *
+          smoothstep(4.5, 11.5, inlandPositive) *
+          (1 - praFlat) *
+          (1 - desMask * 0.8) *
+          (1 - farBlend * 0.5)
+        : 0;
+
+    let inlandH =
+      this.valleyBaseHeight * (0.42 + 0.58 * valleyWallT) +
       valleyTilt +
-      hills * (1.0 - farBlend * 0.28) * Math.max(0.12, hillDamping) +
-      broadHills * outerLift * 0.65 +
-      ridge * (1.0 - praFlat * 0.96 - desMask * 0.48) +
-      craggyMassif +
+      shapedRelief +
+      hillBench +
+      broadHills * outerLift * 0.72 +
       desertSculpt +
-      outerLift * 6.4 +
+      outerLift * 8.2 +
       micro * (1.0 - farBlend * 0.65) * (1.0 - praFlat * 0.68);
+
+    // Keep prominent inland hills below impassable alpine altitudes (max ~24m) and dry glens cleanly above waterLevel
+    if (landMask > 0.01) {
+      const capped = smoothMin(inlandH, 23.8 + outerLift * 4.5, 4.8);
+      inlandH = inlandH + (capped - inlandH) * landMask * alpineSuppress;
+      const floored = smoothMax(inlandH, this.waterLevel + 0.68, 2.2);
+      inlandH = inlandH + (floored - inlandH) * landMask;
+    }
+
+    let h = inlandH + craggyMassif;
 
     // Strongly flatten every amorphous prairie region into a smooth, level grassland plain
     if (praFlat > 0) {
-      const flatPrairie = 2.08 + hills * 0.025 + micro * 0.1;
-      h = h + (flatPrairie - h) * praFlat * 0.94;
+      const flatPrairie = 2.08 + hills * 0.01 + micro * 0.07;
+      h = h + (flatPrairie - h) * praFlat * 0.97;
     }
 
     // Flatten fenlands into gentle low mossy marshes slightly above waterLevel
@@ -1830,7 +1952,7 @@ export class TerrainMap {
       ) +
         1) *
       0.5;
-    const altitudePenalty = Math.max(0, (h - 7.8) * 0.072);
+    const altitudePenalty = Math.max(0, (h - 15.5) * 0.055);
     return Math.max(0, Math.min(1, n * 0.5 + moisture * 0.54 - altitudePenalty - aridity * 0.42));
   }
 
@@ -1874,22 +1996,35 @@ export class TerrainMap {
     const prairie = this.tmpPrairie;
 
     // Keep arid desert sand dunes & sandstone mesas distinctly sandy rather than turning into gray alpine rock
-    if (aridity > 0.48 && freshDist > 3.4 && h < 19.0 && alpineDepth < 20) {
+    if (aridity > 0.48 && freshDist > 3.4 && h < 25.5 && alpineDepth < 20) {
       return 'desert';
     }
 
-    if (h > 13.5 || (h > 9.5 && slope > 0.23) || alpineDepth > 58) return 'alpine_crag';
-    if (h > 7.4 || slope > 0.25 || (alpineDepth > 12 && h > 5.8)) return 'rocky_ridge';
+    if (
+      alpineDepth > 58 ||
+      h > 26.5 ||
+      (alpineDepth > 10 && (h > 15.5 || (h > 11.0 && slope > 0.22)))
+    ) {
+      return 'alpine_crag';
+    }
+    if (
+      slope > 0.235 ||
+      h > 21.0 ||
+      (alpineDepth > -8 && h > 9.5) ||
+      (alpineDepth > 12 && h > 6.4)
+    ) {
+      return 'rocky_ridge';
+    }
 
     if (freshDist < 5.5 && h <= this.waterLevel + 1.05) return 'riverbank';
 
     const moisture = this.computeMoisture(x, z, freshDist, aridity);
-    if (moisture > 0.65 && h < 3.6 && prairie < 0.46) return 'moss_hollow';
+    if (moisture > 0.64 && h < 4.8 && prairie < 0.46) return 'moss_hollow';
 
-    if (prairie > 0.5 && h < 5.0 && slope < 0.14) return 'prairie';
+    if (prairie > 0.5 && h < 6.0 && slope < 0.13) return 'prairie';
 
     const fertility = this.computeFertility(x, z, h, moisture, aridity);
-    if (fertility > 0.58 && h < 4.6 && prairie > 0.3) return 'meadow';
+    if (fertility > 0.56 && h < 14.5 && prairie > 0.26) return 'meadow';
     return 'deep_woods';
   }
 
@@ -1909,29 +2044,31 @@ export class TerrainMap {
     const aridity = this.tmpAridity;
     const prairie = this.tmpPrairie;
 
-    if (aridity > 0.48 && freshDist > 3.4 && h < 19.0 && alpineDepth < 20) {
+    if (aridity > 0.48 && freshDist > 3.4 && h < 25.5 && alpineDepth < 20) {
       return 'desert';
     }
 
-    if (h > 13.5 || alpineDepth > 58) return 'alpine_crag';
-    if (h > 9.5) {
+    if (alpineDepth > 58 || h > 26.5 || (alpineDepth > 10 && h > 15.5)) return 'alpine_crag';
+    if (alpineDepth > 10 && h > 11.0) {
       const slope = this.getSlopeAt(x, z);
-      return slope > 0.23 ? 'alpine_crag' : 'rocky_ridge';
+      return slope > 0.22 ? 'alpine_crag' : 'rocky_ridge';
     }
-    if (h > 7.4 || (alpineDepth > 12 && h > 5.8)) return 'rocky_ridge';
+    if (h > 21.0 || (alpineDepth > -8 && h > 9.5) || (alpineDepth > 12 && h > 6.4)) {
+      return 'rocky_ridge';
+    }
 
     const slope = this.getSlopeAt(x, z);
-    if (slope > 0.25) return 'rocky_ridge';
+    if (slope > 0.235) return 'rocky_ridge';
 
     if (freshDist < 5.5 && h <= this.waterLevel + 1.05) return 'riverbank';
 
     const moisture = this.computeMoisture(x, z, freshDist, aridity);
-    if (moisture > 0.65 && h < 3.6 && prairie < 0.46) return 'moss_hollow';
+    if (moisture > 0.64 && h < 4.8 && prairie < 0.46) return 'moss_hollow';
 
-    if (prairie > 0.5 && h < 5.0 && slope < 0.14) return 'prairie';
+    if (prairie > 0.5 && h < 6.0 && slope < 0.13) return 'prairie';
 
     const fertility = this.computeFertility(x, z, h, moisture, aridity);
-    if (fertility > 0.58 && h < 4.6 && prairie > 0.3) return 'meadow';
+    if (fertility > 0.56 && h < 14.5 && prairie > 0.26) return 'meadow';
     return 'deep_woods';
   }
 
@@ -1951,34 +2088,34 @@ export class TerrainMap {
     const aridity = this.tmpAridity;
     const prairie = this.tmpPrairie;
 
-    if (aridity > 0.48 && freshDist > 3.4 && h < 19.0 && alpineDepth < 20) {
+    if (aridity > 0.48 && freshDist > 3.4 && h < 25.5 && alpineDepth < 20) {
       return { biome: 'desert', aridity, prairie };
     }
-    if (h > 13.5 || alpineDepth > 58) {
+    if (alpineDepth > 58 || h > 26.5 || (alpineDepth > 10 && h > 15.5)) {
       return { biome: 'alpine_crag', aridity, prairie };
     }
     if (aridity > 0.44 || prairie > 0.44) {
       // Callers reject sites with aridity > 0.44 || prairie > 0.44, so no slope query needed
       return { biome: prairie > 0.5 ? 'prairie' : 'deep_woods', aridity, prairie };
     }
-    if (h > 9.5) {
+    if (alpineDepth > 10 && h > 11.0) {
       const slope = this.getSlopeAt(x, z);
-      return { biome: slope > 0.23 ? 'alpine_crag' : 'rocky_ridge', aridity, prairie };
+      return { biome: slope > 0.22 ? 'alpine_crag' : 'rocky_ridge', aridity, prairie };
     }
-    if (h > 7.4 || (alpineDepth > 12 && h > 5.8)) {
+    if (h > 21.0 || (alpineDepth > -8 && h > 9.5) || (alpineDepth > 12 && h > 6.4)) {
       return { biome: 'rocky_ridge', aridity, prairie };
     }
     const slope = this.getSlopeAt(x, z);
-    if (slope > 0.25) return { biome: 'rocky_ridge', aridity, prairie };
+    if (slope > 0.235) return { biome: 'rocky_ridge', aridity, prairie };
     if (freshDist < 5.5 && h <= this.waterLevel + 1.05) {
       return { biome: 'riverbank', aridity, prairie };
     }
     const moisture = this.computeMoisture(x, z, freshDist, aridity);
-    if (moisture > 0.65 && h < 3.6 && prairie < 0.46) {
+    if (moisture > 0.64 && h < 4.8 && prairie < 0.46) {
       return { biome: 'moss_hollow', aridity, prairie };
     }
     const fertility = this.computeFertility(x, z, h, moisture, aridity);
-    if (fertility > 0.58 && h < 4.6 && prairie > 0.3) {
+    if (fertility > 0.56 && h < 14.5 && prairie > 0.26) {
       return { biome: 'meadow', aridity, prairie };
     }
     return { biome: 'deep_woods', aridity, prairie };
@@ -2028,25 +2165,30 @@ export class TerrainMap {
       biome = 'water';
     } else if (coastDist < 20.0 && h < this.waterLevel + 2.6) {
       biome = 'seashore';
-    } else if (aridity > 0.48 && freshDist > 3.4 && h < 19.0 && alpineDepth < 20) {
+    } else if (aridity > 0.48 && freshDist > 3.4 && h < 25.5 && alpineDepth < 20) {
       biome = 'desert';
-    } else if (h > 13.5 || alpineDepth > 58) {
+    } else if (alpineDepth > 58 || h > 26.5 || (alpineDepth > 10 && h > 15.5)) {
       biome = 'alpine_crag';
     } else {
       const slope = knownSlope ?? this.getSlopeAt(x, z);
-      if (h > 9.5 && slope > 0.23) {
+      if (alpineDepth > 10 && h > 11.0 && slope > 0.22) {
         biome = 'alpine_crag';
-      } else if (h > 7.4 || slope > 0.25 || (alpineDepth > 12 && h > 5.8)) {
+      } else if (
+        slope > 0.235 ||
+        h > 21.0 ||
+        (alpineDepth > -8 && h > 9.5) ||
+        (alpineDepth > 12 && h > 6.4)
+      ) {
         biome = 'rocky_ridge';
       } else if (freshDist < 5.5 && h <= this.waterLevel + 1.05) {
         biome = 'riverbank';
-      } else if (moisture > 0.65 && h < 3.6 && prairie < 0.46) {
+      } else if (moisture > 0.64 && h < 4.8 && prairie < 0.46) {
         biome = 'moss_hollow';
-      } else if (prairie > 0.5 && h < 5.0 && slope < 0.14) {
+      } else if (prairie > 0.5 && h < 6.0 && slope < 0.13) {
         biome = 'prairie';
       } else {
         const fertility = this.computeFertility(x, z, h, moisture, aridity);
-        biome = fertility > 0.58 && h < 4.6 && prairie > 0.3 ? 'meadow' : 'deep_woods';
+        biome = fertility > 0.56 && h < 14.5 && prairie > 0.26 ? 'meadow' : 'deep_woods';
       }
     }
 
@@ -2560,7 +2702,7 @@ export class TerrainMap {
         attempts: 1100,
         minSpacing: Math.max(44, this.size * 0.19),
         minH: 0.65,
-        maxH: 12.0,
+        maxH: 16.5,
         maxSlope: 0.16,
         minWaterDist: 5.0,
         radiusLimit: maxRadius,
@@ -2569,7 +2711,7 @@ export class TerrainMap {
         attempts: 900,
         minSpacing: Math.max(32, this.size * 0.15),
         minH: 0.45,
-        maxH: 16.0,
+        maxH: 20.0,
         maxSlope: 0.21,
         minWaterDist: 3.0,
         radiusLimit: this.playableRadius - 18,
@@ -2625,7 +2767,7 @@ export class TerrainMap {
     const minH =
       target === 'riverside_stilts' || target === 'coastal_harbor' ? 0.46 : 0.65;
     // Mountain settlements sit on the mountain edge and climbable foothill slopes, never on impassable peaks
-    const maxH = target === 'mountain_stone' ? 25.5 : 12.0;
+    const maxH = target === 'mountain_stone' ? 25.5 : 18.5;
 
     const minSpacingSq = minSpacing * minSpacing;
     let best: { x: number; z: number; score: number } | null = null;
@@ -2747,7 +2889,7 @@ export class TerrainMap {
         attempts: 300,
         minSpacing,
         minH: 0.55,
-        maxH: 15.5,
+        maxH: 19.5,
         maxSlope: 0.18,
         minWaterDist: 4.5,
       },
@@ -2755,7 +2897,7 @@ export class TerrainMap {
         attempts: 240,
         minSpacing: Math.max(36, this.size * 0.12),
         minH: 0.42,
-        maxH: 18.0,
+        maxH: 22.0,
         maxSlope: 0.22,
         minWaterDist: 3.0,
       },
@@ -2830,6 +2972,7 @@ export class TerrainMap {
     oz: number,
     types: readonly ResourceType[],
     minAmount = 1,
+    excludeId?: string | null,
   ): ResourceNode | null {
     let best: ResourceNode | null = null;
     let bestDistSq = Infinity;
@@ -2838,6 +2981,7 @@ export class TerrainMap {
       for (let i = 0; i < list.length; i++) {
         const node = list[i];
         if (node.amount < minAmount) continue;
+        if (excludeId && node.id === excludeId) continue;
         const dx = node.position.x - ox;
         const dz = node.position.z - oz;
         const d2 = dx * dx + dz * dz;
@@ -2952,8 +3096,8 @@ export class TerrainMap {
       const x = Math.cos(angle) * r;
       const z = Math.sin(angle) * r;
       const h = this.getHeightAt(x, z);
-      // Bare snow-crowned alpine peaks above treeline (24m)
-      if (h < this.waterLevel + 0.45 || h > 24.0) continue;
+      // Bare snow-crowned alpine peaks above treeline (25m)
+      if (h < this.waterLevel + 0.45 || h > 25.0) continue;
       const coastDist = this.getCoastSignedDistance(x, z);
       const isSeashore = coastDist < 20.0 && h < this.waterLevel + 2.6;
       let alpineDepth = 0;
@@ -2967,7 +3111,7 @@ export class TerrainMap {
         aridity = this.tmpAridity;
         prairie = this.tmpPrairie;
         // Skip 4x getHeightAt slope query for desert sites (always treeless)
-        if (aridity > 0.48 && freshDist > 3.4 && h < 19.0 && alpineDepth < 20) continue;
+        if (aridity > 0.48 && freshDist > 3.4 && h < 25.5 && alpineDepth < 20) continue;
       }
       const slope = this.getSlopeAt(x, z);
       if (slope > 0.28) continue;
@@ -2975,21 +3119,30 @@ export class TerrainMap {
       let biome: BiomeType;
       if (isSeashore) {
         biome = 'seashore';
-      } else if (h > 13.5 || (h > 9.5 && slope > 0.23) || alpineDepth > 58) {
+      } else if (
+        alpineDepth > 58 ||
+        h > 26.5 ||
+        (alpineDepth > 10 && (h > 15.5 || (h > 11.0 && slope > 0.22)))
+      ) {
         biome = 'alpine_crag';
-      } else if (h > 7.4 || slope > 0.25 || (alpineDepth > 12 && h > 5.8)) {
+      } else if (
+        slope > 0.235 ||
+        h > 21.0 ||
+        (alpineDepth > -8 && h > 9.5) ||
+        (alpineDepth > 12 && h > 6.4)
+      ) {
         biome = 'rocky_ridge';
       } else if (freshDist < 5.5 && h <= this.waterLevel + 1.05) {
         biome = 'riverbank';
       } else {
         const moisture = this.computeMoisture(x, z, freshDist, aridity);
-        if (moisture > 0.65 && h < 3.6 && prairie < 0.46) {
+        if (moisture > 0.64 && h < 4.8 && prairie < 0.46) {
           biome = 'moss_hollow';
-        } else if (prairie > 0.5 && h < 5.0 && slope < 0.14) {
+        } else if (prairie > 0.5 && h < 6.0 && slope < 0.13) {
           biome = 'prairie';
         } else {
           const fertility = this.computeFertility(x, z, h, moisture, aridity);
-          biome = fertility > 0.58 && h < 4.6 && prairie > 0.3 ? 'meadow' : 'deep_woods';
+          biome = fertility > 0.56 && h < 14.5 && prairie > 0.26 ? 'meadow' : 'deep_woods';
         }
       }
       if (biome === 'prairie') continue;
@@ -3079,7 +3232,7 @@ export class TerrainMap {
       const x = Math.cos(angle) * r;
       const z = Math.sin(angle) * r;
       const h = this.getHeightAt(x, z);
-      if (h < this.waterLevel + 0.25 || h > 16.5) continue;
+      if (h < this.waterLevel + 0.25 || h > 21.5) continue;
       const coastDist = this.getCoastSignedDistance(x, z);
       const isSeashore = coastDist < 20.0 && h < this.waterLevel + 2.6;
       let alpineDepth = 0;
@@ -3092,7 +3245,7 @@ export class TerrainMap {
         this.sampleAmorphousBiomesToScratch(x, z, coastDist, alpineDepth, freshDist);
         aridity = this.tmpAridity;
         prairie = this.tmpPrairie;
-        if (aridity > 0.48 && freshDist > 3.4 && h < 19.0 && alpineDepth < 20) continue;
+        if (aridity > 0.48 && freshDist > 3.4 && h < 25.5 && alpineDepth < 20) continue;
       }
       const slope = this.getSlopeAt(x, z);
       if (slope > 0.3) continue;
@@ -3100,21 +3253,30 @@ export class TerrainMap {
       let biome: BiomeType;
       if (isSeashore) {
         biome = 'seashore';
-      } else if (h > 13.5 || (h > 9.5 && slope > 0.23) || alpineDepth > 58) {
+      } else if (
+        alpineDepth > 58 ||
+        h > 26.5 ||
+        (alpineDepth > 10 && (h > 15.5 || (h > 11.0 && slope > 0.22)))
+      ) {
         biome = 'alpine_crag';
-      } else if (h > 7.4 || slope > 0.25 || (alpineDepth > 12 && h > 5.8)) {
+      } else if (
+        slope > 0.235 ||
+        h > 21.0 ||
+        (alpineDepth > -8 && h > 9.5) ||
+        (alpineDepth > 12 && h > 6.4)
+      ) {
         biome = 'rocky_ridge';
       } else if (freshDist < 5.5 && h <= this.waterLevel + 1.05) {
         biome = 'riverbank';
       } else {
         const moisture = this.computeMoisture(x, z, freshDist, aridity);
-        if (moisture > 0.65 && h < 3.6 && prairie < 0.46) {
+        if (moisture > 0.64 && h < 4.8 && prairie < 0.46) {
           biome = 'moss_hollow';
-        } else if (prairie > 0.5 && h < 5.0 && slope < 0.14) {
+        } else if (prairie > 0.5 && h < 6.0 && slope < 0.13) {
           biome = 'prairie';
         } else {
           const fertility = this.computeFertility(x, z, h, moisture, aridity);
-          biome = fertility > 0.58 && h < 4.6 && prairie > 0.3 ? 'meadow' : 'deep_woods';
+          biome = fertility > 0.56 && h < 14.5 && prairie > 0.26 ? 'meadow' : 'deep_woods';
         }
       }
       if (biome === 'prairie' && rng.chance(0.97)) continue;
@@ -3163,13 +3325,15 @@ export class TerrainMap {
       const biome = this.getBiomeAtKnownHeight(x, z, h);
       if (biome === 'water') continue;
       if (biome === 'prairie' && rng.chance(0.96)) continue;
+      const slope = this.getSlopeAt(x, z);
+      const scenicHillOutcrop = slope > 0.11 || h > 10.5;
       if (
         biome !== 'rocky_ridge' &&
         biome !== 'alpine_crag' &&
         biome !== 'desert' &&
         biome !== 'seashore' &&
         biome !== 'riverbank' &&
-        rng.chance(0.84)
+        rng.chance(scenicHillOutcrop ? 0.38 : 0.84)
       ) {
         continue;
       }
@@ -3178,6 +3342,8 @@ export class TerrainMap {
           ? rng.range(1.15, 3.4)
           : biome === 'rocky_ridge' || biome === 'desert'
             ? rng.range(0.88, 2.75)
+            : scenicHillOutcrop
+              ? rng.range(0.82, 2.25)
             : rng.range(0.55, 1.85);
 
       this.rocks.push({
@@ -3187,6 +3353,52 @@ export class TerrainMap {
         scale,
         rotation: rng.range(0, Math.PI * 2),
         variant: rng.int(0, 2),
+      });
+    }
+
+    // 4. Stratified hillside, valley-wall, coastal-headland & desert-mesa rock tor outcrops
+    //    Generated from an isolated forked RNG so tree/undergrowth/rock streams stay invariant
+    //    and both ObstacleMap (physics) and FloraRenderer (visuals) share exact coordinates.
+    const outcropRng = rng.fork();
+    const outcropRadius = Math.max(40, this.playableRadius - 12);
+    const outcropTarget = 240;
+    for (let tries = 0; tries < 6500 && this.outcrops.length < outcropTarget; tries++) {
+      const a = outcropRng.range(0, Math.PI * 2);
+      const r = Math.sqrt(outcropRng.next()) * outcropRadius;
+      const ox = Math.cos(a) * r;
+      const oz = Math.sin(a) * r;
+      const oy = this.getHeightAt(ox, oz);
+      if (oy < this.waterLevel + 1.8 || oy > 28.0) continue;
+      const slope = this.getSlopeAt(ox, oz);
+      const coastDist = this.getCoastSignedDistance(ox, oz);
+      const biome = this.getBiomeAtKnownHeight(ox, oz, oy);
+      if (biome === 'water' || biome === 'prairie' || biome === 'seashore') continue;
+      const isScenicHillWall = slope > 0.115 && slope < 0.34;
+      const isHillCrestTor = oy > 11.5 && slope > 0.045;
+      const isCoastalHeadland = coastDist > 18 && coastDist < 85 && oy > 4.2 && slope > 0.075;
+      const isDesertMesa = biome === 'desert' && oy > 5.5 && slope > 0.065;
+      if (!isScenicHillWall && !isHillCrestTor && !isCoastalHeadland && !isDesertMesa) continue;
+
+      const baseScale = outcropRng.range(1.15, 2.35);
+      const colorHex =
+        biome === 'desert'
+          ? oy > 8.5
+            ? 0xb56d45
+            : 0xc49566
+          : isCoastalHeadland
+            ? 0xa8a395
+            : biome === 'alpine_crag' || biome === 'rocky_ridge'
+              ? 0x7c848a
+              : 0x899482;
+      this.outcrops.push({
+        x: ox,
+        y: oy - 0.38 * baseScale,
+        z: oz,
+        rotY: outcropRng.range(0, Math.PI * 2),
+        sx: baseScale * outcropRng.range(0.88, 1.32),
+        sy: baseScale * outcropRng.range(0.68, 1.18),
+        sz: baseScale * outcropRng.range(0.82, 1.24),
+        colorHex,
       });
     }
   }

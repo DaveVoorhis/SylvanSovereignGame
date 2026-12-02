@@ -3,7 +3,8 @@ import type { Season } from '@core/Types';
 import { BUILDING_CATALOG } from '@simulation/settlements/BuildingCatalog';
 import { isPointNearBridge } from '@simulation/terrain/Bridge';
 import { evaluateMushroomVisualState } from '@simulation/terrain/MushroomSystem';
-import type { TreeSpot } from '@simulation/terrain/TerrainMap';
+import { isOutcropCleared, isRockClearedByBridge } from '@simulation/terrain/ObstacleMap';
+import type { OutcropSpot, PropSpot, TreeSpot } from '@simulation/terrain/TerrainMap';
 import type { WorldState } from '@simulation/WorldState';
 import {
   computeDeciduousPhenology,
@@ -18,6 +19,8 @@ import {
   createCragSpireGeo,
   createCurvedBirchTrunkGeo,
   createCurvedGrassTuftGeo,
+  createDesertScrubGeo,
+  createFallenLogGeo,
   createFernRosetteGeo,
   createGnarledOakTrunkGeo,
   createHorizonBroadleafGeo,
@@ -26,6 +29,7 @@ import {
   createLotusBloomGeo,
   createMossyBoulderGeo,
   createOakCanopyGeo,
+  createStratifiedOutcropGeo,
   createToadstoolClusterGeo,
   createWildflowerClusterGeo,
   mergePartGeometries,
@@ -59,6 +63,21 @@ interface ClearableTreeGroup {
   readonly cleared: Uint8Array;
   readonly savedTrunks: Map<number, THREE.Matrix4>;
   readonly savedCrowns: Map<number, THREE.Matrix4>;
+}
+
+interface ClearableRockGroup {
+  readonly spots: PropSpot[];
+  readonly mesh: THREE.InstancedMesh;
+  readonly cleared: Uint8Array;
+  readonly savedMain: Map<number, THREE.Matrix4>;
+  readonly savedCompanion: Map<number, THREE.Matrix4>;
+}
+
+interface ClearableOutcropGroup {
+  readonly spots: OutcropSpot[];
+  readonly mesh: THREE.InstancedMesh;
+  readonly cleared: Uint8Array;
+  readonly saved: Map<number, THREE.Matrix4>;
 }
 
 function partitionByGrid<T>(
@@ -662,6 +681,8 @@ export class FloraRenderer {
   private readonly deciduousTreeAnchors: DeciduousTreeAnchor[] = [];
   private readonly fallingLeafSystem: FallingLeafSystem | null = null;
   private readonly clearableTreeGroups: ClearableTreeGroup[] = [];
+  private readonly clearableRockGroups: ClearableRockGroup[] = [];
+  private readonly clearableOutcropGroups: ClearableOutcropGroup[] = [];
   private readonly zeroMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
   private readonly proceduralPineChunks: ProceduralPineForestResult[] = [];
   private readonly foliageMats: THREE.MeshStandardMaterial[];
@@ -918,8 +939,10 @@ export class FloraRenderer {
           const tiltX = ((i * 19) % 11 - 5) * 0.008;
           const tiltZ = ((i * 31) % 11 - 5) * 0.008;
           const widthVar = 0.92 + ((i * 13) % 7) * 0.03;
+          const slope = world.terrain.getSlopeAt(t.x, t.z);
+          const slopeSink = Math.min(0.45, Math.max(0, slope - 0.35) * 0.55);
 
-          dummy.position.set(t.x, t.y - 0.14, t.z);
+          dummy.position.set(t.x, t.y - 0.14 - slopeSink, t.z);
           dummy.rotation.set(tiltX, t.rotation, tiltZ);
           dummy.scale.set(t.scale * widthVar, t.scale, t.scale * widthVar);
           dummy.updateMatrix();
@@ -966,6 +989,7 @@ export class FloraRenderer {
           pineBarkMat,
           this.pineFoliageMat,
           pineDepthMat,
+          (x, z) => Math.min(world.terrain.getHeightAt(x, z), world.terrain.getRenderedSurfaceHeightAt(x, z)),
         );
         for (const frondMesh of pineResult.frondMeshes) {
           finalizeInstancedBounds(frondMesh, 1.8);
@@ -998,7 +1022,9 @@ export class FloraRenderer {
           const { spot: t, origIdx: i } = chunk[ci];
           chunkSpots[ci] = t;
           const lean = ((i * 13) % 9 - 4) * 0.012;
-          dummy.position.set(t.x, t.y - 0.14, t.z);
+          const slope = world.terrain.getSlopeAt(t.x, t.z);
+          const slopeSink = Math.min(0.4, Math.max(0, slope - 0.35) * 0.5);
+          dummy.position.set(t.x, t.y - 0.14 - slopeSink, t.z);
           dummy.rotation.set(lean, t.rotation, -lean * 0.8);
           dummy.scale.setScalar(t.scale);
           dummy.updateMatrix();
@@ -1106,6 +1132,13 @@ export class FloraRenderer {
           }
           finalizeInstancedBounds(rocks, 0.25);
           this.group.add(rocks);
+          this.clearableRockGroups.push({
+            spots: chunk.map((m) => m.spot),
+            mesh: rocks,
+            cleared: new Uint8Array(chunk.length),
+            savedMain: new Map(),
+            savedCompanion: new Map(),
+          });
         }
       }
 
@@ -1168,6 +1201,13 @@ export class FloraRenderer {
           }
           finalizeInstancedBounds(crags, 0.35);
           this.group.add(crags);
+          this.clearableRockGroups.push({
+            spots: chunk.map((c) => c.spot),
+            mesh: crags,
+            cleared: new Uint8Array(chunk.length),
+            savedMain: new Map(),
+            savedCompanion: new Map(),
+          });
         }
       }
     }
@@ -1268,10 +1308,10 @@ export class FloraRenderer {
       this.group.add(this.mushroomStemMesh, this.mushroomCapMesh);
     }
 
-    // 6. Natural Meadow Wildflower Clusters
+    // 6. Clustered Scenic Wildflower Drifts & Highland Heather Patches
     const circularRadius = world.terrain.halfSize + 8;
     {
-      const flowerCount = 1350;
+      const flowerCount = 2250;
       const { stems, petals, centers } = createWildflowerClusterGeo();
       const fStemMat = new THREE.MeshStandardMaterial({ color: 0x456332, roughness: 0.86 });
       const fPetalMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.62 });
@@ -1283,15 +1323,18 @@ export class FloraRenderer {
 
       // Authentic wildflower colors (oxeye daisy, buttercup, red clover, cornflower, wild violet, yarrow)
       const petalColors = [0xefeae0, 0xe6c453, 0xd89aa8, 0x8ba8d6, 0xb89ac9, 0xe4b289];
+      // Highland heather & upland bellflower palette for elevated hillslopes & ridges
+      const heatherColors = [0xa87cb2, 0xc28ea8, 0x9375a6, 0xd4b6c9, 0xb885a4];
       let placed = 0;
       const flowers: Array<{ x: number; y: number; z: number; rot: number; scale: number; colorHex: number }> = [];
-      for (let tries = 0; tries < flowerCount * 6 && placed < flowerCount; tries++) {
+      const driftCount = 155;
+      for (let d = 0; d < driftCount * 4 && placed < flowerCount; d++) {
         const a = rng.range(0, Math.PI * 2);
         const r = Math.sqrt(rng.next()) * circularRadius;
         const fx = Math.cos(a) * r;
         const fz = Math.sin(a) * r;
         const fy = world.terrain.getHeightAt(fx, fz);
-        if (fy < world.terrain.waterLevel + 0.35 || fy > 7.2) continue;
+        if (fy < world.terrain.waterLevel + 0.35 || fy > 18.0) continue;
         const biome = world.terrain.getBiomeAtKnownHeight(fx, fz, fy);
         if (
           biome === 'water' ||
@@ -1303,17 +1346,39 @@ export class FloraRenderer {
           continue;
         }
 
-        const rot = rng.range(0, Math.PI * 2);
-        const s = rng.range(0.82, 1.48);
-        flowers.push({
-          x: fx,
-          y: fy - 0.02,
-          z: fz,
-          rot,
-          scale: s,
-          colorHex: petalColors[placed % petalColors.length],
-        });
-        placed++;
+        const isUpland = fy > 9.5 && biome !== 'prairie';
+        const palette = isUpland ? heatherColors : petalColors;
+        const primaryColor = palette[d % palette.length];
+        const secondaryColor = palette[(d + 2) % palette.length];
+        const clusterSize = rng.int(10, 18);
+        const driftRadius = rng.range(4.2, 10.5);
+        for (let k = 0; k < clusterSize && placed < flowerCount; k++) {
+          const ca = rng.range(0, Math.PI * 2);
+          const cr = Math.sqrt(rng.next()) * driftRadius;
+          const px = fx + Math.cos(ca) * cr;
+          const pz = fz + Math.sin(ca) * cr;
+          const py = world.terrain.getHeightAt(px, pz);
+          if (py < world.terrain.waterLevel + 0.32 || py > 18.5) continue;
+          const pBiome = world.terrain.getBiomeAtKnownHeight(px, pz, py);
+          if (
+            pBiome === 'water' ||
+            pBiome === 'desert' ||
+            pBiome === 'seashore' ||
+            pBiome === 'rocky_ridge' ||
+            pBiome === 'alpine_crag'
+          ) {
+            continue;
+          }
+          flowers.push({
+            x: px,
+            y: py - 0.02,
+            z: pz,
+            rot: rng.range(0, Math.PI * 2),
+            scale: rng.range(0.84, 1.54) * (isUpland ? 1.12 : 1.0),
+            colorHex: k % 4 === 0 ? secondaryColor : primaryColor,
+          });
+          placed++;
+        }
       }
       const flowerChunks = partitionByGrid(flowers, (f) => f.x, (f) => f.z, mapHalfExtent, 4);
       for (const chunk of flowerChunks) {
@@ -1415,11 +1480,50 @@ export class FloraRenderer {
       const cattailMat = new THREE.MeshStandardMaterial({ color: 0x4f301b, roughness: 0.94 });
       this.disposables.push(reedGeo, headGeo, reedMat, cattailMat);
 
-      const maxReeds = 360;
+      const maxReeds = 540;
       const reedInst = new THREE.InstancedMesh(reedGeo, reedMat, maxReeds);
       const cattailInst = new THREE.InstancedMesh(headGeo, cattailMat, maxReeds);
       let reedsPlaced = 0;
-      for (let tries = 0; tries < 5200 && reedsPlaced < maxReeds; tries++) {
+      const tryPlaceReed = (rx: number, rz: number): void => {
+        if (reedsPlaced >= maxReeds) return;
+        const ry = world.terrain.getHeightAt(rx, rz);
+        if (ry < world.terrain.waterLevel - 0.14 || ry > world.terrain.waterLevel + 0.38) return;
+        if (world.terrain.getCoastSignedDistance(rx, rz) < 12) return;
+        dummy.position.set(rx, ry - 0.04, rz);
+        dummy.rotation.set(0, rng.range(0, Math.PI * 2), 0);
+        dummy.scale.setScalar(rng.range(0.78, 1.42));
+        dummy.updateMatrix();
+        reedInst.setMatrixAt(reedsPlaced, dummy.matrix);
+        cattailInst.setMatrixAt(reedsPlaced, dummy.matrix);
+        reedsPlaced++;
+      };
+
+      // Targeted reed beds framing every woodland lake & pond shoreline
+      for (const pond of world.terrain.ponds) {
+        const pondReedAttempts = 36;
+        for (let k = 0; k < pondReedAttempts && reedsPlaced < maxReeds; k++) {
+          const ang = (k / pondReedAttempts) * Math.PI * 2 + rng.range(-0.12, 0.12);
+          const rad = pond.radius * rng.range(0.92, 1.18);
+          const lx = Math.cos(ang) * rad * pond.scaleX;
+          const lz = Math.sin(ang) * rad * pond.scaleZ;
+          const rx = pond.x + lx * pond.cos - lz * pond.sin;
+          const rz = pond.z + lx * pond.sin + lz * pond.cos;
+          tryPlaceReed(rx, rz);
+        }
+      }
+
+      // Targeted reed fringes along dendritic tributaries and river bends
+      for (const branch of world.terrain.riverBranches) {
+        for (let k = 0; k < 14 && reedsPlaced < maxReeds; k++) {
+          const pt = world.terrain.getRiverBranchPoint(branch.id, rng.range(0.08, 0.92));
+          if (!pt) continue;
+          const sideAng = rng.range(0, Math.PI * 2);
+          const off = rng.range(branch.endHalfWidth * 0.75, branch.startHalfWidth + 3.2);
+          tryPlaceReed(pt.x + Math.cos(sideAng) * off, pt.z + Math.sin(sideAng) * off);
+        }
+      }
+
+      for (let tries = 0; tries < 5600 && reedsPlaced < maxReeds; tries++) {
         const a = rng.range(0, Math.PI * 2);
         const r = Math.sqrt(rng.next()) * circularRadius;
         const rx = Math.cos(a) * r;
@@ -1469,7 +1573,7 @@ export class FloraRenderer {
         const gx = Math.cos(a) * r;
         const gz = Math.sin(a) * r;
         const gy = world.terrain.getHeightAt(gx, gz);
-        if (gy < world.terrain.waterLevel + 0.28 || gy > 9.5) continue;
+        if (gy < world.terrain.waterLevel + 0.28 || gy > 18.5) continue;
         const gBiome = world.terrain.getBiomeAtKnownHeight(gx, gz, gy);
         if (gBiome !== 'prairie' && gBiome !== 'meadow') continue;
 
@@ -1500,7 +1604,7 @@ export class FloraRenderer {
         const gx = Math.cos(a) * r;
         const gz = Math.sin(a) * r;
         const gy = world.terrain.getHeightAt(gx, gz);
-        if (gy < world.terrain.waterLevel + 0.25 || gy > 11.5) continue;
+        if (gy < world.terrain.waterLevel + 0.25 || gy > 19.5) continue;
         const gBiome = world.terrain.getBiomeAtKnownHeight(gx, gz, gy);
         if (gBiome === 'alpine_crag' || gBiome === 'water' || gBiome === 'desert') continue;
         if (gBiome === 'seashore' && rng.chance(0.92)) continue;
@@ -1557,6 +1661,208 @@ export class FloraRenderer {
         finalizeInstancedBounds(grass, 0.45);
         this.group.add(grass);
       }
+    }
+
+    // 9. Scenic Natural Landmarks: Stratified Hill/Cliff Tor Outcrops, Mossy Fallen Logs,
+    //    Coastal Driftwood & Desert Wadi Scrub (never encroaching on flat prairies or villages)
+    {
+      const sceneryRng = rng.fork();
+      const sceneryRockTex = textures.rock ?? textures.stone;
+      const isClearOfSettlements = (px: number, pz: number, minDist = 18): boolean => {
+        const minSq = minDist * minDist;
+        for (let s = 0; s < world.settlements.length; s++) {
+          const sc = world.settlements[s].center;
+          const dx = px - sc.x;
+          const dz = pz - sc.z;
+          if (dx * dx + dz * dz < minSq) return false;
+        }
+        for (let b = 0; b < world.bridges.length; b++) {
+          if (isPointNearBridge(world.bridges[b], px, pz, 4.0)) return false;
+        }
+        return true;
+      };
+
+      const up = new THREE.Vector3(0, 1, 0);
+      const slopeNorm = new THREE.Vector3();
+      const alignQuat = new THREE.Quaternion();
+      const spinQuat = new THREE.Quaternion();
+      const sampleNormalInto = (px: number, pz: number, tiltScale: number): THREE.Vector3 => {
+        const hL = world.terrain.getHeightAt(px - 1.2, pz);
+        const hR = world.terrain.getHeightAt(px + 1.2, pz);
+        const hD = world.terrain.getHeightAt(px, pz - 1.2);
+        const hU = world.terrain.getHeightAt(px, pz + 1.2);
+        return slopeNorm.set((hL - hR) * tiltScale, 2.4, (hD - hU) * tiltScale).normalize();
+      };
+
+      // 9a. Stratified hillside / valley-wall / coastal-headland / desert-mesa tor outcrops
+      //     Shared 1-to-1 with `world.terrain.outcrops` and `ObstacleMap` so creatures always steer around them.
+      if (world.terrain.outcrops.length > 0) {
+        const outcropGeo = createStratifiedOutcropGeo();
+        const outcropMat = new THREE.MeshStandardMaterial({
+          map: sceneryRockTex.map,
+          ...makeNormalOrBumpProps(sceneryRockTex, 1.2, 0.24),
+          roughnessMap: sceneryRockTex.roughnessMap,
+          roughness: 0.94,
+          vertexColors: true,
+        });
+        this.disposables.push(outcropGeo, outcropMat);
+
+        const outcropChunks = partitionByGrid(world.terrain.outcrops, (o) => o.x, (o) => o.z, mapHalfExtent, 4);
+        for (const chunk of outcropChunks) {
+          const mesh = new THREE.InstancedMesh(outcropGeo, outcropMat, chunk.length);
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          for (let i = 0; i < chunk.length; i++) {
+            const o = chunk[i];
+            sampleNormalInto(o.x, o.z, 0.55);
+            alignQuat.setFromUnitVectors(up, slopeNorm);
+            spinQuat.setFromAxisAngle(up, o.rotY);
+            alignQuat.multiply(spinQuat);
+            dummy.position.set(o.x, o.y, o.z);
+            dummy.quaternion.copy(alignQuat);
+            dummy.scale.set(o.sx, o.sy, o.sz);
+            dummy.updateMatrix();
+            mesh.setMatrixAt(i, dummy.matrix);
+            tint.setHex(o.colorHex);
+            mesh.setColorAt(i, tint);
+          }
+          finalizeInstancedBounds(mesh, 0.4);
+          this.group.add(mesh);
+          this.clearableOutcropGroups.push({
+            spots: chunk,
+            mesh,
+            cleared: new Uint8Array(chunk.length),
+            saved: new Map(),
+          });
+        }
+      }
+
+      // 9b. Mossy fallen woodland logs & sun-bleached coastal driftwood
+      const logGeo = createFallenLogGeo();
+      const logMat = new THREE.MeshStandardMaterial({
+        map: textures.oakBark.map,
+        ...makeNormalOrBumpProps(textures.oakBark, 0.95, 0.2),
+        roughnessMap: textures.oakBark.roughnessMap,
+        roughness: 0.95,
+        vertexColors: true,
+      });
+      this.disposables.push(logGeo, logMat);
+
+      const logs: Array<{ x: number; y: number; z: number; rotY: number; scale: number; colorHex: number }> = [];
+      let forestLogs = 0;
+      let driftLogs = 0;
+      for (let tries = 0; tries < 5200 && (forestLogs < 125 || driftLogs < 38); tries++) {
+        const a = sceneryRng.range(0, Math.PI * 2);
+        const r = Math.sqrt(sceneryRng.next()) * (circularRadius - 10);
+        const lx = Math.cos(a) * r;
+        const lz = Math.sin(a) * r;
+        const ly = world.terrain.getHeightAt(lx, lz);
+        if (ly < world.terrain.waterLevel + 0.35 || ly > 18.0) continue;
+        const slope = world.terrain.getSlopeAt(lx, lz);
+        if (slope > 0.2) continue;
+        const biome = world.terrain.getBiomeAtKnownHeight(lx, lz, ly);
+        if (forestLogs < 125 && (biome === 'deep_woods' || biome === 'moss_hollow')) {
+          if (!isClearOfSettlements(lx, lz, 18)) continue;
+          logs.push({
+            x: lx,
+            y: ly - 0.05,
+            z: lz,
+            rotY: sceneryRng.range(0, Math.PI * 2),
+            scale: sceneryRng.range(0.78, 1.36),
+            colorHex: biome === 'moss_hollow' ? 0x6f7a58 : 0x7a6852,
+          });
+          forestLogs++;
+        } else if (driftLogs < 38 && biome === 'seashore') {
+          const cd = world.terrain.getCoastSignedDistance(lx, lz);
+          if (cd < 2.2 || cd > 15.5) continue;
+          if (!isClearOfSettlements(lx, lz, 16)) continue;
+          logs.push({
+            x: lx,
+            y: ly - 0.04,
+            z: lz,
+            rotY: sceneryRng.range(0, Math.PI * 2),
+            scale: sceneryRng.range(0.72, 1.25),
+            colorHex: 0xbcb5a6,
+          });
+          driftLogs++;
+        }
+      }
+
+      const logChunks = partitionByGrid(logs, (l) => l.x, (l) => l.z, mapHalfExtent, 4);
+      for (const chunk of logChunks) {
+        const mesh = new THREE.InstancedMesh(logGeo, logMat, chunk.length);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        for (let i = 0; i < chunk.length; i++) {
+          const l = chunk[i];
+          sampleNormalInto(l.x, l.z, 0.85);
+          alignQuat.setFromUnitVectors(up, slopeNorm);
+          spinQuat.setFromAxisAngle(up, l.rotY);
+          alignQuat.multiply(spinQuat);
+          dummy.position.set(l.x, l.y, l.z);
+          dummy.quaternion.copy(alignQuat);
+          dummy.scale.setScalar(l.scale);
+          dummy.updateMatrix();
+          mesh.setMatrixAt(i, dummy.matrix);
+          tint.setHex(l.colorHex);
+          mesh.setColorAt(i, tint);
+        }
+        finalizeInstancedBounds(mesh, 0.25);
+        this.group.add(mesh);
+      }
+
+      // 9c. Arid desert wadi sagebrush & agave scrub (renderer-only; preserves zero desert undergrowth invariant)
+      const scrubGeo = createDesertScrubGeo();
+      const scrubMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.88,
+        metalness: 0.0,
+        vertexColors: true,
+      });
+      this.disposables.push(scrubGeo, scrubMat);
+
+      const scrubs: Array<{ x: number; y: number; z: number; rotY: number; scale: number; colorHex: number }> = [];
+      const scrubPalette = [0x8b9676, 0x9aa07d, 0x7f8a6e, 0xa89b72];
+      for (let tries = 0; tries < 4800 && scrubs.length < 220; tries++) {
+        const a = sceneryRng.range(0, Math.PI * 2);
+        const r = Math.sqrt(sceneryRng.next()) * (circularRadius - 10);
+        const sx = Math.cos(a) * r;
+        const sz = Math.sin(a) * r;
+        const sy = world.terrain.getHeightAt(sx, sz);
+        if (sy < world.terrain.waterLevel + 0.6 || sy > 18.0) continue;
+        if (world.terrain.getBiomeAtKnownHeight(sx, sz, sy) !== 'desert') continue;
+        if (world.terrain.getSlopeAt(sx, sz) > 0.22) continue;
+        if (!isClearOfSettlements(sx, sz, 15)) continue;
+        scrubs.push({
+          x: sx,
+          y: sy - 0.02,
+          z: sz,
+          rotY: sceneryRng.range(0, Math.PI * 2),
+          scale: sceneryRng.range(0.75, 1.48),
+          colorHex: scrubPalette[scrubs.length % scrubPalette.length],
+        });
+      }
+
+      const scrubChunks = partitionByGrid(scrubs, (s) => s.x, (s) => s.z, mapHalfExtent, 4);
+      for (const chunk of scrubChunks) {
+        const mesh = new THREE.InstancedMesh(scrubGeo, scrubMat, chunk.length);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        for (let i = 0; i < chunk.length; i++) {
+          const s = chunk[i];
+          dummy.position.set(s.x, s.y, s.z);
+          dummy.rotation.set(0, s.rotY, 0);
+          dummy.scale.setScalar(s.scale);
+          dummy.updateMatrix();
+          mesh.setMatrixAt(i, dummy.matrix);
+          tint.setHex(s.colorHex);
+          mesh.setColorAt(i, tint);
+        }
+        finalizeInstancedBounds(mesh, 0.2);
+        this.group.add(mesh);
+      }
+      dummy.quaternion.identity();
+      dummy.rotation.set(0, 0, 0);
     }
 
     scene.add(this.group);
@@ -2014,6 +2320,68 @@ export class FloraRenderer {
         }
       }
       chunk.flushCleared();
+    }
+
+    // Keep rendered boulders/crags cleared by bridges in exact 1-to-1 sync with ObstacleMap
+    for (const group of this.clearableRockGroups) {
+      let dirty = false;
+      for (let i = 0; i < group.spots.length; i++) {
+        const blocked = bridges.length > 0 && isRockClearedByBridge(group.spots[i], bridges);
+        if (blocked && !group.cleared[i]) {
+          group.cleared[i] = 1;
+          if (!group.savedMain.has(i)) {
+            const m0 = new THREE.Matrix4();
+            const m1 = new THREE.Matrix4();
+            group.mesh.getMatrixAt(i * 2, m0);
+            group.mesh.getMatrixAt(i * 2 + 1, m1);
+            group.savedMain.set(i, m0);
+            group.savedCompanion.set(i, m1);
+          }
+          group.mesh.setMatrixAt(i * 2, zeroMatrix);
+          group.mesh.setMatrixAt(i * 2 + 1, zeroMatrix);
+          dirty = true;
+        } else if (!blocked && group.cleared[i]) {
+          const m0 = group.savedMain.get(i);
+          const m1 = group.savedCompanion.get(i);
+          if (m0 && m1) {
+            group.cleared[i] = 0;
+            group.mesh.setMatrixAt(i * 2, m0);
+            group.mesh.setMatrixAt(i * 2 + 1, m1);
+            dirty = true;
+          }
+        }
+      }
+      if (dirty) {
+        group.mesh.instanceMatrix.needsUpdate = true;
+      }
+    }
+
+    // Keep rendered stratified rock outcrops cleared by villages/buildings/bridges synced with ObstacleMap
+    for (const group of this.clearableOutcropGroups) {
+      let dirty = false;
+      for (let i = 0; i < group.spots.length; i++) {
+        const blocked = isOutcropCleared(group.spots[i], settlements, bridges);
+        if (blocked && !group.cleared[i]) {
+          group.cleared[i] = 1;
+          if (!group.saved.has(i)) {
+            const m = new THREE.Matrix4();
+            group.mesh.getMatrixAt(i, m);
+            group.saved.set(i, m);
+          }
+          group.mesh.setMatrixAt(i, zeroMatrix);
+          dirty = true;
+        } else if (!blocked && group.cleared[i]) {
+          const m = group.saved.get(i);
+          if (m) {
+            group.cleared[i] = 0;
+            group.mesh.setMatrixAt(i, m);
+            dirty = true;
+          }
+        }
+      }
+      if (dirty) {
+        group.mesh.instanceMatrix.needsUpdate = true;
+      }
     }
   }
 

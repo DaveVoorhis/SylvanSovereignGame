@@ -162,6 +162,30 @@ export class Creature {
   validatedTargetZ = NaN;
   validatedObstacleVersion = -1;
 
+  /** Transient movement-loop deadlock detection & alternative-movement escape state. */
+  readonly loopTrailX = new Float64Array(8);
+  readonly loopTrailZ = new Float64Array(8);
+  loopTrailHead = 0;
+  loopTrailCount = 0;
+  loopSampleTimer = 0;
+  loopIdleTimer = 0;
+  /** Escalation level (0..5) when consecutive deadlocks occur within the same area. */
+  deadlockEscalation = 0;
+  deadlockOriginX = NaN;
+  deadlockOriginZ = NaN;
+  /** Cooldown preventing immediate re-trigger while smoothly turning onto an escape vector. */
+  deadlockGraceTimer = 0;
+  /** Active committed deadlock-escape waypoint timer. */
+  deadlockEscapeTimer = 0;
+  /** Last escape polar angle attempted (NaN if none), so retries rotate into alternative corridors. */
+  lastEscapeAngle = NaN;
+  /** Recently deadlocked target/zone temporarily avoided when selecting subsequent activities. */
+  avoidTargetId: string | null = null;
+  avoidTargetTimer = 0;
+  avoidZoneX = NaN;
+  avoidZoneZ = NaN;
+  avoidZoneTimer = 0;
+
   /** Transient locomotion smoothing state (velocity, gait intensity & angular momentum). */
   currentSpeed = 0;
   moveIntensity = 0;
@@ -346,6 +370,24 @@ export class Creature {
     this.navLoopCount = 0;
     this.detourSign = 0;
     this.detourTimer = 0;
+  }
+
+  /** Clears the sliding spatial breadcrumb trail used to detect movement-loop deadlocks. */
+  resetLoopTrail(): void {
+    this.loopTrailHead = 0;
+    this.loopTrailCount = 0;
+    this.loopSampleTimer = 0;
+    this.loopIdleTimer = 0;
+  }
+
+  /** Clears all transient deadlock escalation & trail telemetry after genuine breakout or shelter. */
+  resetDeadlockState(): void {
+    this.resetLoopTrail();
+    this.deadlockEscalation = 0;
+    this.deadlockOriginX = NaN;
+    this.deadlockOriginZ = NaN;
+    this.deadlockEscapeTimer = 0;
+    this.lastEscapeAngle = NaN;
   }
 
   get position2D(): Vec2 {

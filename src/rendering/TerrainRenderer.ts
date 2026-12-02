@@ -25,7 +25,7 @@ function enhanceTerrainMaterial(
   mat: THREE.MeshStandardMaterial,
   uniforms: TerrainShaderUniforms,
 ): void {
-  mat.customProgramCacheKey = () => 'forest-realistic-terrain-v4';
+  mat.customProgramCacheKey = () => 'forest-realistic-terrain-v5';
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uWaterLevel = uniforms.uWaterLevel;
     shader.uniforms.uRainWetness = uniforms.uRainWetness;
@@ -106,11 +106,12 @@ function enhanceTerrainMaterial(
         // 1. Multi-scale macro organic soil/foliage variation (breaks any visible tiling)
         float macroA = tFbm(vTerrainWorldPos.xz * 0.022);
         float macroB = tNoise2(vTerrainWorldPos.xz * 0.11);
-        float macroVar = mix(0.86, 1.13, macroA * 0.68 + macroB * 0.32);
+        float macroC = tNoise2(vTerrainWorldPos.xz * 0.0085 + vec2(9.2, -5.7));
+        float macroVar = mix(0.85, 1.14, macroA * 0.56 + macroB * 0.26 + macroC * 0.18);
         diffuseColor.rgb *= macroVar;
 
         // 2. Triplanar cliff rock strata detail on steep slopes (eliminates stretched cliff UVs)
-        float cliffFactor = smoothstep(0.14, 0.38, tSlope);
+        float cliffFactor = smoothstep(0.11, 0.34, tSlope);
         if (cliffFactor > 0.01) {
           vec3 blendW = pow(abs(tN), vec3(4.0));
           blendW /= max(blendW.x + blendW.y + blendW.z, 0.0001);
@@ -125,12 +126,20 @@ function enhanceTerrainMaterial(
             float strata = sin(vTerrainWorldPos.y * 2.4 + macroB * 3.5) * 0.12 + 0.52;
             triRock = vec3(strata);
           }
-          float strataBand = 0.86 + 0.24 * tNoise2(vec2(vTerrainWorldPos.y * 1.15, macroA * 4.0));
-          diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * (0.48 + triRock * 0.92) * strataBand, cliffFactor * 0.85);
+          float fineStrata = 0.88 + 0.22 * sin(vTerrainWorldPos.y * 2.15 + macroA * 4.2);
+          float strataBand = (0.84 + 0.26 * tNoise2(vec2(vTerrainWorldPos.y * 1.15, macroA * 4.0))) * mix(1.0, fineStrata, 0.45);
+          diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * (0.46 + triRock * 0.96) * strataBand, cliffFactor * 0.88);
         }
 
-        // 3. Shoreline capillary wetness + rain darkening (porous earth darkens when wet)
+        // 2b. Subtle topographic elevation warmth on sunlit hillcrests vs cool shaded valley floors
         float aboveWater = vTerrainWorldPos.y - uWaterLevel;
+        float crestWarm = smoothstep(7.5, 20.5, aboveWater) * (1.0 - smoothstep(23.0, 32.0, aboveWater)) * (1.0 - uWinter * 0.78);
+        float valleyCool = (1.0 - smoothstep(0.4, 4.4, aboveWater)) * smoothstep(-0.1, 0.55, aboveWater) * (1.0 - uWinter * 0.72);
+        diffuseColor.rgb *= mix(vec3(1.0), vec3(1.06, 1.03, 0.94), crestWarm * 0.55);
+        diffuseColor.rgb *= mix(vec3(1.0), vec3(0.92, 0.98, 0.96), valleyCool * 0.48);
+        diffuseColor.rgb *= (1.0 - smoothstep(0.08, 0.36, tSlope) * 0.11);
+
+        // 3. Shoreline capillary wetness + rain darkening (porous earth darkens when wet)
         float shoreWet = (1.0 - smoothstep(-0.05, 0.48, aboveWater)) * smoothstep(-1.4, -0.1, aboveWater);
         float totalWet = clamp(max(shoreWet, uRainWetness * (1.0 - uWinter * 0.85) * 0.72), 0.0, 1.0);
         diffuseColor.rgb *= mix(1.0, 0.64, totalWet);
@@ -321,13 +330,34 @@ export class TerrainRenderer {
     const wetSandTint = new THREE.Color(0x9b865f);
 
     const cliffGranite = new THREE.Color(0x52565a);
+    const coastalBluffStone = new THREE.Color(season === 'winter' ? 0x999fa4 : 0x8a8474);
     const darkCragFace = new THREE.Color(0x3b4046);
     const cliffSandstone = new THREE.Color(0xa66945);
+    const mesaTerracotta = new THREE.Color(season === 'winter' ? 0x9e7d68 : 0x9c5534);
     const desertCrestTint = new THREE.Color(season === 'winter' ? 0xd4c7ad : 0xdcc796);
     const desertShadowTint = new THREE.Color(season === 'winter' ? 0xae9c7f : 0xb88b57);
     const snowCapColor = new THREE.Color(0xe5ecf0);
     const alpineRockColor = new THREE.Color(season === 'winter' ? 0xa3b0b8 : 0x61676d);
     const deepMossPatch = new THREE.Color(season === 'winter' ? 0x8696a1 : 0x264724);
+    const valleyLushTint = new THREE.Color(
+      season === 'winter'
+        ? 0x7e909c
+        : season === 'autumn'
+          ? 0x565a30
+          : 0x27542b,
+    );
+    const uplandHeatherTint = new THREE.Color(
+      season === 'spring'
+        ? 0x67793f
+        : season === 'summer'
+          ? 0x6a6e3e
+          : season === 'autumn'
+            ? 0x8f5b35
+            : 0xc8d4dc,
+    );
+    const heatherBloomPatch = new THREE.Color(
+      season === 'autumn' ? 0x7e4e4a : season === 'winter' ? 0xbcc8d2 : 0x6c5968,
+    );
 
     const distantForestTint = new THREE.Color(
       season === 'winter'
@@ -431,7 +461,7 @@ export class TerrainRenderer {
         if (season !== 'winter') {
           const benchMoss =
             (1 - THREE.MathUtils.smoothstep(slope, 0.08, 0.24)) *
-            (1 - THREE.MathUtils.smoothstep(y, 8.0, 14.0));
+            (1 - THREE.MathUtils.smoothstep(y, 13.0, 23.0));
           if (benchMoss > 0) {
             c.lerp(deepMossPatch, benchMoss * 0.42);
           }
@@ -439,8 +469,15 @@ export class TerrainRenderer {
       } else if (biome === 'desert') {
         c.setHex(desertHex);
         const ripple = 0.5 + 0.5 * Math.sin(x * 0.095 + z * 0.082 + y * 1.45);
-        const crestMix = THREE.MathUtils.smoothstep(y, 2.8, 6.2) * 0.48 + ripple * 0.16;
+        const crestMix = THREE.MathUtils.smoothstep(y, 3.2, 13.5) * 0.48 + ripple * 0.16;
         c.lerp(desertCrestTint, THREE.MathUtils.clamp(crestMix, 0, 0.52));
+        // Layered red-ochre sandstone strata on elevated stepped desert mesas
+        if (y > 6.5) {
+          const mesaBand =
+            THREE.MathUtils.smoothstep(y, 6.5, 13.5) *
+            (0.45 + 0.55 * (0.5 + 0.5 * Math.sin(y * 1.45 + x * 0.02)));
+          c.lerp(mesaTerracotta, mesaBand * 0.44);
+        }
         const slipMix = THREE.MathUtils.smoothstep(slope, 0.03, 0.14);
         if (slipMix > 0) {
           c.lerp(desertShadowTint, slipMix * 0.36);
@@ -455,22 +492,47 @@ export class TerrainRenderer {
         c.setHex(mossHex);
       } else if (biome === 'meadow') {
         c.setHex(meadowHex);
+        // Cool lush valley bottoms vs sunlit golden-olive highland meadow crests
+        const valleyMix = 1.0 - THREE.MathUtils.smoothstep(y, 1.2, 5.2);
+        if (valleyMix > 0) c.lerp(valleyLushTint, valleyMix * 0.34);
+        const crestMix = THREE.MathUtils.smoothstep(y, 8.0, 18.5);
+        if (crestMix > 0) {
+          c.lerp(uplandHeatherTint, crestMix * 0.42);
+          const patch =
+            0.5 + 0.5 * Math.sin(x * 0.055 - z * 0.048) * Math.cos(x * 0.031 + z * 0.062);
+          if (patch > 0.62 && season !== 'winter') {
+            c.lerp(heatherBloomPatch, crestMix * (patch - 0.62) * 0.95);
+          }
+        }
       } else {
         c.setHex(woodsHex);
         if (season !== 'winter') {
           const dapple = 0.5 + 0.5 * Math.sin(x * 0.065 + z * 0.052) * Math.cos(x * 0.041 - z * 0.071);
           c.lerp(deepMossPatch, dapple * 0.40);
         }
+        const valleyMix = 1.0 - THREE.MathUtils.smoothstep(y, 1.0, 4.8);
+        if (valleyMix > 0) c.lerp(valleyLushTint, valleyMix * 0.32);
+        const crestMix = THREE.MathUtils.smoothstep(y, 9.5, 20.5);
+        if (crestMix > 0) {
+          c.lerp(uplandHeatherTint, crestMix * 0.38);
+        }
       }
 
-      // Expose sculpted cliff stone on steep hillsides, crag walls & desert mesa rims
+      // Expose sculpted cliff stone on steep hillsides, coastal headlands, crag walls & desert mesa rims
       if (biome !== 'water') {
-        const cliffMix = THREE.MathUtils.smoothstep(slope, 0.15, 0.35);
+        const cliffMix = THREE.MathUtils.smoothstep(slope, 0.11, 0.3);
         if (cliffMix > 0) {
-          c.lerp(
-            biome === 'desert' ? cliffSandstone : biome === 'alpine_crag' ? darkCragFace : cliffGranite,
-            cliffMix * (biome === 'desert' ? 0.78 : 0.72),
-          );
+          const rockColor =
+            biome === 'desert'
+              ? y > 7.5
+                ? mesaTerracotta
+                : cliffSandstone
+              : biome === 'alpine_crag'
+                ? darkCragFace
+                : coastDist < 68 && y > 3.0
+                  ? coastalBluffStone
+                  : cliffGranite;
+          c.lerp(rockColor, cliffMix * (biome === 'desert' ? 0.82 : 0.74));
         }
       }
 
@@ -498,7 +560,7 @@ export class TerrainRenderer {
         c.lerp(snowCapColor, peakSnow * 0.88);
       }
 
-      const shade = THREE.MathUtils.clamp(0.9 + Math.min(y, 35) * 0.0042, 0.82, 1.06);
+      const shade = THREE.MathUtils.clamp(0.87 + Math.min(y, 32) * 0.0062, 0.8, 1.08);
       c.multiplyScalar(shade);
       colAttr.setXYZ(i, c.r, c.g, c.b);
     }

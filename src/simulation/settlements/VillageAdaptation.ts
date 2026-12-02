@@ -400,7 +400,7 @@ export function resolveVillageAdaptation(
   if (biome === 'desert') {
     return 'desert_oasis';
   }
-  if (biome === 'alpine_crag' || biome === 'rocky_ridge' || elevation > 6.2) {
+  if (biome === 'alpine_crag' || biome === 'rocky_ridge' || elevation > 17.5) {
     return 'mountain_stone';
   }
   if (biome === 'riverbank' || biome === 'moss_hollow' || (waterDist < 10.5 && moisture > 0.56)) {

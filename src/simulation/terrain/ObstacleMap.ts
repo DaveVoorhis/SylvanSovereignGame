@@ -1,8 +1,8 @@
-import type { BuildingType, HabitatScar, VillageAdaptationId } from '@core/Types';
+import type { BiomeType, BuildingType, HabitatScar, VillageAdaptationId } from '@core/Types';
 import { BUILDING_CATALOG } from '@simulation/settlements/BuildingCatalog';
 import type { Settlement } from '@simulation/settlements/Settlement';
 import { isPointNearBridge, type BridgeInstance } from './Bridge';
-import type { PropSpot, TerrainMap, TreeSpot } from './TerrainMap';
+import type { OutcropSpot, PropSpot, TerrainMap, TreeSpot } from './TerrainMap';
 
 /** Minimum horizontal clearance from every settlement's central hearth firepit (stone ring outer edge ≈ 0.90m). */
 export const HEARTH_FIRE_KEEP_OUT_RADIUS = 1.65;
@@ -42,9 +42,113 @@ export function getTreeTrunkRadius(tree: TreeSpot): number {
   return base * tree.scale;
 }
 
-/** Solid boulder collision radius matching FloraRenderer's mossy boulders. */
-export function getRockCollisionRadius(rock: PropSpot): number {
-  return 1.24 * rock.scale;
+/**
+ * Solid rock collision radius matched to FloraRenderer's biome-specific boulder & crag meshes
+ * (`createMossyBoulderGeo` max radius ≈ 1.03; `createCragSpireGeo` above-ground radius ≈ 1.06).
+ */
+export function getRockCollisionRadius(rock: PropSpot, biome?: BiomeType): number {
+  if (biome === 'desert') return 1.5 * rock.scale;
+  if (biome === 'rocky_ridge') return 1.3 * rock.scale;
+  if (biome === 'alpine_crag') return 1.26 * rock.scale;
+  return 1.28 * rock.scale;
+}
+
+/** Vertical collision height of a rock or crag spire so low-flying birds clear tall formations. */
+export function getRockCollisionHeight(rock: PropSpot, biome?: BiomeType): number {
+  if (biome === 'alpine_crag') {
+    return (1.65 + (rock.variant % 3) * 0.45) * 1.53 * rock.scale;
+  }
+  if (biome === 'rocky_ridge') {
+    return (1.15 + (rock.variant % 3) * 0.3) * 1.53 * rock.scale;
+  }
+  if (biome === 'desert') {
+    return (0.82 + (rock.variant % 3) * 0.26) * 1.53 * rock.scale;
+  }
+  return 0.95 * rock.scale;
+}
+
+/** Exact companion boulder / crag lobe rendered beside each `TerrainMap.rocks` entry. */
+export function getRockCompanionSpec(
+  rock: PropSpot,
+  biome: BiomeType,
+): { x: number; z: number; radius: number; height: number } {
+  const isCrag = biome === 'alpine_crag' || biome === 'rocky_ridge' || biome === 'desert';
+  if (isCrag) {
+    return {
+      x: rock.x + Math.cos(rock.rotation + 0.9) * rock.scale * 0.68,
+      z: rock.z + Math.sin(rock.rotation + 0.9) * rock.scale * 0.68,
+      radius: 0.66 * rock.scale,
+      height: (biome === 'alpine_crag' ? 1.4 : 0.72) * rock.scale,
+    };
+  }
+  return {
+    x: rock.x + Math.cos(rock.rotation) * rock.scale * 0.65,
+    z: rock.z + Math.sin(rock.rotation) * rock.scale * 0.65,
+    radius: 0.5 * rock.scale,
+    height: 0.45 * rock.scale,
+  };
+}
+
+/**
+ * Three tight overlapping circles covering a rotated `createStratifiedOutcropGeo` rock formation
+ * (central bedrock shelf, uphill stratum shoulder, and flanking talus lobe) with zero gaps.
+ */
+export function getOutcropCollisionCircles(
+  outcrop: OutcropSpot,
+): ReadonlyArray<{ x: number; z: number; radius: number; height: number }> {
+  const cosY = Math.cos(outcrop.rotY);
+  const sinY = Math.sin(outcrop.rotY);
+  const height = 1.38 * outcrop.sy;
+  const toWorld = (lx: number, lz: number) => ({
+    x: outcrop.x + lx * cosY + lz * sinY,
+    z: outcrop.z - lx * sinY + lz * cosY,
+  });
+  const left = toWorld(-0.78 * outcrop.sx, 0.05 * outcrop.sz);
+  const right = toWorld(0.82 * outcrop.sx, -0.22 * outcrop.sz);
+  return [
+    { x: outcrop.x, z: outcrop.z, radius: Math.max(1.3 * outcrop.sz, 1.15 * outcrop.sx), height },
+    { x: left.x, z: left.z, radius: Math.max(1.02 * outcrop.sx, 0.92 * outcrop.sz), height },
+    { x: right.x, z: right.z, radius: Math.max(0.86 * outcrop.sx, 0.84 * outcrop.sz), height },
+  ];
+}
+
+/** Shared predicate determining whether a rock spot is cleared to keep bridges unobstructed. */
+export function isRockClearedByBridge(
+  rock: PropSpot,
+  bridges: readonly BridgeInstance[],
+): boolean {
+  const margin = Math.max(1.3, rock.scale * 1.35 + 0.5);
+  for (let i = 0; i < bridges.length; i++) {
+    if (isPointNearBridge(bridges[i], rock.x, rock.z, margin)) return true;
+  }
+  return false;
+}
+
+/** Shared predicate keeping scenic stratified rock outcrops clear of villages, buildings, and bridges. */
+export function isOutcropCleared(
+  outcrop: OutcropSpot,
+  settlements: readonly Settlement[],
+  bridges: readonly BridgeInstance[],
+): boolean {
+  const reach = Math.max(outcrop.sx, outcrop.sz) * 2.0;
+  for (let s = 0; s < settlements.length; s++) {
+    const settlement = settlements[s];
+    const dx = outcrop.x - settlement.center.x;
+    const dz = outcrop.z - settlement.center.z;
+    if (dx * dx + dz * dz < 22 * 22) return true;
+    for (let j = 0; j < settlement.buildings.length; j++) {
+      const b = settlement.buildings[j];
+      const minClear = BUILDING_CATALOG[b.type].footprintRadius + reach + 1.5;
+      const bdx = outcrop.x - b.position.x;
+      const bdz = outcrop.z - b.position.z;
+      if (bdx * bdx + bdz * bdz < minClear * minClear) return true;
+    }
+  }
+  const bridgeClear = 4.0 + reach * 0.9;
+  for (let i = 0; i < bridges.length; i++) {
+    if (isPointNearBridge(bridges[i], outcrop.x, outcrop.z, bridgeClear)) return true;
+  }
+  return false;
 }
 
 /** Solid berry-bush collision radius matching FloraRenderer's plump berry bushes. */
@@ -71,7 +175,8 @@ export class ObstacleMap {
   // Cached static flora obstacle objects per TerrainMap to avoid reallocating ~4k objects on every build
   private cachedTerrain: TerrainMap | null = null;
   private cachedTreeObs: SolidObstacle[] = [];
-  private cachedRockObs: SolidObstacle[] = [];
+  private cachedRockObs: Array<{ rock: PropSpot; main: SolidObstacle; companion: SolidObstacle }> = [];
+  private cachedOutcropObs: Array<{ outcrop: OutcropSpot; circles: SolidObstacle[] }> = [];
   private cachedBushObs: SolidObstacle[] = [];
 
   /** Zero-allocation scratch output populated by resolveCollisionsInto / pushPointOutsideObstaclesInto. */
@@ -133,7 +238,7 @@ export class ObstacleMap {
     }
     this.allObstacles.length = 0;
 
-    if (this.cachedTerrain !== terrain) {
+    if (this.cachedTerrain !== terrain || this.cachedRockObs.length !== terrain.rocks.length) {
       this.cachedTerrain = terrain;
       let staticId = 1_000_000;
       this.cachedTreeObs = terrain.trees.map((tree) => ({
@@ -146,15 +251,45 @@ export class ObstacleMap {
         kind: 'tree' as const,
         _stamp: 0,
       }));
-      this.cachedRockObs = terrain.rocks.map((rock) => ({
-        id: staticId++,
-        x: rock.x,
-        z: rock.z,
-        radius: getRockCollisionRadius(rock),
-        minTotalRadius: 0,
-        height: 0.95 * rock.scale,
-        kind: 'rock' as const,
-        _stamp: 0,
+      this.cachedRockObs = terrain.rocks.map((rock) => {
+        const biome = terrain.getBiomeAtKnownHeight(rock.x, rock.z, rock.y);
+        const companion = getRockCompanionSpec(rock, biome);
+        return {
+          rock,
+          main: {
+            id: staticId++,
+            x: rock.x,
+            z: rock.z,
+            radius: getRockCollisionRadius(rock, biome),
+            minTotalRadius: 0,
+            height: getRockCollisionHeight(rock, biome),
+            kind: 'rock' as const,
+            _stamp: 0,
+          },
+          companion: {
+            id: staticId++,
+            x: companion.x,
+            z: companion.z,
+            radius: companion.radius,
+            minTotalRadius: 0,
+            height: companion.height,
+            kind: 'rock' as const,
+            _stamp: 0,
+          },
+        };
+      });
+      this.cachedOutcropObs = terrain.outcrops.map((outcrop) => ({
+        outcrop,
+        circles: getOutcropCollisionCircles(outcrop).map((circle) => ({
+          id: staticId++,
+          x: circle.x,
+          z: circle.z,
+          radius: circle.radius,
+          minTotalRadius: 0,
+          height: circle.height,
+          kind: 'rock' as const,
+          _stamp: 0,
+        })),
       }));
       this.cachedBushObs = [];
       for (let i = 0; i < terrain.undergrowth.length; i++) {
@@ -309,11 +444,22 @@ export class ObstacleMap {
       insertObstacle(treeObs);
     }
 
-    // 4. Mossy boulders & forest rocks
+    // 4. Mossy boulders, crag spires & companion stones
     for (let rIdx = 0; rIdx < this.cachedRockObs.length; rIdx++) {
-      const rockObs = this.cachedRockObs[rIdx];
-      if (bridges.length > 0 && overlapsBridge(rockObs.x, rockObs.z, 1.3)) continue;
-      insertObstacle(rockObs);
+      const entry = this.cachedRockObs[rIdx];
+      if (bridges.length > 0 && isRockClearedByBridge(entry.rock, bridges)) continue;
+      insertObstacle(entry.main);
+      insertObstacle(entry.companion);
+    }
+
+    // 4b. Stratified hillside, cliff-wall, coastal-headland & desert-mesa rock outcrops
+    for (let oIdx = 0; oIdx < this.cachedOutcropObs.length; oIdx++) {
+      const entry = this.cachedOutcropObs[oIdx];
+      if (isOutcropCleared(entry.outcrop, settlements, bridges)) continue;
+      const circles = entry.circles;
+      for (let cIdx = 0; cIdx < circles.length; cIdx++) {
+        insertObstacle(circles[cIdx]);
+      }
     }
 
     // 5. Plump berry bushes (undergrowth variant === 1; low ferns & toadstools remain walkable)
@@ -385,7 +531,7 @@ export class ObstacleMap {
     let px = x;
     let pz = z;
 
-    for (let pass = 0; pass < 3; pass++) {
+    for (let pass = 0; pass < 5; pass++) {
       this.queryNearby(px, pz, 4.8 + extraMargin, this.scratch);
       let moved = false;
 
@@ -467,7 +613,7 @@ export class ObstacleMap {
     let pz = z;
     let collided = false;
 
-    for (let pass = 0; pass < 3; pass++) {
+    for (let pass = 0; pass < 5; pass++) {
       this.queryNearby(px, pz, 4.5, this.scratch);
       let moved = false;
 

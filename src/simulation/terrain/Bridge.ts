@@ -7,11 +7,11 @@ export interface BridgeInstance {
   /** Dry home-side riverbank abutment coordinates */
   readonly startX: number;
   readonly startZ: number;
-  readonly startY: number;
+  startY: number;
   /** Opposite dry riverbank abutment coordinates */
   readonly endX: number;
   readonly endZ: number;
-  readonly endY: number;
+  endY: number;
   /** Midpoint over the waterway */
   readonly centerX: number;
   readonly centerZ: number;

@@ -135,12 +135,85 @@ interface StagedPart {
   readonly revealAt: number;
 }
 
+interface BuildingFootprintExtra {
+  readonly shape: 'circle' | 'box';
+  readonly x: number;
+  readonly z: number;
+  /** For circle: top radius; for box: full width X */
+  readonly width: number;
+  /** For circle: radial segments; for box: full depth Z */
+  readonly depth: number;
+}
+
+interface BuildingFootprintSpec {
+  readonly shape: 'circle' | 'box';
+  /** For circle: top radius; for box: full width X */
+  readonly width: number;
+  /** For circle: radial segments; for box: full depth Z */
+  readonly depth: number;
+  readonly offsetZ?: number;
+  readonly extras?: readonly BuildingFootprintExtra[];
+}
+
+/**
+ * Exact architectural base footprints for every dryland building type so extendable
+ * hillside foundations hug each structure snugly without overhanging corners or gaps.
+ */
+const BUILDING_FOOTPRINT_SPECS: Partial<Record<BuildingType, BuildingFootprintSpec>> = {
+  burrow_cottage: {
+    shape: 'circle',
+    width: 1.74,
+    depth: 20,
+    extras: [{ shape: 'circle', x: 0, z: 1.84, width: 0.76, depth: 14 }],
+  },
+  timber_house: { shape: 'box', width: 2.72, depth: 2.32 },
+  granary: { shape: 'circle', width: 1.68, depth: 16 },
+  market_stall: { shape: 'box', width: 2.84, depth: 1.58 },
+  bakery: {
+    shape: 'box',
+    width: 2.86,
+    depth: 2.84,
+    offsetZ: 0.16,
+    extras: [{ shape: 'circle', x: 1.55, z: -0.08, width: 0.98, depth: 14 }],
+  },
+  tavern: { shape: 'box', width: 3.82, depth: 3.32, offsetZ: 0.14 },
+  workshop: { shape: 'box', width: 2.84, depth: 2.82, offsetZ: 0.18 },
+  windmill: {
+    shape: 'circle',
+    width: 1.86,
+    depth: 16,
+    extras: [{ shape: 'circle', x: 0, z: 1.9, width: 0.72, depth: 12 }],
+  },
+  greenhouse: {
+    shape: 'circle',
+    width: 2.04,
+    depth: 8,
+    extras: [{ shape: 'box', x: 0, z: 1.88, width: 1.04, depth: 0.64 }],
+  },
+  library: {
+    shape: 'circle',
+    width: 2.4,
+    depth: 8,
+    extras: [{ shape: 'box', x: 0, z: 1.98, width: 1.4, depth: 0.74 }],
+  },
+  fountain_plaza: { shape: 'circle', width: 2.64, depth: 8 },
+  guildhall: {
+    shape: 'box',
+    width: 4.54,
+    depth: 3.54,
+    extras: [{ shape: 'box', x: 0, z: 1.98, width: 2.18, depth: 0.74 }],
+  },
+  watchtower: { shape: 'circle', width: 1.32, depth: 12 },
+  shrine: { shape: 'circle', width: 2.32, depth: 16 },
+};
+
 interface RenderedBuilding {
   readonly group: THREE.Group;
   readonly constructionKitGroup: THREE.Group;
   constructionKitAttached: boolean;
   readonly clearingGroup: THREE.Group;
   readonly levelingPad: THREE.Object3D;
+  readonly hideLevelingPadWhenCompleted: boolean;
   readonly levelingExtras: THREE.Group;
   readonly foundationGroup: THREE.Group;
   readonly framingParts: StagedPart[];
@@ -1182,7 +1255,8 @@ export class SettlementRenderer {
     }
 
     if (!needsConstructionKit) {
-      entry.levelingPad.visible = true;
+      entry.levelingPad.visible = !entry.hideLevelingPadWhenCompleted;
+      entry.levelingPad.position.y = 0;
       entry.levelingPad.scale.set(1, 1, 1);
       for (const part of entry.finishedParts) {
         part.obj.visible = true;
@@ -1202,7 +1276,9 @@ export class SettlementRenderer {
     entry.levelingPad.visible = showPad;
     if (showPad) {
       const padLift = b.completed ? 1.0 : THREE.MathUtils.clamp((p - 16) / 18, 0.2, 1.0);
-      entry.levelingPad.scale.set(1, padLift, 1);
+      // Rise smoothly without shrinking the deep subterranean retaining skirt out of the hillside
+      entry.levelingPad.scale.set(1, 1, 1);
+      entry.levelingPad.position.y = -(1 - padLift) * 0.16;
     }
     entry.levelingExtras.visible = !b.completed && p >= 18 && p < 38;
 
@@ -1211,7 +1287,9 @@ export class SettlementRenderer {
     entry.foundationGroup.visible = showFoundation;
     if (showFoundation) {
       const fScale = THREE.MathUtils.clamp((p - 35) / 20, 0.16, 1.0);
-      entry.foundationGroup.scale.set(1, fScale, 1);
+      // Translate upward out of the earth so deep foundation footings remain continuously embedded
+      entry.foundationGroup.scale.set(1, 1, 1);
+      entry.foundationGroup.position.y = -(1 - fScale) * 0.42;
     }
 
     // Stage 4: Rising timber frame OR stone/brick masonry wall courses (56-84%)
@@ -1334,14 +1412,55 @@ export class SettlementRenderer {
         ? 0.26
         : 0.06;
 
-    // Regional hearth plaza deck / terrace + curb stones
+    // Regional hearth plaza deck / extendable hillside terrace + curb stones
+    const isDrylandTerrace =
+      adaptation !== 'riverside_stilts' &&
+      adaptation !== 'coastal_harbor' &&
+      adaptation !== 'waterway_haven';
+    const plazaSamplePts: [number, number][] = [];
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2;
+      plazaSamplePts.push([Math.cos(a) * 3.15, Math.sin(a) * 3.15]);
+    }
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+      plazaSamplePts.push([Math.cos(a) * 1.65, Math.sin(a) * 1.65]);
+    }
+    const minPlazaGroundY = this.sampleMinGroundInFootprint(
+      settlement.center.x,
+      settlement.center.z,
+      0,
+      1,
+      plazaSamplePts,
+    );
+    const plazaDrop = Math.max(0, settlement.groundY - minPlazaGroundY);
+    const drylandPlazaBotR = 3.05 + Math.min(0.85, plazaDrop * 0.22);
+    // Re-sample at the battered bottom radius so flared terrace edges never emerge on steep hillsides
+    let minPlazaOuterY = minPlazaGroundY;
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2;
+      const y = this.sampleMinGroundY(
+        settlement.center.x + Math.cos(a) * (drylandPlazaBotR + 0.15),
+        settlement.center.z + Math.sin(a) * (drylandPlazaBotR + 0.15),
+      );
+      if (y < minPlazaOuterY) minPlazaOuterY = y;
+    }
+    const plazaDepth = Math.max(0.85, Math.max(0, settlement.groundY - minPlazaOuterY) + 0.85);
+    const plazaTopY = 0.175;
+    const drylandPlazaH = plazaTopY + plazaDepth;
     const plaza = add(
       new THREE.Mesh(
-        new THREE.CylinderGeometry(2.8, 3.05, adaptation === 'mountain_stone' ? 0.85 : 0.22, 24),
+        new THREE.CylinderGeometry(
+          2.8,
+          isDrylandTerrace ? drylandPlazaBotR : 3.05,
+          isDrylandTerrace ? drylandPlazaH : 0.22,
+          24,
+        ),
         plazaMat,
       ),
     );
-    plaza.position.y = adaptation === 'mountain_stone' ? -0.25 : plazaY;
+    plaza.position.y = isDrylandTerrace ? plazaTopY - drylandPlazaH * 0.5 : plazaY;
+    plaza.userData.isFoundation = isDrylandTerrace;
 
     for (let i = 0; i < 12; i++) {
       const a = (i / 12) * Math.PI * 2;
@@ -1424,17 +1543,43 @@ export class SettlementRenderer {
     }
 
     // Unmistakable biome-adapted village centerpiece landmarks!
+    const addPlazaPiling = (
+      px: number,
+      pz: number,
+      rTop: number,
+      rBot: number,
+      minLen: number,
+      mat: THREE.Material,
+    ) => {
+      const span = this.computePilingSpan(
+        settlement.center.x + px,
+        settlement.center.z + pz,
+        settlement.groundY,
+        plazaY - 0.04,
+        minLen,
+        0.85,
+      );
+      const piling = add(
+        new THREE.Mesh(
+          new THREE.CylinderGeometry(rTop, rBot + Math.min(0.08, span.height * 0.014), span.height, 8),
+          mat,
+        ),
+      );
+      piling.position.set(px, span.centerY, pz);
+      piling.userData.isFoundation = true;
+    };
+
     if (adaptation === 'riverside_stilts') {
       // Heavy cedar stilt pilings & rope-wrapped mooring bollards beneath the riverside boardwalk plaza
       for (let i = 0; i < 8; i++) {
         const a = (i / 8) * Math.PI * 2;
-        const piling = add(new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.17, 1.35, 8), this.driftwoodMat));
-        piling.position.set(Math.cos(a) * 2.55, -0.35, Math.sin(a) * 2.55);
+        addPlazaPiling(Math.cos(a) * 2.55, Math.sin(a) * 2.55, 0.14, 0.17, 1.5, this.driftwoodMat);
         if (i % 2 === 0) {
           const bollard = add(new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 0.78, 8), this.tealTrimMat));
           bollard.position.set(Math.cos(a) * 2.78, 0.62, Math.sin(a) * 2.78);
         }
       }
+      addPlazaPiling(0, 0, 0.18, 0.22, 1.5, this.driftwoodMat);
       // Moored wooden reed-skiff boat docked beside the village boardwalk
       const skiff = new THREE.Group();
       skiff.position.set(-3.35, 0.18, -1.25);
@@ -1456,9 +1601,9 @@ export class SettlementRenderer {
       // Driftwood wharf pilings, harbor beacon lighthouse tower, and moored coastal sailboat!
       for (let i = 0; i < 8; i++) {
         const a = (i / 8) * Math.PI * 2;
-        const piling = add(new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.18, 1.4, 8), this.driftwoodMat));
-        piling.position.set(Math.cos(a) * 2.55, -0.35, Math.sin(a) * 2.55);
+        addPlazaPiling(Math.cos(a) * 2.55, Math.sin(a) * 2.55, 0.15, 0.18, 1.55, this.driftwoodMat);
       }
+      addPlazaPiling(0, 0, 0.18, 0.22, 1.55, this.driftwoodMat);
       // Whitewashed coastal beacon lantern tower
       const beaconBase = add(new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.64, 2.9, 12), this.plasterMat));
       beaconBase.position.set(2.35, 1.48, -1.35);
@@ -1588,9 +1733,9 @@ export class SettlementRenderer {
       // giant floating lily pads & pink lotus blooms, glowing river-pearl lantern post & moored reed skiff!
       for (let i = 0; i < 8; i++) {
         const a = (i / 8) * Math.PI * 2 + 0.2;
-        const piling = add(new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 2.4, 8), this.beaverBranchMat));
-        piling.position.set(Math.cos(a) * 2.75, -0.82, Math.sin(a) * 2.75);
+        addPlazaPiling(Math.cos(a) * 2.75, Math.sin(a) * 2.75, 0.14, 0.18, 2.4, this.beaverBranchMat);
       }
+      addPlazaPiling(0, 0, 0.18, 0.22, 2.4, this.beaverBranchMat);
       // Interwoven beaver-dam perimeter logs hugging the raft deck
       for (let i = 0; i < 10; i++) {
         const a = (i / 10) * Math.PI * 2;
@@ -1662,11 +1807,19 @@ export class SettlementRenderer {
       const ang = (i / postCount) * Math.PI * 2 + 0.22;
       const px = Math.cos(ang) * postRadius;
       const pz = Math.sin(ang) * postRadius;
+      const postSpan = this.computePilingSpan(
+        settlement.center.x + px,
+        settlement.center.z + pz,
+        settlement.groundY,
+        postHeight + plazaY,
+        postHeight,
+        0.55,
+      );
       const fPost = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.055, 0.075, postHeight, 7),
+        new THREE.CylinderGeometry(0.055, 0.075, postSpan.height, 7),
         this.timberMat,
       );
-      fPost.position.set(px, postHeight * 0.5 + plazaY, pz);
+      fPost.position.set(px, postSpan.centerY, pz);
       fPost.castShadow = true;
       festivalDecor.add(fPost);
 
@@ -1763,6 +1916,81 @@ export class SettlementRenderer {
     this.rootGroup.add(group);
   }
 
+  /**
+   * Lowest ground elevation at world (x, z) across both the analytical heightfield and
+   * the exact rendered Three.js terrain mesh triangles, guaranteeing zero air gaps on slopes.
+   */
+  private sampleMinGroundY(worldX: number, worldZ: number): number {
+    return Math.min(
+      this.world.terrain.getHeightAt(worldX, worldZ),
+      this.world.terrain.getRenderedSurfaceHeightAt(worldX, worldZ),
+    );
+  }
+
+  /** Transforms local (lx, lz) in a rotated/scaled structure group to world (wx, wz). */
+  private localToWorldXZ(
+    originX: number,
+    originZ: number,
+    rotY: number,
+    scaleXZ: number,
+    lx: number,
+    lz: number,
+  ): [number, number] {
+    const cos = Math.cos(rotY);
+    const sin = Math.sin(rotY);
+    return [
+      originX + (lx * cos + lz * sin) * scaleXZ,
+      originZ + (-lx * sin + lz * cos) * scaleXZ,
+    ];
+  }
+
+  /** Samples the lowest terrain elevation beneath a rotated local footprint. */
+  private sampleMinGroundInFootprint(
+    originX: number,
+    originZ: number,
+    rotY: number,
+    scaleXZ: number,
+    localPoints: ReadonlyArray<[number, number]>,
+  ): number {
+    let minY = this.sampleMinGroundY(originX, originZ);
+    for (let i = 0; i < localPoints.length; i++) {
+      const [lx, lz] = localPoints[i];
+      const [wx, wz] = this.localToWorldXZ(originX, originZ, rotY, scaleXZ, lx, lz);
+      const y = this.sampleMinGroundY(wx, wz);
+      if (y < minY) minY = y;
+    }
+    return minY;
+  }
+
+  /**
+   * Computes the exact vertical span of a structural piling or post so its bottom extends
+   * at least `minEmbed` meters below the local terrain/riverbed at (worldX, worldZ).
+   */
+  private computePilingSpan(
+    worldX: number,
+    worldZ: number,
+    parentWorldY: number,
+    topLocalY: number,
+    minLength: number,
+    minEmbed = 0.85,
+    collarRadius = 0.35,
+  ): { height: number; centerY: number } {
+    let groundY = this.sampleMinGroundY(worldX, worldZ);
+    if (collarRadius > 0) {
+      const r = collarRadius;
+      groundY = Math.min(
+        groundY,
+        this.sampleMinGroundY(worldX + r, worldZ),
+        this.sampleMinGroundY(worldX - r, worldZ),
+        this.sampleMinGroundY(worldX, worldZ + r),
+        this.sampleMinGroundY(worldX, worldZ - r),
+      );
+    }
+    const topWorldY = parentWorldY + topLocalY;
+    const height = Math.max(minLength, topWorldY - (groundY - minEmbed));
+    return { height, centerY: topLocalY - height * 0.5 };
+  }
+
   /** Returns architectural materials whose shader programs should be pre-compiled behind the splash screen. */
   getWarmupMaterials(): THREE.Material[] {
     return [
@@ -1828,7 +2056,8 @@ export class SettlementRenderer {
     adaptation: VillageAdaptationId = 'forest_canopy',
   ): RenderedBuilding {
     const group = new THREE.Group();
-    group.position.set(b.position.x, b.groundY - 0.05, b.position.z);
+    const groupBaseY = b.groundY - 0.05;
+    group.position.set(b.position.x, groupBaseY, b.position.z);
     group.rotation.y = b.rotation;
     // Subtle organic architectural scale variety so neighborhoods feel hand-crafted
     const variantHash = Math.abs(Math.sin(b.position.x * 12.9898 + b.position.z * 78.233));
@@ -1854,6 +2083,10 @@ export class SettlementRenderer {
       // Lift the finished structure onto pilings while keeping local building part coordinates intact!
       finishedGroup.position.y = stiltLift;
     }
+    const finishedBaseWorldY = groupBaseY + stiltLift;
+
+    const buildingWorldXZ = (lx: number, lz: number): [number, number] =>
+      this.localToWorldXZ(b.position.x, b.position.z, b.rotation, widthScale, lx, lz);
 
     // Select biome-adapted wall plaster, stonework, and roofing palettes so each village is unmistakable
     const wallPlaster =
@@ -1909,6 +2142,33 @@ export class SettlementRenderer {
       }
       parent.add(obj);
       return obj;
+    };
+
+    /** Places a vertical piling anchored deep into the terrain/riverbed at its exact world (x, z). */
+    const addAnchoredPiling = (
+      lx: number,
+      lz: number,
+      topLocalY: number,
+      rTop: number,
+      rBot: number,
+      minLength: number,
+      mat: THREE.Material,
+      radialSegs = 8,
+      parent: THREE.Object3D = finishedGroup,
+      parentWorldY = finishedBaseWorldY,
+      minEmbed = 0.85,
+    ): THREE.Mesh => {
+      const [wx, wz] = buildingWorldXZ(lx, lz);
+      const collarR = Math.max(0.35, (rBot + 0.16) * widthScale);
+      const span = this.computePilingSpan(wx, wz, parentWorldY, topLocalY, minLength, minEmbed, collarR);
+      const flaredBot = rBot + Math.min(0.08, Math.max(0, span.height - minLength) * 0.015);
+      const piling = tag(
+        new THREE.Mesh(new THREE.CylinderGeometry(rTop, flaredBot, span.height, radialSegs), mat),
+        parent,
+      );
+      piling.position.set(lx, span.centerY, lz);
+      piling.userData.isFoundation = true;
+      return piling;
     };
 
     const addMullionedWindow = (x: number, y: number, z: number, rotY = 0, w = 0.52, h = 0.58) => {
@@ -2724,9 +2984,18 @@ export class SettlementRenderer {
       // mossy crown, water-entry tunnel, glowing porthole window & puffing river-stone chimney!
       for (let i = 0; i < 8; i++) {
         const a = (i / 8) * Math.PI * 2;
-        const piling = tag(new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 2.1, 7), this.beaverBranchMat));
-        piling.position.set(Math.cos(a) * 1.48, -0.78, Math.sin(a) * 1.48);
+        addAnchoredPiling(
+          Math.cos(a) * 1.48,
+          Math.sin(a) * 1.48,
+          0.26,
+          0.11,
+          0.14,
+          2.1,
+          this.beaverBranchMat,
+          7,
+        );
       }
+      addAnchoredPiling(0, 0, 0.2, 0.15, 0.2, 2.1, this.beaverBranchMat, 7);
       // Submerged base raft ring
       const baseCrib = tag(new THREE.Mesh(new THREE.CylinderGeometry(1.78, 1.96, 0.42, 16), this.beaverBranchMat));
       baseCrib.position.y = 0.06;
@@ -2788,8 +3057,7 @@ export class SettlementRenderer {
       // Otter Floating Boathouse — 4 moored river pilings cradling a gently bobbing curved boat hull,
       // teal-trimmed cozy cabin, brass portholes, hanging river lantern & steering oar!
       for (const [px, pz] of [[-1.55, -1.35], [1.55, -1.35], [-1.55, 1.35], [1.55, 1.35]]) {
-        const piling = tag(new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 2.45, 8), this.driftwoodMat));
-        piling.position.set(px, 0.08, pz);
+        addAnchoredPiling(px, pz, 1.3, 0.11, 0.14, 2.45, this.driftwoodMat, 8);
         const ropeCoil = tag(new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.036, 6, 12), this.ropeMat));
         ropeCoil.rotation.x = Math.PI / 2;
         ropeCoil.position.set(px, 0.62, pz);
@@ -2851,8 +3119,7 @@ export class SettlementRenderer {
       // River Waterwheel Mill — cedar millhouse on river pilings with gabled mossy roof,
       // glowing loft windows & undershot paddle waterwheel driven directly by the river current!
       for (const [px, pz] of [[-1.62, -1.35], [1.02, -1.35], [-1.62, 1.35], [1.02, 1.35], [-0.34, -1.5], [-0.34, 1.5]]) {
-        const piling = tag(new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.17, 2.4, 8), this.driftwoodMat));
-        piling.position.set(px, -0.78, pz);
+        addAnchoredPiling(px, pz, 0.42, 0.14, 0.17, 2.4, this.driftwoodMat, 8);
       }
       const pierDeck = tag(new THREE.Mesh(new THREE.BoxGeometry(2.96, 0.22, 3.2), this.driftwoodMat));
       pierDeck.position.set(-0.34, 0.38, 0);
@@ -2869,8 +3136,7 @@ export class SettlementRenderer {
       addHingedDoor(-0.28, 1.02, 1.23, 0.72, 1.08, 0.1, this.doorMat, 0, 0.015);
       // Outer river-piling trestle & pillow block supporting the outboard end of the wheel axle
       for (const tz of [-0.46, 0.46]) {
-        const trestlePiling = tag(new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 2.45, 8), this.driftwoodMat));
-        trestlePiling.position.set(2.04, -0.35, tz);
+        addAnchoredPiling(2.04, tz, 0.9, 0.11, 0.14, 2.45, this.driftwoodMat, 8);
       }
       const trestleBeam = tag(new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.18, 1.18), this.darkTimberMat));
       trestleBeam.position.set(2.04, 0.88, 0);
@@ -2908,6 +3174,14 @@ export class SettlementRenderer {
     } else if (b.type === 'lily_market') {
       // Lily-Pad Floating Market — buoyant bazaar atop 3 giant floating lily pads & bamboo pontoons,
       // striped coral-and-cream canopy, pearl & kelp display crates, pink lotus blossoms & hanging lanterns!
+      // 4 moored bamboo anchor pilings driven into the riverbed so the floating bazaar stays tethered on any depth/slope
+      for (const [px, pz] of [[-1.42, -1.12], [1.42, -1.12], [-1.42, 1.12], [1.42, 1.12]]) {
+        addAnchoredPiling(px, pz, 0.56, 0.075, 0.1, 2.1, this.bambooMat, 7);
+        const tieRing = tag(new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.028, 6, 10), this.ropeMat));
+        tieRing.rotation.x = Math.PI / 2;
+        tieRing.position.set(px, 0.36, pz);
+        tieRing.userData.buildPhase = 'exterior';
+      }
       const marketFloat = new THREE.Group();
       marketFloat.userData.selectionTarget = { kind: 'building', id: b.id };
       finishedGroup.add(marketFloat);
@@ -2965,9 +3239,18 @@ export class SettlementRenderer {
       // translucent glass-and-verdigris conservatory dome, levitating aqua crystal pearl & rotating rune ring!
       for (let i = 0; i < 8; i++) {
         const a = (i / 8) * Math.PI * 2;
-        const piling = tag(new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 2.3, 8), this.stoneMat));
-        piling.position.set(Math.cos(a) * 2.35, -0.78, Math.sin(a) * 2.35);
+        addAnchoredPiling(
+          Math.cos(a) * 2.35,
+          Math.sin(a) * 2.35,
+          0.35,
+          0.18,
+          0.22,
+          2.3,
+          this.stoneMat,
+          8,
+        );
       }
+      addAnchoredPiling(0, 0, 0.28, 0.26, 0.32, 2.3, this.stoneMat, 8);
       const rotundaBase = tag(new THREE.Mesh(new THREE.CylinderGeometry(2.55, 2.75, 0.55, 20), this.stoneMat));
       rotundaBase.position.y = 0.2;
       const poolRing = tag(new THREE.Mesh(new THREE.CylinderGeometry(1.95, 1.95, 0.14, 18), this.fountainWaterMat));
@@ -3015,9 +3298,18 @@ export class SettlementRenderer {
       // 4 coral-trimmed stone arches, levitating iridescent river pearl & counter-rotating rings!
       for (let i = 0; i < 6; i++) {
         const a = (i / 6) * Math.PI * 2;
-        const piling = tag(new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 2.2, 8), this.driftwoodMat));
-        piling.position.set(Math.cos(a) * 1.72, -0.78, Math.sin(a) * 1.72);
+        addAnchoredPiling(
+          Math.cos(a) * 1.72,
+          Math.sin(a) * 1.72,
+          0.3,
+          0.14,
+          0.18,
+          2.2,
+          this.driftwoodMat,
+          8,
+        );
       }
+      addAnchoredPiling(0, 0, 0.24, 0.2, 0.26, 2.2, this.driftwoodMat, 8);
       const tier1 = tag(new THREE.Mesh(new THREE.CylinderGeometry(1.88, 2.08, 0.42, 16), this.stoneMat));
       tier1.position.y = 0.18;
       const tier2 = tag(new THREE.Mesh(new THREE.CylinderGeometry(1.36, 1.54, 0.36, 14), this.graniteMat));
@@ -3100,15 +3392,96 @@ export class SettlementRenderer {
 
     // Add unmistakable structural environmental adaptations to each completed building!
     const fpR = Math.max(1.45, blueprint.footprintRadius * 0.78);
+    const footprintSpec = BUILDING_FOOTPRINT_SPECS[b.type];
+    const samplePts: [number, number][] = [];
+    const padSampleR = Math.max(fpR * 1.24, blueprint.footprintRadius * 0.96);
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      samplePts.push([Math.cos(a) * padSampleR, Math.sin(a) * padSampleR]);
+      samplePts.push([Math.cos(a) * padSampleR * 0.55, Math.sin(a) * padSampleR * 0.55]);
+    }
+    if (footprintSpec) {
+      const oz = footprintSpec.offsetZ ?? 0;
+      if (footprintSpec.shape === 'box') {
+        const hw = footprintSpec.width * 0.54;
+        const hd = footprintSpec.depth * 0.54;
+        samplePts.push(
+          [-hw, oz - hd],
+          [hw, oz - hd],
+          [hw, oz + hd],
+          [-hw, oz + hd],
+          [0, oz - hd],
+          [0, oz + hd],
+          [-hw, oz],
+          [hw, oz],
+        );
+      } else {
+        const rr = footprintSpec.width * 1.08;
+        for (let i = 0; i < 8; i++) {
+          const a = (i / 8) * Math.PI * 2;
+          samplePts.push([Math.cos(a) * rr, oz + Math.sin(a) * rr]);
+        }
+      }
+      if (footprintSpec.extras) {
+        for (const extra of footprintSpec.extras) {
+          const ew = extra.shape === 'box' ? extra.width * 0.55 : extra.width * 1.08;
+          const ed = extra.shape === 'box' ? extra.depth * 0.55 : extra.width * 1.08;
+          samplePts.push(
+            [extra.x, extra.z],
+            [extra.x - ew, extra.z - ed],
+            [extra.x + ew, extra.z - ed],
+            [extra.x + ew, extra.z + ed],
+            [extra.x - ew, extra.z + ed],
+          );
+        }
+      }
+    }
+    const minFootprintGroundY = this.sampleMinGroundInFootprint(
+      b.position.x,
+      b.position.z,
+      b.rotation,
+      widthScale,
+      samplePts,
+    );
+    const initialDrop = Math.max(0, groupBaseY - minFootprintGroundY);
+    // Account for outward foundation/terrace batter so even the widest flared bottom rim stays buried on steep slopes
+    const outerBatterR = padSampleR + Math.min(1.05, (initialDrop + 0.85) * 0.2) + 0.2;
+    const batterPts: [number, number][] = [];
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2;
+      batterPts.push([Math.cos(a) * outerBatterR, Math.sin(a) * outerBatterR]);
+    }
+    const minOuterGroundY = Math.min(
+      minFootprintGroundY,
+      this.sampleMinGroundInFootprint(b.position.x, b.position.z, b.rotation, widthScale, batterPts),
+    );
+    const maxFootprintDrop = Math.max(0, groupBaseY - minOuterGroundY);
+    const footingDepth = Math.max(0.95, maxFootprintDrop + 0.95);
+    const foundationMat =
+      adaptation === 'mountain_stone'
+        ? this.graniteMat
+        : adaptation === 'desert_oasis'
+          ? this.terracottaPlasterMat
+          : this.stoneMat;
+
     if (isStiltRaised) {
       // Wetland stilt pilings, elevated boardwalk deck, teal rail posts & front boarding steps
       const deck = tag(new THREE.Mesh(new THREE.CylinderGeometry(fpR * 1.12, fpR * 1.16, 0.16, 16), this.driftwoodMat));
       deck.position.y = -0.06;
       for (let i = 0; i < 6; i++) {
         const a = (i / 6) * Math.PI * 2 + 0.35;
-        const piling = tag(new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 1.55, 8), this.driftwoodMat));
-        piling.position.set(Math.cos(a) * fpR * 0.95, -0.78, Math.sin(a) * fpR * 0.95);
+        addAnchoredPiling(
+          Math.cos(a) * fpR * 0.95,
+          Math.sin(a) * fpR * 0.95,
+          -0.04,
+          0.11,
+          0.14,
+          1.55,
+          this.driftwoodMat,
+          8,
+        );
       }
+      addAnchoredPiling(0, 0, -0.04, 0.14, 0.18, 1.55, this.driftwoodMat, 8);
       for (const sx of [-0.55, 0.55]) {
         const post = tag(new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 0.72, 6), this.tealTrimMat));
         post.position.set(sx, 0.32, fpR * 1.05);
@@ -3119,20 +3492,36 @@ export class SettlementRenderer {
         step.position.set(0, -0.22 * (s + 1), fpR * 1.12 + s * 0.24);
         step.userData.buildPhase = 'exterior';
       }
+      // Support posts under the outer boarding step so downhill entrances never hover
+      for (const sx of [-0.42, 0.42]) {
+        const stairPost = addAnchoredPiling(
+          sx,
+          fpR * 1.12 + 0.48,
+          -0.64,
+          0.055,
+          0.075,
+          0.65,
+          this.driftwoodMat,
+          6,
+          finishedGroup,
+          finishedBaseWorldY,
+          0.65,
+        );
+        stairPost.userData.buildPhase = 'exterior';
+      }
       if (adaptation === 'coastal_harbor') {
         addHangingLantern(0.55, 0.78, fpR * 1.05);
       }
     } else if (adaptation === 'mountain_stone') {
-      // Deep buttressed granite retaining terrace so hillside stone-holds never float on mountain slopes
-      // Positioned with top at y = 0.03 so it never z-fights with levelingPad (y = 0.10) or front steps (y = 0.23)
-      const retaining = tag(new THREE.Mesh(new THREE.CylinderGeometry(fpR * 0.96, fpR * 1.06, 1.56, 12), this.graniteMat));
-      retaining.position.y = -0.75;
+      // Deep sloped granite buttresses bracing hillside stone-holds along the retaining foundation
+      const buttressH = Math.max(1.15, footingDepth + 0.9);
       for (let i = 0; i < 4; i++) {
         const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
-        const buttress = tag(new THREE.Mesh(new THREE.BoxGeometry(0.42, 1.15, 0.55), this.graniteMat));
-        buttress.position.set(Math.cos(a) * fpR * 0.88, 0.28, Math.sin(a) * fpR * 0.88);
+        const buttress = tag(new THREE.Mesh(new THREE.BoxGeometry(0.42, buttressH, 0.55), this.graniteMat));
+        buttress.position.set(Math.cos(a) * fpR * 0.88, 0.85 - buttressH * 0.5, Math.sin(a) * fpR * 0.88);
         buttress.rotation.y = -a;
-        buttress.rotation.x = 0.14;
+        buttress.rotation.x = 0.08;
+        buttress.userData.isFoundation = true;
       }
     } else if (adaptation === 'prairie_pastoral' && b.type !== 'fountain_plaza') {
       // Sunlit raised prairie garden flower-and-berry planter trough beside the cottage
@@ -3156,8 +3545,19 @@ export class SettlementRenderer {
         moss.position.set(Math.cos(a) * fpR * 1.02, 0.12, Math.sin(a) * fpR * 1.02);
         moss.userData.buildPhase = 'exterior';
       }
-      const lPost = tag(new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.065, 2.05, 6), this.darkTimberMat));
-      lPost.position.set(-fpR * 0.95, 1.02, fpR * 0.62);
+      const lPost = addAnchoredPiling(
+        -fpR * 0.95,
+        fpR * 0.62,
+        2.04,
+        0.05,
+        0.065,
+        2.05,
+        this.darkTimberMat,
+        6,
+        finishedGroup,
+        finishedBaseWorldY,
+        0.55,
+      );
       lPost.userData.buildPhase = 'exterior';
       addHangingLantern(-fpR * 0.95, 1.88, fpR * 0.78);
     } else if (adaptation === 'desert_oasis' && b.type !== 'fountain_plaza' && b.type !== 'shrine') {
@@ -3167,8 +3567,19 @@ export class SettlementRenderer {
       shade.rotation.x = 0.24;
       shade.userData.buildPhase = 'exterior';
       for (const sx of [-0.68, 0.68]) {
-        const pole = tag(new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.048, 1.55, 6), this.timberMat));
-        pole.position.set(sx, 0.76, fpR * 1.38);
+        const pole = addAnchoredPiling(
+          sx,
+          fpR * 1.38,
+          1.54,
+          0.04,
+          0.052,
+          1.55,
+          this.timberMat,
+          6,
+          finishedGroup,
+          finishedBaseWorldY,
+          0.55,
+        );
         pole.userData.buildPhase = 'exterior';
       }
       for (let i = 0; i < 2; i++) {
@@ -3176,6 +3587,71 @@ export class SettlementRenderer {
         jar.scale.set(0.9, 1.35, 0.9);
         jar.position.set(0.88 + i * 0.34, 0.25, fpR * 0.96);
         jar.userData.buildPhase = 'exterior';
+      }
+    }
+
+    // Extendable architectural masonry foundation for EVERY non-stilt, non-waterwayOnly building
+    // (all adaptations & slopes), dynamically reaching below the lowest terrain under its footprint.
+    if (!isStiltRaised && !blueprint.waterwayOnly) {
+      const fTopY = 0.04;
+      const fHeight = footingDepth + fTopY;
+      const fCenterY = fTopY - fHeight * 0.5;
+      const batter = Math.min(0.62, footingDepth * 0.14);
+
+      if (footprintSpec && footprintSpec.shape === 'box') {
+        const oz = footprintSpec.offsetZ ?? 0;
+        const mainFooting = tag(
+          new THREE.Mesh(new THREE.BoxGeometry(footprintSpec.width, fHeight, footprintSpec.depth), foundationMat),
+        );
+        mainFooting.position.set(0, fCenterY, oz);
+        mainFooting.userData.isFoundation = true;
+
+        // Stepped wider lower footing skirt for natural masonry batter on taller hillside drops
+        const skirtH = Math.max(0.55, footingDepth * 0.52);
+        const skirt = tag(
+          new THREE.Mesh(
+            new THREE.BoxGeometry(
+              footprintSpec.width + 0.18 + batter * 0.45,
+              skirtH,
+              footprintSpec.depth + 0.18 + batter * 0.45,
+            ),
+            foundationMat,
+          ),
+        );
+        skirt.position.set(0, -footingDepth + skirtH * 0.5, oz);
+        skirt.userData.isFoundation = true;
+      } else {
+        const rTop = footprintSpec ? footprintSpec.width : fpR * 0.98;
+        const segs = footprintSpec ? footprintSpec.depth : 14;
+        const oz = footprintSpec?.offsetZ ?? 0;
+        const mainFooting = tag(
+          new THREE.Mesh(new THREE.CylinderGeometry(rTop, rTop + batter, fHeight, segs), foundationMat),
+        );
+        mainFooting.position.set(0, fCenterY, oz);
+        mainFooting.userData.isFoundation = true;
+      }
+
+      if (footprintSpec?.extras) {
+        for (const extra of footprintSpec.extras) {
+          const eTopY = 0.03;
+          const eHeight = footingDepth + eTopY;
+          const eCenterY = eTopY - eHeight * 0.5;
+          const extraMesh = tag(
+            new THREE.Mesh(
+              extra.shape === 'box'
+                ? new THREE.BoxGeometry(extra.width, eHeight, extra.depth)
+                : new THREE.CylinderGeometry(
+                    extra.width,
+                    extra.width + Math.min(0.28, footingDepth * 0.08),
+                    eHeight,
+                    extra.depth,
+                  ),
+              foundationMat,
+            ),
+          );
+          extraMesh.position.set(extra.x, eCenterY, extra.z);
+          extraMesh.userData.isFoundation = true;
+        }
       }
     }
 
@@ -3252,7 +3728,17 @@ export class SettlementRenderer {
 
     // Build dedicated 5-stage construction site kit (clearing, leveling, foundation, timber/masonry frame, scaffolding)
     const isWaterwaySite = Boolean(blueprint.waterwayOnly) || adaptation === 'waterway_haven';
-    const kit = this.buildConstructionKit(b, blueprint.footprintRadius, blueprint.frameStyle, isWaterwaySite);
+    const isElevatedOrWaterway = isWaterwaySite || isStiltRaised;
+    const kit = this.buildConstructionKit(
+      b,
+      blueprint.footprintRadius,
+      blueprint.frameStyle,
+      isElevatedOrWaterway,
+      footingDepth,
+      foundationMat,
+      groupBaseY,
+      widthScale,
+    );
     const constructionKitGroup = new THREE.Group();
     constructionKitGroup.userData.selectionTarget = { kind: 'building', id: b.id };
     constructionKitGroup.add(kit.clearingGroup, kit.levelingExtras, kit.foundationGroup, kit.framingGroup, kit.scaffoldingGroup);
@@ -3280,6 +3766,7 @@ export class SettlementRenderer {
       constructionKitAttached,
       clearingGroup: kit.clearingGroup,
       levelingPad: kit.levelingPad,
+      hideLevelingPadWhenCompleted: isElevatedOrWaterway,
       levelingExtras: kit.levelingExtras,
       foundationGroup: kit.foundationGroup,
       framingParts: kit.framingParts,
@@ -3320,7 +3807,11 @@ export class SettlementRenderer {
     b: BuildingInstance,
     footprintRadius: number,
     frameStyle: 'timber' | 'masonry',
-    isWaterwaySite = false,
+    isElevatedOrWaterway = false,
+    footingDepth = 1.0,
+    foundationMat: THREE.Material = this.stoneMat,
+    groupBaseY = b.groundY - 0.05,
+    widthScale = 1.0,
   ): {
     clearingGroup: THREE.Group;
     levelingPad: THREE.Object3D;
@@ -3345,6 +3836,28 @@ export class SettlementRenderer {
       return obj;
     };
 
+    const addKitPiling = (
+      lx: number,
+      lz: number,
+      topLocalY: number,
+      rTop: number,
+      rBot: number,
+      minLength: number,
+      mat: THREE.Material,
+      parent: THREE.Object3D,
+      radialSegs = 7,
+      minEmbed = 0.85,
+    ): THREE.Mesh => {
+      const [wx, wz] = this.localToWorldXZ(b.position.x, b.position.z, b.rotation, widthScale, lx, lz);
+      const span = this.computePilingSpan(wx, wz, groupBaseY, topLocalY, minLength, minEmbed);
+      const mesh = addKit(
+        new THREE.Mesh(new THREE.CylinderGeometry(rTop, rBot, span.height, radialSegs), mat),
+        parent,
+      );
+      mesh.position.set(lx, span.centerY, lz);
+      return mesh;
+    };
+
     // 1. Clearing Land (0-18%): survey stakes, perimeter twine, felled brush logs & stump
     const clearingGroup = new THREE.Group();
     const corners: [number, number][] = [
@@ -3355,8 +3868,7 @@ export class SettlementRenderer {
     ];
     for (let i = 0; i < corners.length; i++) {
       const [cx, cz] = corners[i];
-      const stake = addKit(new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.055, 0.75, 6), this.darkTimberMat), clearingGroup);
-      stake.position.set(cx, 0.34, cz);
+      addKitPiling(cx, cz, 0.72, 0.045, 0.055, 0.75, this.darkTimberMat, clearingGroup, 6, 0.45);
 
       const [nx, nz] = corners[(i + 1) % corners.length];
       const span = Math.hypot(nx - cx, nz - cz);
@@ -3381,50 +3893,96 @@ export class SettlementRenderer {
       brush.position.set(-halfW * 0.52 + i * 0.48, 0.12, -halfD * 0.46 + (i % 2) * 0.28);
     }
 
-    // 2. Leveling Land (18-36%): graded earthen terrace pad OR lashed waterway timber raft crib & pilings!
-    const levelingPad = new THREE.Mesh(
-      new THREE.CylinderGeometry(r * 1.12, r * 1.24, 0.24, 16),
-      isWaterwaySite ? this.driftwoodMat : this.earthPadMat,
-    );
-    levelingPad.position.y = isWaterwaySite ? 0.02 : -0.02;
-    levelingPad.receiveShadow = true;
+    // 2. Leveling Land (18-36%): extendable terraced retaining pad OR timber raft crib & deep pilings!
+    const levelingPad = new THREE.Group();
     levelingPad.userData.selectionTarget = { kind: 'building', id: b.id };
+    if (isElevatedOrWaterway) {
+      const cribDeck = addKit(
+        new THREE.Mesh(new THREE.CylinderGeometry(r * 1.12, r * 1.18, 0.22, 16), this.driftwoodMat),
+        levelingPad,
+      );
+      cribDeck.position.y = 0.02;
+      for (const [cx, cz] of corners) {
+        const piling = addKitPiling(cx * 0.96, cz * 0.96, 0.02, 0.11, 0.14, 2.0, this.driftwoodMat, levelingPad, 8, 0.85);
+        piling.userData.isFoundation = true;
+      }
+    } else {
+      const earthCap = addKit(
+        new THREE.Mesh(new THREE.CylinderGeometry(r * 1.08, r * 1.16, 0.14, 16), this.earthPadMat),
+        levelingPad,
+      );
+      earthCap.position.y = -0.01;
+      earthCap.castShadow = false;
+      const skirtTopY = -0.02;
+      const skirtH = Math.max(0.24, footingDepth + 0.08 + skirtTopY);
+      const skirtBotR = r * 1.18 + Math.min(0.95, footingDepth * 0.18);
+      const skirt = addKit(
+        new THREE.Mesh(new THREE.CylinderGeometry(r * 1.12, skirtBotR, skirtH, 16), foundationMat),
+        levelingPad,
+      );
+      skirt.position.y = skirtTopY - skirtH * 0.5;
+      skirt.userData.isFoundation = true;
+    }
 
     const levelingExtras = new THREE.Group();
     for (const [cx, cz] of corners) {
-      if (isWaterwaySite) {
-        const piling = addKit(
-          new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 2.0, 8), this.beaverBranchMat),
-          levelingExtras,
-        );
-        piling.position.set(cx * 0.96, -0.58, cz * 0.96);
+      if (isElevatedOrWaterway) {
+        const piling = addKitPiling(cx * 0.96, cz * 0.96, 0.42, 0.11, 0.14, 2.0, this.beaverBranchMat, levelingExtras, 8, 0.85);
+        piling.userData.isFoundation = true;
       } else {
         const peg = addKit(new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.52, 0.08), this.timberMat), levelingExtras);
         peg.position.set(cx * 0.96, 0.26, cz * 0.96);
       }
     }
-    if (!isWaterwaySite) {
+    if (!isElevatedOrWaterway) {
       const mound = addKit(new THREE.Mesh(new THREE.SphereGeometry(0.42, 10, 8), this.earthPadMat), levelingExtras);
       mound.scale.set(1.4, 0.52, 1.15);
       mound.position.set(halfW * 0.72, 0.18, halfD * 0.65);
     }
 
-    // 3. Foundation (36-56%): stone/brick plinth & footing + staged supply stack
+    // 3. Foundation (36-56%): extendable deep stone/brick plinth & corner piers + staged supply stack
     const foundationGroup = new THREE.Group();
-    const plinthMat = frameStyle === 'masonry' ? this.stoneMat : this.stoneMat;
+    const plinthTopY = 0.48;
+    const plinthH = isElevatedOrWaterway ? 0.44 : footingDepth + plinthTopY;
     const plinth = addKit(
-      new THREE.Mesh(new THREE.BoxGeometry(halfW * 2.02, 0.44, halfD * 2.02), plinthMat),
+      new THREE.Mesh(
+        new THREE.BoxGeometry(halfW * 2.02, plinthH, halfD * 2.02),
+        isElevatedOrWaterway ? this.driftwoodMat : foundationMat,
+      ),
       foundationGroup,
     );
-    plinth.position.y = 0.26;
-    // Corner dressed footing piers
+    plinth.position.y = plinthTopY - plinthH * 0.5;
+    plinth.userData.isFoundation = !isElevatedOrWaterway;
+    // Corner dressed footing piers (or deep river/stilt pilings on elevated/waterway plots)
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
-        const pier = addKit(
-          new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.54, 0.36), frameStyle === 'masonry' ? this.brickMat : this.stoneMat),
-          foundationGroup,
-        );
-        pier.position.set(sx * halfW, 0.31, sz * halfD);
+        if (isElevatedOrWaterway) {
+          const piling = addKitPiling(
+            sx * halfW,
+            sz * halfD,
+            0.54,
+            0.14,
+            0.18,
+            2.0,
+            this.driftwoodMat,
+            foundationGroup,
+            8,
+            0.85,
+          );
+          piling.userData.isFoundation = true;
+        } else {
+          const pierTopY = 0.58;
+          const pierH = footingDepth + pierTopY;
+          const pier = addKit(
+            new THREE.Mesh(
+              new THREE.BoxGeometry(0.38, pierH, 0.38),
+              frameStyle === 'masonry' ? this.brickMat : foundationMat,
+            ),
+            foundationGroup,
+          );
+          pier.position.set(sx * halfW, pierTopY - pierH * 0.5, sz * halfD);
+          pier.userData.isFoundation = true;
+        }
       }
     }
     // Staged building materials stack beside the foundation
@@ -3534,8 +4092,7 @@ export class SettlementRenderer {
     const scafH = wallH + 0.7;
     const scafZ = halfD + 0.46;
     for (const sx of [-halfW * 0.92, halfW * 0.92]) {
-      const pole = addKit(new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.055, scafH, 6), this.darkTimberMat), scaffoldingGroup);
-      pole.position.set(sx, scafH * 0.5, scafZ);
+      addKitPiling(sx, scafZ, scafH, 0.045, 0.055, scafH, this.darkTimberMat, scaffoldingGroup, 6, 0.45);
     }
     for (const catY of [1.18, Math.min(scafH - 0.35, 2.22)]) {
       const plank = addKit(new THREE.Mesh(new THREE.BoxGeometry(halfW * 2.1, 0.08, 0.36), this.timberMat), scaffoldingGroup);
@@ -3601,7 +4158,21 @@ export class SettlementRenderer {
       const tEnd = endIdx === 0 ? 0.0 : 1.0;
       const zPos = endIdx === 0 ? -halfLen : halfLen;
       const deckY = sampleBridgeDeckY(bridge, tEnd);
-      const pierH = 2.4;
+      const abutHalfW = bridge.width * 0.5 + 0.28;
+      const minAbutGroundY = this.sampleMinGroundInFootprint(
+        bridge.centerX,
+        bridge.centerZ,
+        bridge.yaw,
+        1,
+        [
+          [0, zPos],
+          [-abutHalfW, zPos - 0.68],
+          [abutHalfW, zPos - 0.68],
+          [-abutHalfW, zPos + 0.68],
+          [abutHalfW, zPos + 0.68],
+        ],
+      );
+      const pierH = Math.max(2.4, deckY - 0.06 - (minAbutGroundY - 0.85));
       const pier = addStage(
         new THREE.Mesh(
           new THREE.BoxGeometry(bridge.width + 0.55, pierH, 1.35),
@@ -3610,6 +4181,7 @@ export class SettlementRenderer {
         endIdx === 0 ? 0.02 : 0.88,
       );
       pier.position.set(0, deckY - pierH * 0.5 - 0.06, zPos);
+      pier.userData.isFoundation = true;
     }
 
     // 2. Arched deck planks / dressed stone roadway following sampleBridgeDeckY exactly

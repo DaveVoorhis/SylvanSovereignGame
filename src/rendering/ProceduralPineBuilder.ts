@@ -137,9 +137,9 @@ export function generateProceduralPineSpec(
   // Biome-informed botanical habit selection (with natural ecological overlap)
   const hRoll = rng();
   let habit: PineBotanicalHabit;
-  if (biome === 'seashore' || (coastDist < 42 && spot.y < 4.5)) {
+  if (biome === 'seashore' || (coastDist < 42 && spot.y < 8.5)) {
     habit = hRoll < 0.56 ? 'wind_ridge' : hRoll < 0.84 ? 'scots' : 'spruce';
-  } else if (biome === 'rocky_ridge' || biome === 'alpine_crag' || spot.y > 10.5) {
+  } else if (biome === 'rocky_ridge' || biome === 'alpine_crag' || spot.y > 18.5) {
     habit =
       hRoll < 0.36
         ? 'alpine_fir'
@@ -783,9 +783,10 @@ export function buildProceduralPineForest(
   barkMat: THREE.Material,
   foliageMat: THREE.Material,
   depthMat: THREE.Material,
+  getTerrainHeightAt?: (x: number, z: number) => number,
 ): ProceduralPineForestResult {
   const count = spots.length;
-  const writer = new DirectMeshWriter(Math.max(256, count * 170), Math.max(512, count * 640));
+  const writer = new DirectMeshWriter(Math.max(256, count * 310), Math.max(512, count * 1200));
 
   const trunkRanges: PineTrunkRange[] = new Array(count);
   const boughRangesPerTree: PineBoughRange[][] = new Array(count);
@@ -810,6 +811,8 @@ export function buildProceduralPineForest(
   const bEnd = new THREE.Vector3();
   const trunkPts = Array.from({ length: 7 }, () => new THREE.Vector3());
   const forkPts = Array.from({ length: 5 }, () => new THREE.Vector3());
+  const rootstockPts = Array.from({ length: 4 }, () => new THREE.Vector3());
+  const rootPts = Array.from({ length: 4 }, () => new THREE.Vector3());
   const branchPts = [pt, bMid, bEnd];
 
   for (let i = 0; i < count; i++) {
@@ -863,6 +866,73 @@ export function buildProceduralPineForest(
       },
       spec.height * sY * 0.28,
     );
+
+    // 1b. Deep slope-aware rootstock & hillside-gripping buttress roots so pines stand solidly on any incline
+    const rootSpread = baseRadWorld * 2.4 + 0.35 * sXZ;
+    let minAroundGroundY = spot.y;
+    if (getTerrainHeightAt) {
+      const centerGroundY = getTerrainHeightAt(baseX, baseZ);
+      if (centerGroundY < minAroundGroundY) minAroundGroundY = centerGroundY;
+      for (let sIdx = 0; sIdx < 6; sIdx++) {
+        const sa = (sIdx / 6) * Math.PI * 2;
+        const ca = Math.cos(sa);
+        const sn = Math.sin(sa);
+        const yOuter = getTerrainHeightAt(baseX + ca * rootSpread, baseZ + sn * rootSpread);
+        if (yOuter < minAroundGroundY) minAroundGroundY = yOuter;
+        const yMid = getTerrainHeightAt(baseX + ca * rootSpread * 0.5, baseZ + sn * rootSpread * 0.5);
+        if (yMid < minAroundGroundY) minAroundGroundY = yMid;
+      }
+    }
+    const maxSlopeDrop = Math.max(0, spot.y - minAroundGroundY);
+    const rootstockDepth = Math.max(1.85 * sY, maxSlopeDrop + 0.95);
+    rootstockPts[0].set(baseX, baseY + 0.38 * sY, baseZ);
+    rootstockPts[1].set(baseX, baseY - 0.22 * sY, baseZ);
+    rootstockPts[2].set(baseX, baseY - rootstockDepth * 0.52, baseZ);
+    rootstockPts[3].set(baseX, baseY - rootstockDepth, baseZ);
+    writer.appendTube(
+      rootstockPts,
+      6,
+      (t, angle) => {
+        const r =
+          t < 0.35
+            ? lerp(baseRadWorld * 1.12, baseRadWorld * 1.44, t / 0.35)
+            : lerp(baseRadWorld * 1.44, baseRadWorld * 0.88, (t - 0.35) / 0.65);
+        return r + (1 - t * 0.45) * 0.065 * sXZ * Math.sin(angle * spec.rootLobes + spec.rootPhase);
+      },
+      rootstockDepth * 0.5,
+    );
+
+    const rootCount = Math.max(3, Math.min(5, spec.rootLobes));
+    for (let rl = 0; rl < rootCount; rl++) {
+      const jitter = (Math.sin(spec.seed * 0.17 + rl * 4.13) * 0.5) * 0.36;
+      const ra = (rl / rootCount) * Math.PI * 2 + spec.rootPhase + spot.rotation + jitter;
+      const ca = Math.cos(ra);
+      const sa = Math.sin(ra);
+      const kneeDist = rootSpread * 0.55;
+      const outerDist = rootSpread * 0.95;
+      const deepDist = rootSpread * 1.12;
+      const kneeX = baseX + ca * kneeDist;
+      const kneeZ = baseZ + sa * kneeDist;
+      const outerX = baseX + ca * outerDist;
+      const outerZ = baseZ + sa * outerDist;
+      const deepX = baseX + ca * deepDist;
+      const deepZ = baseZ + sa * deepDist;
+      const kneeGroundY = getTerrainHeightAt ? getTerrainHeightAt(kneeX, kneeZ) : spot.y;
+      const outerGroundY = getTerrainHeightAt ? getTerrainHeightAt(outerX, outerZ) : spot.y;
+      const deepGroundY = getTerrainHeightAt ? getTerrainHeightAt(deepX, deepZ) : outerGroundY;
+      const lowestRootGroundY = Math.min(kneeGroundY, outerGroundY, deepGroundY);
+
+      rootPts[0].set(baseX + ca * baseRadWorld * 0.52, baseY + 0.52 * sY, baseZ + sa * baseRadWorld * 0.52);
+      rootPts[1].set(kneeX, Math.min(baseY + 0.06 * sY, kneeGroundY + 0.08 * sY), kneeZ);
+      rootPts[2].set(outerX, Math.min(baseY - 0.72 * sY, outerGroundY - 0.48), outerZ);
+      rootPts[3].set(deepX, Math.min(baseY - rootstockDepth * 0.92, lowestRootGroundY - 1.15), deepZ);
+      writer.appendTube(
+        rootPts,
+        5,
+        (t) => lerp(baseRadWorld * 0.42, baseRadWorld * 0.1, Math.pow(t, 0.85)),
+        1.4,
+      );
+    }
 
     // 2. Optional twin-leader upper fork (~18% of tall/old-growth/Scots pines)
     let hasValidFork = false;
@@ -1261,8 +1331,9 @@ export function buildProceduralHorizonPines(
 ): ProceduralHorizonPinesResult {
   const tierGeo0 = createHorizonConiferTierGeo(0);
   const tierGeo1 = createHorizonConiferTierGeo(1);
-  const trunkGeo = new THREE.CylinderGeometry(0.22, 0.48, 3.4, 5);
-  trunkGeo.translate(0, 1.55, 0);
+  // Deeply rooted tapered trunk (top preserved at y = +3.25, root base down to y = -2.45) for steep mountain ridges
+  const trunkGeo = new THREE.CylinderGeometry(0.22, 0.68, 5.7, 5);
+  trunkGeo.translate(0, 0.4, 0);
 
   const tierBuckets: [
     Array<{ mat: Float32Array; r: number; g: number; b: number }>,

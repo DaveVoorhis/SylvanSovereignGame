@@ -9,7 +9,11 @@ import {
   FACTION_BANNER_COLORS,
   SETTLEMENT_NAMES,
 } from './BuildingCatalog';
-import { Settlement, type BuildingInstance } from './Settlement';
+import {
+  Settlement,
+  computeDryStructureGroundY,
+  type BuildingInstance,
+} from './Settlement';
 import { getBiomeDisplayName, VILLAGE_ADAPTATION_CATALOG } from './VillageAdaptation';
 
 const MAX_BUILDINGS_PER_SETTLEMENT = 34;
@@ -88,7 +92,7 @@ export class SettlementManager {
       const groundY =
         adaptation === 'waterway_haven'
           ? world.terrain.waterLevel
-          : world.terrain.getHeightAt(site.x, site.z);
+          : computeDryStructureGroundY(world.terrain, site.x, site.z, 2.4);
 
       const settlement = new Settlement({
         id,
@@ -565,7 +569,7 @@ export class SettlementManager {
     const groundY =
       adaptation === 'waterway_haven'
         ? world.terrain.waterLevel
-        : world.terrain.getHeightAt(party.targetX, party.targetZ);
+        : computeDryStructureGroundY(world.terrain, party.targetX, party.targetZ, 2.4);
 
     const foundingSpecies = Array.from(
       new Set(
@@ -1618,7 +1622,7 @@ export class SettlementManager {
 
         const groundY = isWaterwayBuilding
           ? world.terrain.waterLevel
-          : world.terrain.getHeightAt(x, z);
+          : computeDryStructureGroundY(world.terrain, x, z, bp.footprintRadius);
         const rotation =
           Math.atan2(settlement.center.x - x, settlement.center.z - z) +
           world.rng.range(-0.35, 0.35);

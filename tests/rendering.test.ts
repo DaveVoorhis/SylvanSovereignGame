@@ -31,6 +31,8 @@ import {
   createCragSpireGeo,
   createCurvedBirchTrunkGeo,
   createCurvedGrassTuftGeo,
+  createDesertScrubGeo,
+  createFallenLogGeo,
   createFernRosetteGeo,
   createGnarledOakTrunkGeo,
   createHorizonBroadleafGeo,
@@ -44,6 +46,7 @@ import {
   createPineCanopyGeo,
   createPineTrunkGeo,
   createScallopedPineTierGeo,
+  createStratifiedOutcropGeo,
   createTaperedTubeGeo,
   createToadstoolClusterGeo,
   createWildflowerClusterGeo,
@@ -157,6 +160,18 @@ describe('High-Resolution Whimsical Procedural Models', () => {
     const crag = createCragSpireGeo();
     assertValidGeometry(crag, true);
     crag.dispose();
+
+    const outcrop = createStratifiedOutcropGeo();
+    assertValidGeometry(outcrop, true);
+    outcrop.dispose();
+
+    const fallenLog = createFallenLogGeo();
+    assertValidGeometry(fallenLog, true);
+    fallenLog.dispose();
+
+    const desertScrub = createDesertScrubGeo();
+    assertValidGeometry(desertScrub, true);
+    desertScrub.dispose();
 
     const fern = createFernRosetteGeo();
     assertValidGeometry(fern, true);
@@ -3309,6 +3324,316 @@ describe('High-Resolution Whimsical Procedural Models', () => {
       } else {
         (globalThis as { window?: unknown }).window = prevWindow;
       }
+    }
+  });
+
+  it('extends foundations and pilings below lowest sloped ground for all 20 building types, construction stages, centerpieces, and bridges', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 20261202,
+      initialSettlements: 1,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 2,
+    });
+
+    // Steep 49-degree sloped hillside with local undulations to stress-test arbitrary ground angles
+    const steepTerrain = (x: number, z: number): number =>
+      24.0 - x * 1.15 - z * 0.45 + Math.sin(x * 0.4) * 0.6;
+    const heightSpy = vi.spyOn(world.terrain, 'getHeightAt').mockImplementation(steepTerrain);
+    const surfaceSpy = vi.spyOn(world.terrain, 'getRenderedSurfaceHeightAt').mockImplementation(steepTerrain);
+
+    try {
+      world.settlements.length = 0;
+      world.bridges.length = 0;
+
+      const adaptationsToTest = [
+        { adaptation: 'forest_canopy' as const, biome: 'deep_woods' as const, cx: 0, cz: 0 },
+        { adaptation: 'mountain_stone' as const, biome: 'rocky_ridge' as const, cx: 30, cz: 0 },
+        { adaptation: 'desert_oasis' as const, biome: 'desert' as const, cx: 60, cz: 0 },
+        { adaptation: 'riverside_stilts' as const, biome: 'riverbank' as const, cx: -30, cz: 0 },
+        { adaptation: 'waterway_haven' as const, biome: 'water' as const, cx: -60, cz: 0 },
+      ];
+
+      const createdBuildings: Array<{
+        id: string;
+        x: number;
+        z: number;
+        type: (typeof ALL_BUILDING_TYPES)[number];
+        ref: { progress: number; completed: boolean };
+      }> = [];
+
+      for (let sIdx = 0; sIdx < adaptationsToTest.length; sIdx++) {
+        const cfg = adaptationsToTest[sIdx];
+        const settlement = new Settlement({
+          id: `slope_settlement_${cfg.adaptation}`,
+          name: `Slope ${cfg.adaptation}`,
+          bannerColor: 0x8a6d4b + sIdx * 0x111111,
+          center: { x: cfg.cx, z: cfg.cz },
+          groundY: steepTerrain(cfg.cx, cfg.cz),
+          biome: cfg.biome,
+          adaptation: cfg.adaptation,
+          foundingSpecies: ['fox', 'beaver', 'otter'],
+        });
+        world.settlements.push(settlement);
+      }
+
+      // Place all 20 building types across dryland, mountain, stilt, and waterway settlements
+      ALL_BUILDING_TYPES.forEach((type, idx) => {
+        const isWaterway =
+          type === 'beaver_lodge' ||
+          type === 'otter_boathouse' ||
+          type === 'waterwheel_mill' ||
+          type === 'lily_market' ||
+          type === 'aquatic_sanctuary' ||
+          type === 'tide_shrine';
+        const host = isWaterway
+          ? world.settlements[4]
+          : world.settlements[idx % 4];
+        const bx = host.center.x + ((idx % 3) - 1) * 8;
+        const bz = host.center.z + 10 + Math.floor(idx / 3) * 8;
+        const bld = {
+          id: `slope_bld_${type}`,
+          settlementId: host.id,
+          type,
+          position: { x: bx, z: bz },
+          groundY: steepTerrain(bx, bz),
+          rotation: idx * 0.55,
+          progress: 26, // Start in leveling stage
+          completed: false,
+        };
+        host.buildings.push(bld);
+        createdBuildings.push({ id: bld.id, x: bx, z: bz, type, ref: bld });
+      });
+
+      // Add a bridge spanning the steep slope
+      world.bridges.push({
+        id: 'slope_bridge',
+        settlementId: world.settlements[0].id,
+        style: 'stone_arch',
+        startX: -6,
+        startZ: -14,
+        startY: steepTerrain(-6, -14),
+        endX: 6,
+        endZ: -14,
+        endY: steepTerrain(6, -14),
+        centerX: 0,
+        centerZ: -14,
+        archHeight: 1.4,
+        length: 12,
+        width: 2.6,
+        dirX: 1,
+        dirZ: 0,
+        yaw: Math.PI / 2,
+        progress: 100,
+        completed: true,
+      });
+
+      const scene = new THREE.Scene();
+      const textures = createStubTextureLibrary();
+      const renderer = new SettlementRenderer(scene, world, textures);
+
+      const isEffectivelyVisible = (obj: THREE.Object3D): boolean => {
+        let cur: THREE.Object3D | null = obj;
+        while (cur) {
+          if (!cur.visible) return false;
+          cur = cur.parent;
+        }
+        return true;
+      };
+
+      const measureFoundationMinY = (root: THREE.Object3D): { count: number; minY: number } => {
+        const box = new THREE.Box3();
+        let count = 0;
+        let minY = Infinity;
+        root.traverse((obj) => {
+          if (obj instanceof THREE.Mesh && obj.userData.isFoundation && isEffectivelyVisible(obj)) {
+            count++;
+            box.setFromObject(obj);
+            if (box.min.y < minY) minY = box.min.y;
+          }
+        });
+        return { count, minY };
+      };
+
+      const assertEveryFoundationMeshAnchored = (root: THREE.Object3D, label: string): number => {
+        const v = new THREE.Vector3();
+        let count = 0;
+        root.traverse((obj) => {
+          if (obj instanceof THREE.Mesh && obj.userData.isFoundation && isEffectivelyVisible(obj)) {
+            count++;
+            obj.geometry.computeBoundingBox();
+            const localMinY = obj.geometry.boundingBox!.min.y;
+            const pos = obj.geometry.attributes.position as THREE.BufferAttribute;
+            let checkedBottomVerts = 0;
+            for (let i = 0; i < pos.count; i++) {
+              if (pos.getY(i) <= localMinY + 0.05) {
+                v.fromBufferAttribute(pos, i).applyMatrix4(obj.matrixWorld);
+                const groundAtVertex = steepTerrain(v.x, v.z);
+                expect(
+                  v.y,
+                  `${label} foundation bottom vertex (${v.x.toFixed(2)}, ${v.y.toFixed(2)}, ${v.z.toFixed(2)}) must extend below ground (${groundAtVertex.toFixed(2)})`,
+                ).toBeLessThanOrEqual(groundAtVertex - 0.35);
+                checkedBottomVerts++;
+              }
+            }
+            expect(checkedBottomVerts).toBeGreaterThan(0);
+          }
+        });
+        return count;
+      };
+
+      const sampleMinSurroundingTerrain = (cx: number, cz: number, radius: number): number => {
+        let minY = steepTerrain(cx, cz);
+        for (let i = 0; i < 8; i++) {
+          const a = (i / 8) * Math.PI * 2;
+          const y = steepTerrain(cx + Math.cos(a) * radius, cz + Math.sin(a) * radius);
+          if (y < minY) minY = y;
+        }
+        return minY;
+      };
+
+      // Verify grounding during leveling (26%), foundation (48%), and completed (100%)
+      for (const phase of [
+        { progress: 26, completed: false },
+        { progress: 48, completed: false },
+        { progress: 100, completed: true },
+      ]) {
+        for (const item of createdBuildings) {
+          item.ref.progress = phase.progress;
+          item.ref.completed = phase.completed;
+        }
+        renderer.update(0.05);
+        renderer.rootGroup.updateMatrixWorld(true);
+
+        for (const item of createdBuildings) {
+          const bldGroup = renderer.rootGroup.children.find(
+            (c) => c.userData.selectionTarget?.kind === 'building' && c.userData.selectionTarget?.id === item.id,
+          );
+          expect(bldGroup, `missing group for ${item.type}`).toBeDefined();
+          const count = assertEveryFoundationMeshAnchored(bldGroup!, `${item.type}@${phase.progress}`);
+          expect(count, `missing foundation meshes for ${item.type} at progress ${phase.progress}`).toBeGreaterThan(0);
+        }
+      }
+
+      // Verify all settlement centerpieces & bridge abutments also anchor below steep downhill terrain
+      for (const settlement of world.settlements) {
+        const plazaGroup = renderer.rootGroup.children.find(
+          (c) => c.userData.selectionTarget?.kind === 'settlement' && c.userData.selectionTarget?.id === settlement.id,
+        );
+        expect(plazaGroup).toBeDefined();
+        const { count, minY } = measureFoundationMinY(plazaGroup!);
+        expect(count).toBeGreaterThan(0);
+        const downhillGround = sampleMinSurroundingTerrain(settlement.center.x, settlement.center.z, 2.8);
+        expect(minY).toBeLessThanOrEqual(downhillGround - 0.35);
+      }
+
+      const bridgeAbutments = measureFoundationMinY(renderer.rootGroup);
+      expect(bridgeAbutments.count).toBeGreaterThan(ALL_BUILDING_TYPES.length);
+
+      renderer.dispose();
+      textures.dispose();
+    } finally {
+      heightSpy.mockRestore();
+      surfaceSpy.mockRestore();
+    }
+  });
+
+  it('equips oaks, birches, procedural pines, and horizon trees with deep slope-proof roots', () => {
+    // 1. All shared trunk geometries extend deep below y = 0 for steep slopes
+    const oakTrunk = createGnarledOakTrunkGeo();
+    assertValidGeometry(oakTrunk);
+    oakTrunk.computeBoundingBox();
+    expect(oakTrunk.boundingBox!.min.y).toBeLessThanOrEqual(-2.2);
+    oakTrunk.dispose();
+
+    const birchTrunk = createCurvedBirchTrunkGeo();
+    assertValidGeometry(birchTrunk);
+    birchTrunk.computeBoundingBox();
+    expect(birchTrunk.boundingBox!.min.y).toBeLessThanOrEqual(-2.0);
+    birchTrunk.dispose();
+
+    for (let v = 0; v < PINE_VARIANT_COUNT; v++) {
+      const pineTrunk = createPineTrunkGeo(v);
+      assertValidGeometry(pineTrunk);
+      pineTrunk.computeBoundingBox();
+      expect(pineTrunk.boundingBox!.min.y).toBeLessThanOrEqual(-2.0);
+      pineTrunk.dispose();
+    }
+
+    const horizonBroadleaf = createHorizonBroadleafTrunkGeo();
+    assertValidGeometry(horizonBroadleaf);
+    horizonBroadleaf.computeBoundingBox();
+    expect(horizonBroadleaf.boundingBox!.min.y).toBeLessThanOrEqual(-2.2);
+    horizonBroadleaf.dispose();
+
+    // 2. Procedural pines dynamically extend rootstocks and buttress roots below steep hillsides
+    const steepHill = (x: number, z: number) => 22.0 - x * 1.25 - z * 0.55;
+    const slopeSpots = [
+      { x: 0, y: steepHill(0, 0), z: 0, kind: 'pine' as const, scale: 1.0, rotation: 0.3, variant: 0 },
+      { x: 10, y: steepHill(10, 4), z: 4, kind: 'pine' as const, scale: 1.2, rotation: 1.4, variant: 1 },
+      { x: -8, y: steepHill(-8, -6), z: -6, kind: 'pine' as const, scale: 0.85, rotation: 2.6, variant: 2 },
+    ];
+    const barkMat = new THREE.MeshStandardMaterial();
+    const foliageMat = new THREE.MeshStandardMaterial({ vertexColors: true });
+    const depthMat = new THREE.MeshDepthMaterial();
+
+    const forest = buildProceduralPineForest(
+      slopeSpots,
+      () => 'rocky_ridge',
+      () => 90,
+      barkMat,
+      foliageMat,
+      depthMat,
+      steepHill,
+    );
+    assertValidGeometry(forest.trunksMesh.geometry, false);
+    forest.trunksMesh.geometry.computeBoundingBox();
+    const posAttr = forest.trunksMesh.geometry.attributes.position as THREE.BufferAttribute;
+    // Verify each pine's deepest root vertices extend solidly below the lowest downhill terrain under its root spread
+    for (let i = 0; i < slopeSpots.length; i++) {
+      const s = slopeSpots[i];
+      let treeMinY = Infinity;
+      let maxRootRadius = 0;
+      for (let v = 0; v < posAttr.count; v++) {
+        const vx = posAttr.getX(v);
+        const vy = posAttr.getY(v);
+        const vz = posAttr.getZ(v);
+        const horizDist = Math.hypot(vx - s.x, vz - s.z);
+        if (horizDist < 3.5) {
+          if (vy < treeMinY) treeMinY = vy;
+          if (vy < s.y && horizDist > maxRootRadius) maxRootRadius = horizDist;
+        }
+      }
+      expect(maxRootRadius).toBeGreaterThan(0.8);
+      // Sample lowest terrain around the tree's root spread radius
+      let minLocalGround = steepHill(s.x, s.z);
+      for (let k = 0; k < 8; k++) {
+        const a = (k / 8) * Math.PI * 2;
+        const gy = steepHill(s.x + Math.cos(a) * maxRootRadius, s.z + Math.sin(a) * maxRootRadius);
+        if (gy < minLocalGround) minLocalGround = gy;
+      }
+      expect(treeMinY).toBeLessThanOrEqual(minLocalGround - 0.65);
+    }
+
+    // Clearing & restoring a tree still clears and restores all trunk + root vertices cleanly
+    const origY = posAttr.getY(0);
+    forest.clearTree(0);
+    forest.flushCleared();
+    expect(posAttr.getY(0)).toBe(-999);
+    forest.restoreTree(0);
+    forest.flushCleared();
+    expect(posAttr.getY(0)).toBeCloseTo(origY, 5);
+
+    // 3. Horizon pines also carry deep mountain root extensions
+    const horizon = buildProceduralHorizonPines(
+      slopeSpots.map((s, idx) => ({ x: s.x, y: s.y, z: s.z, scale: s.scale, biome: 'rocky_ridge', seed: 42 + idx })),
+      foliageMat,
+      barkMat,
+    );
+    horizon.trunkMesh.geometry.computeBoundingBox();
+    expect(horizon.trunkMesh.geometry.boundingBox!.min.y).toBeLessThanOrEqual(-2.2);
+
+    for (const d of [...forest.disposables, ...horizon.disposables, barkMat, foliageMat, depthMat]) {
+      d.dispose();
     }
   });
 });

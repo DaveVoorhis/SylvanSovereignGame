@@ -571,11 +571,15 @@ export class MushroomSystem {
     this._totalSproutedCount = snapshot.totalSproutedCount;
     this._totalRottedCount = snapshot.totalRottedCount;
 
+    const minMushroomY = this.terrain.waterLevel + 0.1;
     const count = Math.min(this.maxPatches, snapshot.patches.length);
     for (let i = 0; i < count; i++) {
       const m = snapshot.patches[i];
+      const liveY = this.terrain.getHeightAt(m.x, m.z);
+      if (liveY < minMushroomY) continue;
       this.patches.push({
         ...m,
+        y: Math.round(liveY * 100) / 100,
         nearestTreeDist: m.nearestTreeDist >= 998 ? Infinity : m.nearestTreeDist,
       });
     }

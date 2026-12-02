@@ -373,18 +373,53 @@ export function createGnarledOakTrunkGeo(): THREE.BufferGeometry {
   );
   parts.push(mainTrunk);
 
-  // 5 organic buttress roots gripping the forest floor
+  // Deep flared rootstock taproot so oaks remain firmly rooted on steep hills and cliffs
+  const rootstockCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0.48, 0),
+    new THREE.Vector3(0, -0.35, 0),
+    new THREE.Vector3(0, -1.4, 0),
+    new THREE.Vector3(0, -2.45, 0),
+  ]);
+  parts.push(
+    createTaperedTubeGeo(
+      rootstockCurve,
+      8,
+      10,
+      (t, angle) => {
+        const baseR = t < 0.35 ? THREE.MathUtils.lerp(0.72, 0.88, t / 0.35) : THREE.MathUtils.lerp(0.88, 0.58, (t - 0.35) / 0.65);
+        const lobe = (1 - t * 0.45) * 0.16 * Math.sin(angle * 5);
+        return baseR + lobe;
+      },
+      true,
+    ),
+  );
+
+  // 5 organic buttress roots arching across the forest floor and plunging deep into hillsides
   for (let i = 0; i < 5; i++) {
     const a = (i / 5) * Math.PI * 2 + 0.28;
     const ca = Math.cos(a);
     const sa = Math.sin(a);
     const rootCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(ca * 0.34, 0.72, sa * 0.34),
-      new THREE.Vector3(ca * 0.95, 0.2, sa * 0.95),
-      new THREE.Vector3(ca * 1.62, -0.22, sa * 1.62),
+      new THREE.Vector3(ca * 0.3, 0.82, sa * 0.3),
+      new THREE.Vector3(ca * 0.84, 0.18, sa * 0.84),
+      new THREE.Vector3(ca * 1.32, -0.42, sa * 1.32),
+      new THREE.Vector3(ca * 1.54, -1.35, sa * 1.54),
+      new THREE.Vector3(ca * 1.64, -2.25, sa * 1.64),
     ]);
     parts.push(
-      createTaperedTubeGeo(rootCurve, 7, 7, (t) => THREE.MathUtils.lerp(0.24, 0.055, t), true),
+      createTaperedTubeGeo(rootCurve, 10, 7, (t) => THREE.MathUtils.lerp(0.26, 0.06, Math.pow(t, 0.85)), true),
+    );
+
+    // Alternating steep anchor root between primary buttresses for gap-free downhill support
+    const sa2 = Math.sin(a + Math.PI / 5);
+    const ca2 = Math.cos(a + Math.PI / 5);
+    const anchorCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(ca2 * 0.42, 0.36, sa2 * 0.42),
+      new THREE.Vector3(ca2 * 0.86, -0.58, sa2 * 0.86),
+      new THREE.Vector3(ca2 * 1.06, -2.15, sa2 * 1.06),
+    ]);
+    parts.push(
+      createTaperedTubeGeo(anchorCurve, 6, 6, (t) => THREE.MathUtils.lerp(0.18, 0.05, t), true),
     );
   }
 
@@ -744,6 +779,46 @@ export function createPineTrunkGeo(variant = 0): THREE.BufferGeometry {
     ),
   );
 
+  // Deep conifer rootstock + 5 plunging buttress roots so mountain pines anchor on steep terrain
+  const rootstockCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0.45, 0),
+    new THREE.Vector3(0, -0.3, 0),
+    new THREE.Vector3(0, -1.3, 0),
+    new THREE.Vector3(0, -2.25, 0),
+  ]);
+  parts.push(
+    createTaperedTubeGeo(
+      rootstockCurve,
+      7,
+      8,
+      (t, angle) => {
+        const r =
+          t < 0.35
+            ? THREE.MathUtils.lerp(arch.baseRadius * 1.15, arch.baseRadius * 1.44, t / 0.35)
+            : THREE.MathUtils.lerp(arch.baseRadius * 1.44, arch.baseRadius * 0.85, (t - 0.35) / 0.65);
+        return r + (1 - t * 0.4) * 0.07 * Math.sin(angle * 4 + arch.seed);
+      },
+      true,
+    ),
+  );
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2 + arch.seed * 0.37;
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+    const rKnee = arch.baseRadius * 1.85 + 0.28;
+    const rMid = arch.baseRadius * 2.65 + 0.42;
+    const rTip = arch.baseRadius * 3.05 + 0.48;
+    const rootCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(ca * arch.baseRadius * 0.55, 0.58, sa * arch.baseRadius * 0.55),
+      new THREE.Vector3(ca * rKnee, 0.02, sa * rKnee),
+      new THREE.Vector3(ca * rMid, -0.78, sa * rMid),
+      new THREE.Vector3(ca * rTip, -2.08, sa * rTip),
+    ]);
+    parts.push(
+      createTaperedTubeGeo(rootCurve, 7, 6, (t) => THREE.MathUtils.lerp(arch.baseRadius * 0.44, 0.045, t), true),
+    );
+  }
+
   // Optional weathered bare lower branch stubs on mature Scots/ridge pines
   if (arch.bareStubs) {
     for (let sIdx = 0; sIdx < 3; sIdx++) {
@@ -933,6 +1008,38 @@ export function createCurvedBirchTrunkGeo(): THREE.BufferGeometry {
     ),
   );
 
+  // Deep birch rootstock + 5 graceful anchor roots plunging into sloped woodland banks
+  const rootstockCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0.42, 0),
+    new THREE.Vector3(0, -0.25, 0),
+    new THREE.Vector3(0, -1.25, 0),
+    new THREE.Vector3(0, -2.25, 0),
+  ]);
+  parts.push(
+    createTaperedTubeGeo(
+      rootstockCurve,
+      7,
+      8,
+      (t, angle) => {
+        const r = t < 0.35 ? THREE.MathUtils.lerp(0.3, 0.4, t / 0.35) : THREE.MathUtils.lerp(0.4, 0.26, (t - 0.35) / 0.65);
+        return r + (1 - t * 0.4) * 0.045 * Math.sin(angle * 4);
+      },
+      true,
+    ),
+  );
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2 + 0.42;
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+    const rootCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(ca * 0.16, 0.5, sa * 0.16),
+      new THREE.Vector3(ca * 0.48, 0.05, sa * 0.48),
+      new THREE.Vector3(ca * 0.8, -0.62, sa * 0.8),
+      new THREE.Vector3(ca * 0.98, -1.98, sa * 0.98),
+    ]);
+    parts.push(createTaperedTubeGeo(rootCurve, 7, 6, (t) => THREE.MathUtils.lerp(0.135, 0.038, t), true));
+  }
+
   // 7 delicate ascending birch branches + forked secondary twigs & summit leader for graceful winter silhouettes
   const branches: [number, number, number, number][] = [
     [3.3, 0.3, 1.35, 4.85],
@@ -1088,8 +1195,9 @@ export function createHorizonBroadleafGeo(): THREE.BufferGeometry {
  */
 export function createHorizonBroadleafTrunkGeo(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
-  const stem = new THREE.CylinderGeometry(0.22, 0.48, 4.2, 5);
-  stem.translate(0, 2.0, 0);
+  // Extended flared root base (bottom at y = -2.4, top preserved at y = +4.1) for steep distant ridges
+  const stem = new THREE.CylinderGeometry(0.22, 0.68, 6.5, 5);
+  stem.translate(0, 0.85, 0);
   parts.push(stem);
 
   for (let i = 0; i < 4; i++) {
@@ -1643,4 +1751,178 @@ export function createCurvedGrassTuftGeo(): THREE.BufferGeometry {
   }
 
   return mergePartGeometries(blades, true);
+}
+
+/**
+ * Multi-tiered weathered stratified rock outcrop / hillside tor ledge that embeds cleanly
+ * into valley walls, hillcrests, coastal headlands, and desert mesa shoulders.
+ * Uses neutral crevice-to-crest vertex shading so per-instance biome colors tint it cleanly.
+ */
+export function createStratifiedOutcropGeo(): THREE.BufferGeometry {
+  const slabs: Array<{
+    ox: number;
+    oy: number;
+    oz: number;
+    sx: number;
+    sy: number;
+    sz: number;
+    rx: number;
+    ry: number;
+    rz: number;
+    seed: number;
+  }> = [
+    // Broad embedded basal bedrock shelf (extends below y=0 to embed into steep slopes)
+    { ox: 0.0, oy: 0.12, oz: 0.0, sx: 1.95, sy: 0.72, sz: 1.38, rx: 0.05, ry: 0.15, rz: -0.06, seed: 1.3 },
+    // Middle cantilevered bedding stratum
+    { ox: -0.28, oy: 0.62, oz: 0.14, sx: 1.48, sy: 0.56, sz: 1.05, rx: 0.08, ry: 0.52, rz: -0.09, seed: 3.7 },
+    // Upper weathered tor capstone
+    { ox: -0.42, oy: 1.04, oz: 0.06, sx: 0.96, sy: 0.44, sz: 0.74, rx: 0.04, ry: -0.35, rz: -0.05, seed: 6.1 },
+    // Flanking side talus shoulder
+    { ox: 0.88, oy: 0.08, oz: -0.32, sx: 0.92, sy: 0.48, sz: 0.82, rx: -0.1, ry: 1.15, rz: 0.12, seed: 8.9 },
+  ];
+
+  const parts: THREE.BufferGeometry[] = [];
+  const v = new THREE.Vector3();
+  const creviceCol = new THREE.Color(0x52575c);
+  const faceCol = new THREE.Color(0xb8bcbe);
+  const shelfCol = new THREE.Color(0xe6e8e4);
+
+  for (const s of slabs) {
+    const raw = new THREE.IcosahedronGeometry(1.0, 2);
+    const pos = raw.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i);
+      const dir = v.clone().normalize();
+      // Horizontal bedding planes + sharp vertical fracture facets
+      const strata = 0.88 + 0.16 * Math.sin(dir.y * 8.5 + s.seed);
+      const facet = 0.86 + 0.22 * (1 - Math.abs(Math.sin(dir.x * 3.6 + dir.z * 2.9 + s.seed)));
+      const topFlatten = dir.y > 0.35 ? 1 - (dir.y - 0.35) * 0.45 : 1.0;
+      v.x *= s.sx * facet;
+      v.y *= s.sy * strata * topFlatten;
+      v.z *= s.sz * facet;
+      pos.setXYZ(i, v.x, v.y, v.z);
+    }
+    raw.rotateX(s.rx);
+    raw.rotateY(s.ry);
+    raw.rotateZ(s.rz);
+    raw.translate(s.ox, s.oy, s.oz);
+
+    const nonIndexed = raw.index ? raw.toNonIndexed() : raw;
+    if (nonIndexed !== raw) raw.dispose();
+    nonIndexed.computeVertexNormals();
+
+    paintVertexColors(nonIndexed, (_x, y, _z, _nx, ny, _nz, out) => {
+      const topFactor = THREE.MathUtils.clamp(ny * 0.65 + (y + 0.4) * 0.28, 0, 1);
+      if (topFactor < 0.5) {
+        out.copy(creviceCol).lerp(faceCol, topFactor * 2);
+      } else {
+        out.copy(faceCol).lerp(shelfCol, (topFactor - 0.5) * 2);
+      }
+    });
+    parts.push(nonIndexed);
+  }
+
+  return mergePartGeometries(parts, true);
+}
+
+/**
+ * Gnarled weathered fallen woodland log / coastal driftwood trunk with broken limb stubs
+ * and neutral damp-base-to-sunlit-top vertex shading.
+ */
+export function createFallenLogGeo(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+
+  const mainCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-1.65, 0.16, -0.06),
+    new THREE.Vector3(-0.55, 0.21, 0.08),
+    new THREE.Vector3(0.65, 0.18, -0.05),
+    new THREE.Vector3(1.72, 0.12, 0.06),
+  ]);
+  parts.push(
+    createTaperedTubeGeo(
+      mainCurve,
+      10,
+      8,
+      (t, angle) => {
+        const base = THREE.MathUtils.lerp(0.28, 0.15, t);
+        const rootFlare = Math.pow(Math.max(0, 1 - t * 4.2), 2) * (0.11 + 0.05 * Math.sin(angle * 4));
+        const ridge = 0.018 * Math.sin(angle * 5 + t * 6.0);
+        return base + rootFlare + ridge;
+      },
+      true,
+    ),
+  );
+
+  // Broken snag stub projecting upward from mid-trunk
+  const stubA = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.18, 0.24, 0.04),
+    new THREE.Vector3(0.08, 0.56, 0.26),
+    new THREE.Vector3(0.26, 0.72, 0.42),
+  ]);
+  parts.push(createTaperedTubeGeo(stubA, 5, 6, (t) => THREE.MathUtils.lerp(0.095, 0.032, t), true));
+
+  // Secondary short weathered fork near the crown end
+  const stubB = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0.92, 0.19, -0.03),
+    new THREE.Vector3(1.22, 0.36, -0.28),
+  ]);
+  parts.push(createTaperedTubeGeo(stubB, 4, 5, (t) => THREE.MathUtils.lerp(0.075, 0.028, t), true));
+
+  const merged = mergePartGeometries(parts, false);
+  const darkUnder = new THREE.Color(0x463d34);
+  const barkMid = new THREE.Color(0xa69b8d);
+  const topLight = new THREE.Color(0xdbd8cc);
+  paintVertexColors(merged, (_x, y, _z, _nx, ny, _nz, out) => {
+    const lift = THREE.MathUtils.clamp((ny * 0.5 + 0.5) * 0.7 + THREE.MathUtils.clamp(y, 0, 0.6) * 0.5, 0, 1);
+    if (lift < 0.55) {
+      out.copy(darkUnder).lerp(barkMid, lift / 0.55);
+    } else {
+      out.copy(barkMid).lerp(topLight, (lift - 0.55) / 0.45);
+    }
+  });
+  return merged;
+}
+
+/**
+ * Low arid desert wadi sagebrush / agave rosette scrub with arching leathery blades.
+ */
+export function createDesertScrubGeo(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const bladeSpecs: Array<{ angle: number; len: number; arch: number; width: number }> = [];
+  for (let i = 0; i < 10; i++) {
+    const outer = i < 6;
+    bladeSpecs.push({
+      angle: (i / (outer ? 6 : 4)) * Math.PI * 2 + (outer ? 0 : 0.52),
+      len: outer ? 0.68 + (i % 3) * 0.1 : 0.44 + (i % 2) * 0.08,
+      arch: outer ? 0.24 + (i % 2) * 0.06 : 0.38 + (i % 2) * 0.06,
+      width: outer ? 0.062 : 0.048,
+    });
+  }
+
+  const baseCol = new THREE.Color(0x6e624d);
+  const tipCol = new THREE.Color(0xd2d8c5);
+
+  for (const b of bladeSpecs) {
+    const ca = Math.cos(b.angle);
+    const sa = Math.sin(b.angle);
+    const curve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(ca * 0.04, -0.04, sa * 0.04),
+      new THREE.Vector3(ca * b.len * 0.52, b.arch, sa * b.len * 0.52),
+      new THREE.Vector3(ca * b.len, b.arch * 0.68, sa * b.len),
+    ]);
+    const stem = createTaperedTubeGeo(
+      curve,
+      5,
+      5,
+      (t) => b.width * (1 - t * 0.84),
+      true,
+    );
+    paintVertexColors(stem, (x, y, z, _nx, _ny, _nz, out) => {
+      const dist = THREE.MathUtils.clamp((Math.hypot(x, z) + Math.max(0, y) * 0.6) / (b.len + 0.15), 0, 1);
+      out.copy(baseCol).lerp(tipCol, dist);
+    });
+    parts.push(stem);
+  }
+
+  return mergePartGeometries(parts, true);
 }

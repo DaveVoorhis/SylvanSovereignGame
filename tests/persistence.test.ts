@@ -10,7 +10,9 @@ import {
   SaveStore,
   type SaveGameRecord,
 } from '@core/SaveStore';
-import { WorldState } from '@simulation/WorldState';
+import { BUILDING_CATALOG } from '@simulation/settlements/BuildingCatalog';
+import { computeDryStructureGroundY } from '@simulation/settlements/Settlement';
+import { WorldState, type WorldSnapshot } from '@simulation/WorldState';
 
 /** Minimal synchronous-callback IDBFactory fake for testing SaveStore in Node. */
 function createFakeIndexedDB(): IDBFactory {
@@ -435,6 +437,251 @@ describe('WorldState persistence & IndexedDB SaveStore', () => {
     for (const c of restored.creatures) {
       expect(Number.isFinite(c.x)).toBe(true);
       expect(Number.isFinite(c.z)).toBe(true);
+    }
+  });
+
+  it('re-elevates buried or floating saved buildings onto the live terrain surface while preserving RNG state', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 424242,
+      initialSettlements: 2,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 6,
+      deityDecisionIntervalSec: 999,
+    });
+
+    const origSettlement = world.settlements[0];
+    expect(origSettlement.buildings.length).toBeGreaterThanOrEqual(2);
+    const origB0Pos = { ...origSettlement.buildings[0].position };
+    const origB1Pos = { ...origSettlement.buildings[1].position };
+
+    const snap = JSON.parse(JSON.stringify(world.toSnapshot())) as {
+      settlements: Array<{
+        groundY: number;
+        buildings: Array<{ position: { x: number; z: number }; groundY: number }>;
+      }>;
+    } & WorldSnapshot;
+
+    // Simulate a saved game from an older flatter terrain where groundY is buried or floating
+    snap.settlements[0].groundY = -8.5;
+    snap.settlements[0].buildings[0].groundY = -12.0;
+    snap.settlements[0].buildings[1].groundY = 45.0;
+
+    const restored = WorldState.fromSnapshot(new EventBus(), snap);
+    expect(restored.rng.getState()).toBe(world.rng.getState());
+
+    const rs = restored.settlements[0];
+    const expectedCenterY = computeDryStructureGroundY(restored.terrain, rs.center.x, rs.center.z, 2.4);
+    expect(rs.groundY).toBeCloseTo(expectedCenterY, 6);
+    expect(rs.groundY).toBeGreaterThanOrEqual(restored.terrain.getHeightAt(rs.center.x, rs.center.z) - 1e-4);
+
+    const rb0 = rs.buildings[0];
+    const rb1 = rs.buildings[1];
+    // Valid dryland (x, z) coordinates are preserved while heights are corrected onto the live surface
+    expect(rb0.position.x).toBeCloseTo(origB0Pos.x, 5);
+    expect(rb0.position.z).toBeCloseTo(origB0Pos.z, 5);
+    expect(rb1.position.x).toBeCloseTo(origB1Pos.x, 5);
+    expect(rb1.position.z).toBeCloseTo(origB1Pos.z, 5);
+
+    for (const b of [rb0, rb1]) {
+      const bp = BUILDING_CATALOG[b.type];
+      const expectedY = computeDryStructureGroundY(
+        restored.terrain,
+        b.position.x,
+        b.position.z,
+        bp.footprintRadius,
+      );
+      expect(b.groundY).toBeCloseTo(expectedY, 6);
+      expect(b.groundY).toBeGreaterThanOrEqual(restored.terrain.getHeightAt(b.position.x, b.position.z) - 1e-4);
+      expect(b.groundY).toBeGreaterThanOrEqual(
+        restored.terrain.getRenderedSurfaceHeightAt(b.position.x, b.position.z) - 1e-4,
+      );
+      expect(b.groundY).toBeGreaterThan(restored.terrain.waterLevel);
+    }
+  });
+
+  it('relocates saved dryland buildings that became submerged underwater or on impassable peaks and moves indoor creatures with them', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 737373,
+      initialSettlements: 2,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 6,
+      deityDecisionIntervalSec: 999,
+    });
+
+    // Locate a swimmable underwater point and an impassable alpine cliff/peak point on this map
+    let submergedSpot: { x: number; z: number } | null = null;
+    let peakSpot: { x: number; z: number } | null = null;
+    for (let z = -220; z <= 200; z += 6) {
+      for (let x = -220; x <= 220; x += 6) {
+        if (!submergedSpot && world.terrain.isSwimmable(x, z)) {
+          submergedSpot = { x, z };
+        }
+        if (
+          !peakSpot &&
+          !world.terrain.isWalkable(x, z, false) &&
+          world.terrain.getHeightAt(x, z) > 26
+        ) {
+          peakSpot = { x, z };
+        }
+        if (submergedSpot && peakSpot) break;
+      }
+      if (submergedSpot && peakSpot) break;
+    }
+    expect(submergedSpot).not.toBeNull();
+    expect(peakSpot).not.toBeNull();
+
+    const s0 = world.settlements[0];
+    const b0 = s0.buildings[0];
+    const indoorCreature = world.creatures.find((c) => c.settlementId === s0.id)!;
+    indoorCreature.homeBuildingId = b0.id;
+    indoorCreature.insideBuildingId = b0.id;
+    indoorCreature.sleepPhase = 'sleeping_indoors';
+    indoorCreature.x = b0.position.x;
+    indoorCreature.z = b0.position.z;
+    indoorCreature.y = b0.groundY;
+
+    const snap = JSON.parse(JSON.stringify(world.toSnapshot())) as {
+      settlements: Array<{
+        buildings: Array<{ position: { x: number; z: number }; groundY: number }>;
+      }>;
+    } & WorldSnapshot;
+
+    // Force building 0 underwater and building 1 onto an impassable mountain peak
+    snap.settlements[0].buildings[0].position = { ...submergedSpot! };
+    snap.settlements[0].buildings[0].groundY = -2.0;
+    snap.settlements[0].buildings[1].position = { ...peakSpot! };
+    snap.settlements[0].buildings[1].groundY = 32.0;
+
+    const restored = WorldState.fromSnapshot(new EventBus(), snap);
+    expect(restored.rng.getState()).toBe(world.rng.getState());
+
+    const rs = restored.settlements[0];
+    const rb0 = rs.buildings[0];
+    const rb1 = rs.buildings[1];
+
+    expect(Math.hypot(rb0.position.x - submergedSpot!.x, rb0.position.z - submergedSpot!.z)).toBeGreaterThan(1.5);
+    expect(Math.hypot(rb1.position.x - peakSpot!.x, rb1.position.z - peakSpot!.z)).toBeGreaterThan(1.5);
+
+    for (const b of rs.buildings) {
+      expect(restored.terrain.isWalkable(b.position.x, b.position.z, false)).toBe(true);
+      const liveH = restored.terrain.getHeightAt(b.position.x, b.position.z);
+      expect(liveH).toBeGreaterThanOrEqual(restored.terrain.waterLevel + 0.12);
+      expect(b.groundY).toBeGreaterThanOrEqual(liveH - 1e-4);
+      expect(b.groundY).toBeGreaterThanOrEqual(
+        restored.terrain.getRenderedSurfaceHeightAt(b.position.x, b.position.z) - 1e-4,
+      );
+    }
+
+    // Sleeping indoor creature stays inside its relocated house at the new coordinates & height
+    const restoredCreature = restored.getCreature(indoorCreature.id)!;
+    expect(restoredCreature.insideBuildingId).toBe(rb0.id);
+    expect(restoredCreature.sleepPhase).toBe('sleeping_indoors');
+    expect(restoredCreature.x).toBeCloseTo(rb0.position.x, 5);
+    expect(restoredCreature.z).toBeCloseTo(rb0.position.z, 5);
+    expect(restoredCreature.y).toBeCloseTo(rb0.groundY, 5);
+
+    for (let i = 0; i < 20; i++) {
+      restored.step(0.1);
+    }
+    for (const c of restored.creatures) {
+      expect(Number.isFinite(c.x)).toBe(true);
+      expect(Number.isFinite(c.y)).toBe(true);
+      expect(Number.isFinite(c.z)).toBe(true);
+    }
+  });
+
+  it('relocates saved waterway buildings stranded on dry land back into swimmable water at waterLevel', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 135791,
+      initialSettlements: 1,
+      initialWaterwaySettlements: 1,
+      initialCreaturesPerSettlement: 6,
+      deityDecisionIntervalSec: 999,
+    });
+
+    const drySettlement = world.settlements.find((s) => s.adaptation !== 'waterway_haven')!;
+    const waterIdx = world.settlements.findIndex((s) => s.adaptation === 'waterway_haven');
+    expect(waterIdx).toBeGreaterThanOrEqual(0);
+
+    const snap = JSON.parse(JSON.stringify(world.toSnapshot())) as {
+      settlements: Array<{
+        buildings: Array<{ position: { x: number; z: number }; groundY: number }>;
+      }>;
+    } & WorldSnapshot;
+
+    // Strand the waterway building high on dry land at the dry settlement's coordinates
+    const strandedSpot = { x: drySettlement.center.x + 1.0, z: drySettlement.center.z + 1.0 };
+    snap.settlements[waterIdx].buildings[0].position = { ...strandedSpot };
+    snap.settlements[waterIdx].buildings[0].groundY = 9.5;
+
+    const restored = WorldState.fromSnapshot(new EventBus(), snap);
+    const rb = restored.settlements[waterIdx].buildings[0];
+    expect(Math.hypot(rb.position.x - strandedSpot.x, rb.position.z - strandedSpot.z)).toBeGreaterThan(2);
+    expect(rb.groundY).toBeCloseTo(restored.terrain.waterLevel, 6);
+
+    const isSwimmable = restored.terrain.isSwimmable(rb.position.x, rb.position.z);
+    const isValidBankEdge =
+      (rb.type === 'beaver_lodge' || rb.type === 'waterwheel_mill') &&
+      restored.terrain.getHeightAt(rb.position.x, rb.position.z) <= restored.terrain.waterLevel + 0.26 &&
+      restored.terrain.getWaterDistance(rb.position.x, rb.position.z) < 3.6;
+    expect(isSwimmable || isValidBankEdge).toBe(true);
+  });
+
+  it('relocates a saved dryland settlement center that fell underwater along with its buildings', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 919191,
+      initialSettlements: 1,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 6,
+      deityDecisionIntervalSec: 999,
+    });
+
+    let deepWaterSpot: { x: number; z: number } | null = null;
+    for (let z = -120; z <= 220 && !deepWaterSpot; z += 6) {
+      for (let x = -180; x <= 180; x += 6) {
+        if (
+          !world.terrain.isWalkable(x, z, false) &&
+          world.terrain.getHeightAt(x, z) < world.terrain.waterLevel - 0.5
+        ) {
+          deepWaterSpot = { x, z };
+          break;
+        }
+      }
+    }
+    expect(deepWaterSpot).not.toBeNull();
+
+    const snap = JSON.parse(JSON.stringify(world.toSnapshot())) as {
+      settlements: Array<{
+        center: { x: number; z: number };
+        groundY: number;
+        buildings: Array<{ position: { x: number; z: number }; groundY: number }>;
+      }>;
+    } & WorldSnapshot;
+
+    const dx = deepWaterSpot!.x - snap.settlements[0].center.x;
+    const dz = deepWaterSpot!.z - snap.settlements[0].center.z;
+    snap.settlements[0].center = { ...deepWaterSpot! };
+    snap.settlements[0].groundY = -3.0;
+    for (const b of snap.settlements[0].buildings) {
+      b.position.x += dx;
+      b.position.z += dz;
+      b.groundY = -3.0;
+    }
+
+    const restored = WorldState.fromSnapshot(new EventBus(), snap);
+    const rs = restored.settlements[0];
+
+    expect(restored.terrain.isWalkable(rs.center.x, rs.center.z, false)).toBe(true);
+    expect(restored.terrain.getHeightAt(rs.center.x, rs.center.z)).toBeGreaterThanOrEqual(
+      restored.terrain.waterLevel + 0.12,
+    );
+    expect(rs.groundY).toBeGreaterThanOrEqual(restored.terrain.getHeightAt(rs.center.x, rs.center.z) - 1e-4);
+
+    for (const b of rs.buildings) {
+      expect(restored.terrain.isWalkable(b.position.x, b.position.z, false)).toBe(true);
+      const liveH = restored.terrain.getHeightAt(b.position.x, b.position.z);
+      expect(liveH).toBeGreaterThanOrEqual(restored.terrain.waterLevel + 0.12);
+      expect(b.groundY).toBeGreaterThanOrEqual(liveH - 1e-4);
     }
   });
 });

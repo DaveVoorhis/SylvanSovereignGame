@@ -55,7 +55,10 @@ const STEER_SIN = Float64Array.from(STEER_OFFSETS, (a) => Math.sin(a));
 const FALLBACK_DETOUR_MAGS = [0.48, 0.92, 1.42, 2.05, Math.PI];
 const TARGET_RING_RADII = [1.4, 2.8, 4.4];
 const TARGET_ANGLE_OFFSETS = [0, 0.55, -0.55, 1.15, -1.15, 1.85, -1.85, Math.PI];
-const ESCAPE_DISTS = [4.8, 3.2];
+const ESCAPE_DISTS_PRIMARY = [9.5, 6.5, 14.0, 4.2, 2.8];
+const ESCAPE_DISTS_ESCALATED = [14.0, 10.0, 6.5, 4.2, 2.8];
+const LOOP_TRAIL_CAPACITY = 8;
+const LOOP_SAMPLE_INTERVAL = 0.75;
 const ALL_FALLBACK_RESOURCES: readonly ResourceType[] = [
   'timber',
   'stone',
@@ -1169,7 +1172,10 @@ export class CreatureAI {
 
     // 3a. Unfinished waterway bridges need builders on the riverbank
     const unfinishedBridge = world.bridges.find(
-      (b) => b.settlementId === home.id && !b.completed,
+      (b) =>
+        b.settlementId === home.id &&
+        !b.completed &&
+        (creature.avoidTargetTimer <= 0 || b.id !== creature.avoidTargetId),
     );
     if (
       unfinishedBridge &&
@@ -1188,7 +1194,11 @@ export class CreatureAI {
     }
 
     // 3b. Unfinished buildings need builders (builders & artisans eagerly pitch in across expanding districts!)
-    const unfinishedList = home.buildings.filter((b) => !b.completed || b.disassembling);
+    const unfinishedList = home.buildings.filter(
+      (b) =>
+        (!b.completed || b.disassembling) &&
+        (creature.avoidTargetTimer <= 0 || b.id !== creature.avoidTargetId),
+    );
     if (
       unfinishedList.length > 0 &&
       (creature.role === 'builder' ||
@@ -1264,6 +1274,7 @@ export class CreatureAI {
     const sacredSite = home.buildings.find(
       (b) =>
         b.completed &&
+        (creature.avoidTargetTimer <= 0 || b.id !== creature.avoidTargetId) &&
         (b.type === 'shrine' ||
           b.type === 'library' ||
           b.type === 'tide_shrine' ||
@@ -1300,6 +1311,7 @@ export class CreatureAI {
       const hangouts = home.buildings.filter(
         (b) =>
           b.completed &&
+          (creature.avoidTargetTimer <= 0 || b.id !== creature.avoidTargetId) &&
           (b.type === 'tavern' ||
             b.type === 'market_stall' ||
             b.type === 'fountain_plaza' ||
@@ -1435,16 +1447,36 @@ export class CreatureAI {
       }
     }
 
+    const avoidedResId = creature.avoidTargetTimer > 0 ? creature.avoidTargetId : null;
     let node = creature.def.strictlyAquatic
       ? undefined
-      : world.terrain.findNearestResourceAt(creature.x, creature.z, desiredTypes, 1.2);
+      : world.terrain.findNearestResourceAt(
+          creature.x,
+          creature.z,
+          desiredTypes,
+          1.2,
+          avoidedResId,
+        );
+    if (node && this.isPointInAvoidZone(creature, node.position.x, node.position.z, 6.5)) {
+      node = world.terrain.findNearestResourceAt(creature.x, creature.z, desiredTypes, 1.2, node.id);
+    }
     if (!node && !creature.def.strictlyAquatic) {
       node = world.terrain.findNearestResourceAt(
         creature.x,
         creature.z,
         ALL_FALLBACK_RESOURCES,
         1.0,
+        avoidedResId,
       );
+      if (node && this.isPointInAvoidZone(creature, node.position.x, node.position.z, 6.5)) {
+        node = world.terrain.findNearestResourceAt(
+          creature.x,
+          creature.z,
+          ALL_FALLBACK_RESOURCES,
+          1.0,
+          node.id,
+        );
+      }
     }
     if (node) {
       creature.activity =
@@ -1469,6 +1501,20 @@ export class CreatureAI {
       wanderX = cx;
       wanderZ = cz;
       if (!creature.def.strictlyAquatic || world.terrain.isSwimmable(cx, cz)) break;
+    }
+    if (!creature.def.strictlyAquatic && this.isPointInAvoidZone(creature, wanderX, wanderZ, 8.5)) {
+      const baseAngle = Math.atan2(wanderZ - home.center.z, wanderX - home.center.x);
+      const r = Math.max(4.5, Math.hypot(wanderX - home.center.x, wanderZ - home.center.z));
+      for (let shift = 1; shift <= 5; shift++) {
+        const altAng = baseAngle + shift * 1.15;
+        const ax = home.center.x + Math.cos(altAng) * r;
+        const az = home.center.z + Math.sin(altAng) * r;
+        if (!this.isPointInAvoidZone(creature, ax, az, 8.5)) {
+          wanderX = ax;
+          wanderZ = az;
+          break;
+        }
+      }
     }
     creature.targetX = wanderX;
     creature.targetZ = wanderZ;
@@ -1668,7 +1714,7 @@ export class CreatureAI {
         ? party.waypoints[party.waypointIndex]
         : { x: tx, z: tz };
 
-    if (creature.detourTimer <= 0) {
+    if (creature.detourTimer <= 0 && creature.deadlockEscapeTimer <= 0) {
       creature.targetX = activeGoal.x;
       creature.targetZ = activeGoal.z;
     }
@@ -2125,6 +2171,7 @@ export class CreatureAI {
         creature.actionTimer = world.rng.range(10, 16) * creature.def.sleep.durationScale;
         creature.thought = this.getOutdoorSleepThought(creature, creature.sleepResumeActivity !== null);
         creature.resetNavigationState();
+        creature.resetDeadlockState();
       }
       return;
     }
@@ -2327,7 +2374,7 @@ export class CreatureAI {
     const anchorKind = war.phase === 'mustering' ? 'rally' : 'front';
     const slot = world.wars.getArmyTargetSlotPosition(war, creature, anchorKind);
 
-    if (creature.detourTimer <= 0) {
+    if (creature.detourTimer <= 0 && creature.deadlockEscapeTimer <= 0) {
       const distToSlot = Math.hypot(slot.x - creature.x, slot.z - creature.z);
       if (war.phase === 'mustering' && distToSlot <= 2.2) {
         // Stand at attention in formation facing the battlefield while the rest of the army musters
@@ -2926,12 +2973,164 @@ export class CreatureAI {
     }
   }
 
+  /** True when (x, z) lies inside the creature's recently deadlocked pocket while its cooldown is active. */
+  private isPointInAvoidZone(creature: Creature, x: number, z: number, radius = 7.0): boolean {
+    if (creature.avoidZoneTimer <= 0 || Number.isNaN(creature.avoidZoneX)) return false;
+    const dx = x - creature.avoidZoneX;
+    const dz = z - creature.avoidZoneZ;
+    return dx * dx + dz * dz < radius * radius;
+  }
+
   /**
-   * Recovers a creature caught in a tight nonproductive loop (e.g. wedged behind dense buildings
-   * or targeting an unreachable spot across a river) by canceling the blocked task and steering
-   * out into nearby open walkable ground.
+   * Sliding-window movement-loop deadlock detector.
+   * Tracks an 8-point breadcrumb ring (6.0s window) across task switches so oscillation loops
+   * (e.g. entering shallow water -> turning -> walking toward a rock -> turning back into water),
+   * tight closed orbits, and pinned micro-stalls are detected reliably without false positives on
+   * combat, sports, dancing, working, or stationary resting.
+   */
+  private updateMovementLoopDetector(
+    creature: Creature,
+    world: WorldState,
+    dt: number,
+    dist: number,
+    stopDist: number,
+  ): boolean {
+    if (
+      creature.insideBuildingId !== null ||
+      creature.isActivelyWorking ||
+      creature.isActivelySleeping() ||
+      creature.isDancingAtCelebration ||
+      creature.activity === 'fighting' ||
+      creature.activity === 'playing_sport' ||
+      creature.activity === 'playing' ||
+      creature.activity === 'nesting' ||
+      creature.activity === 'courting'
+    ) {
+      creature.resetLoopTrail();
+      return false;
+    }
+
+    if (dist <= stopDist) {
+      creature.loopIdleTimer += dt;
+      if (creature.loopIdleTimer >= 1.0) {
+        creature.resetLoopTrail();
+      }
+      return false;
+    }
+
+    creature.loopIdleTimer = 0;
+    creature.loopSampleTimer += dt;
+    if (creature.loopSampleTimer < LOOP_SAMPLE_INTERVAL) {
+      return false;
+    }
+    creature.loopSampleTimer -= LOOP_SAMPLE_INTERVAL;
+
+    const slot = creature.loopTrailHead;
+    creature.loopTrailX[slot] = creature.x;
+    creature.loopTrailZ[slot] = creature.z;
+    creature.loopTrailHead = (slot + 1) % LOOP_TRAIL_CAPACITY;
+    if (creature.loopTrailCount < LOOP_TRAIL_CAPACITY) {
+      creature.loopTrailCount++;
+    }
+
+    if (creature.deadlockGraceTimer > 0 || creature.loopTrailCount < 5) {
+      return false;
+    }
+
+    const count = creature.loopTrailCount;
+    const oldestIdx = (creature.loopTrailHead - count + LOOP_TRAIL_CAPACITY) % LOOP_TRAIL_CAPACITY;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    let pathLen = 0;
+    let reversals = 0;
+    let refUx = 0;
+    let refUz = 0;
+    let hasRefDir = false;
+    let prevX = 0;
+    let prevZ = 0;
+    let firstX = 0;
+    let firstZ = 0;
+    let lastX = 0;
+    let lastZ = 0;
+
+    for (let i = 0; i < count; i++) {
+      const idx = (oldestIdx + i) % LOOP_TRAIL_CAPACITY;
+      const px = creature.loopTrailX[idx];
+      const pz = creature.loopTrailZ[idx];
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (pz < minZ) minZ = pz;
+      if (pz > maxZ) maxZ = pz;
+      if (i === 0) {
+        firstX = px;
+        firstZ = pz;
+      } else {
+        const sdx = px - prevX;
+        const sdz = pz - prevZ;
+        const segLen = Math.hypot(sdx, sdz);
+        pathLen += segLen;
+        if (segLen >= 0.35) {
+          const ux = sdx / segLen;
+          const uz = sdz / segLen;
+          if (!hasRefDir) {
+            refUx = ux;
+            refUz = uz;
+            hasRefDir = true;
+          } else if (ux * refUx + uz * refUz < -0.35) {
+            reversals++;
+            refUx = ux;
+            refUz = uz;
+          }
+        }
+      }
+      prevX = px;
+      prevZ = pz;
+      lastX = px;
+      lastZ = pz;
+    }
+
+    const bboxSpan = Math.max(maxX - minX, maxZ - minZ);
+    const netDisp = Math.hypot(lastX - firstX, lastZ - firstZ);
+
+    const isOscillationLoop =
+      reversals >= 2 &&
+      bboxSpan < 6.8 &&
+      pathLen >= 2.8 &&
+      netDisp < Math.max(2.6, pathLen * 0.42);
+    const isClosedOrbitLoop =
+      count >= 7 && pathLen >= 7.5 && bboxSpan < 4.8 && netDisp < 2.2;
+    const isPinnedDeadlock =
+      count >= 6 && dist > 1.2 && bboxSpan < 1.25 && pathLen < 2.0 && netDisp < 0.85;
+
+    if (isOscillationLoop || isClosedOrbitLoop || isPinnedDeadlock) {
+      this.recoverFromStuck(creature, world);
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Resolves a detected movement-loop deadlock by recording the blocked target/zone, escalating
+   * search distance, rotating away from blocked & previously attempted escape headings, preferring
+   * open dry corridors over shallow-water pockets, and committing to an alternative escape route
+   * (including a 2-leg flanking dogleg when boxed into a U-shaped cove or rock cluster).
    */
   private recoverFromStuck(creature: Creature, world: WorldState): void {
+    const terrain = world.terrain;
+    // Sleepy creatures blocked from their doorway on dry land fall back cleanly to outdoor sleep
+    if (
+      creature.activity === 'resting' &&
+      creature.sleepPhase === 'heading_home' &&
+      (creature.def.strictlyAquatic || terrain.getHeightAt(creature.x, creature.z) >= terrain.waterLevel + 0.12)
+    ) {
+      creature.navLoopCount = 2;
+      creature.resetLoopTrail();
+      creature.deadlockGraceTimer = 2.0;
+      return;
+    }
+
     const home = world.getSettlement(creature.settlementId);
     if (creature.activity === 'trading' && creature.tradeCarrying && creature.tradeCargoAmount > 0 && home) {
       home.stockpile[creature.tradeCarrying] += creature.tradeCargoAmount;
@@ -2948,6 +3147,37 @@ export class CreatureAI {
       creature.activeWarId !== null &&
       world.wars.getWarById(creature.activeWarId) !== undefined;
 
+    // Capture blocked goal vector & target ID before clearing task state
+    const toGoalX = creature.targetX - creature.x;
+    const toGoalZ = creature.targetZ - creature.z;
+    const blockedGoalAng =
+      toGoalX * toGoalX + toGoalZ * toGoalZ > 0.25 ? Math.atan2(toGoalZ, toGoalX) : NaN;
+    const failedTargetId =
+      creature.targetResourceId ?? creature.targetBuildingId ?? creature.targetBridgeId;
+
+    // Escalate if deadlocking again within the same trapped region; otherwise start a fresh origin
+    if (
+      !Number.isNaN(creature.deadlockOriginX) &&
+      Math.hypot(creature.x - creature.deadlockOriginX, creature.z - creature.deadlockOriginZ) < 8.5
+    ) {
+      creature.deadlockEscalation = Math.min(5, creature.deadlockEscalation + 1);
+    } else {
+      creature.deadlockEscalation = 1;
+      creature.deadlockOriginX = creature.x;
+      creature.deadlockOriginZ = creature.z;
+      creature.lastEscapeAngle = NaN;
+    }
+
+    if (!keepEmigrating && !keepWarMarching) {
+      if (failedTargetId) {
+        creature.avoidTargetId = failedTargetId;
+        creature.avoidTargetTimer = 16 + creature.deadlockEscalation * 6;
+      }
+      creature.avoidZoneX = creature.x;
+      creature.avoidZoneZ = creature.z;
+      creature.avoidZoneTimer = 14 + creature.deadlockEscalation * 4;
+    }
+
     creature.activity = 'idle';
     creature.targetResourceId = null;
     creature.targetBuildingId = null;
@@ -2962,68 +3192,239 @@ export class CreatureAI {
       creature.emigrationTargetZ = null;
     }
     creature.resetNavigationState();
+    creature.resetLoopTrail();
+    creature.deadlockGraceTimer = 3.6;
 
     const creatureR = this.getCreatureRadius(creature);
-    const baseAng = home
-      ? Math.atan2(home.center.z - creature.z, home.center.x - creature.x)
-      : creature.heading;
+    const useEmigrantTraverse =
+      (keepEmigrating || keepWarMarching) && !creature.def.strictlyAquatic && !creature.def.aerial;
+    const preferDryLand =
+      !creature.def.strictlyAquatic && !creature.def.aquatic && !creature.def.aerial;
+    const canStep = (px: number, pz: number): boolean =>
+      useEmigrantTraverse
+        ? terrain.canEmigrantTraverse(px, pz)
+        : terrain.canCreatureTraverse(px, pz, creature.def);
+
+    // Rotate search anchor away from the blocked goal and shift on each escalation
+    const flankSign = creature.deadlockEscalation % 2 === 1 ? 1 : -1;
+    const baseAng = !Number.isNaN(blockedGoalAng)
+      ? blockedGoalAng + flankSign * (Math.PI * 0.52 + (creature.deadlockEscalation - 1) * 0.45)
+      : home
+        ? Math.atan2(home.center.z - creature.z, home.center.x - creature.x) +
+          (creature.deadlockEscalation - 1) * 0.78
+        : Math.atan2(Math.cos(creature.heading), Math.sin(creature.heading)) + Math.PI * 0.65;
+
+    const fwdX = Math.sin(creature.heading);
+    const fwdZ = Math.cos(creature.heading);
+    const escapeDists =
+      creature.deadlockEscalation >= 2 ? ESCAPE_DISTS_ESCALATED : ESCAPE_DISTS_PRIMARY;
+    const prevEscapeAng = creature.lastEscapeAngle;
 
     let bestX = creature.x;
     let bestZ = creature.z;
+    let bestDist = 0;
     let bestScore = -Infinity;
+    let bestLeg2Sign: -1 | 0 | 1 = 0;
 
-    for (let k = 0; k < 12; k++) {
-      const ang = baseAng + (k * Math.PI * 2) / 12;
+    const probeOpenNeighbors = (cx: number, cz: number, ang: number): number => {
+      let open = 0;
+      for (let ni = 0; ni < 4; ni++) {
+        const nx = cx + (ni === 0 ? 1.6 : ni === 1 ? -1.6 : 0);
+        const nz = cz + (ni === 2 ? 1.6 : ni === 3 ? -1.6 : 0);
+        if (!canStep(nx, nz)) continue;
+        world.obstacles.resolveCollisionsInto(nx, nz, creatureR, 0, ang);
+        if (!world.obstacles.resCollided) open++;
+      }
+      return open;
+    };
+
+    const maxBoundR = terrain.playableRadius - 1.8;
+    for (let k = 0; k < 16; k++) {
+      const ang = baseAng + (k * Math.PI * 2) / 16;
       const dx = Math.cos(ang);
       const dz = Math.sin(ang);
 
-      for (let ei = 0; ei < ESCAPE_DISTS.length; ei++) {
-        const dist = ESCAPE_DISTS[ei];
+      for (let ei = 0; ei < escapeDists.length; ei++) {
+        const dist = escapeDists[ei];
         const cx = creature.x + dx * dist;
         const cz = creature.z + dz * dist;
-        if (Math.hypot(cx, cz) > world.terrain.playableRadius - 1.5) continue;
-        const stepOk =
-          (keepEmigrating || keepWarMarching) && !creature.def.strictlyAquatic
-            ? world.terrain.canEmigrantTraverse(cx, cz)
-            : world.terrain.canCreatureTraverse(cx, cz, creature.def);
-        if (!stepOk) continue;
-
-        // Verify midpoint is also traversable so the escape vector doesn't cross hazards
-        const midX = creature.x + dx * (dist * 0.5);
-        const midZ = creature.z + dz * (dist * 0.5);
-        const midOk =
-          (keepEmigrating || keepWarMarching) && !creature.def.strictlyAquatic
-            ? world.terrain.canEmigrantTraverse(midX, midZ)
-            : world.terrain.canCreatureTraverse(midX, midZ, creature.def);
-        if (!midOk) continue;
+        if (cx * cx + cz * cz > maxBoundR * maxBoundR) continue;
+        if (!canStep(cx, cz)) continue;
 
         world.obstacles.resolveCollisionsInto(cx, cz, creatureR, 0, ang);
         if (world.obstacles.resCollided) continue;
 
-        world.obstacles.resolveCollisionsInto(midX, midZ, creatureR, 0, ang);
-        const score = (world.obstacles.resCollided ? -2.0 : 2.0) + dist * 0.35 + (k === 0 ? 0.5 : 0);
+        // Verify 25%, 50%, 75% ray integrity so the escape corridor doesn't cross deep water or rocks
+        let rayTraversable = true;
+        let midCollisions = 0;
+        for (let si = 1; si <= 3; si++) {
+          const frac = si * 0.25;
+          const sx = creature.x + dx * (dist * frac);
+          const sz = creature.z + dz * (dist * frac);
+          if (!canStep(sx, sz)) {
+            rayTraversable = false;
+            break;
+          }
+          world.obstacles.resolveCollisionsInto(sx, sz, creatureR, 0, ang);
+          if (world.obstacles.resCollided) {
+            midCollisions++;
+            if (midCollisions >= 2) {
+              rayTraversable = false;
+              break;
+            }
+          }
+        }
+        if (!rayTraversable) continue;
+
+        let score = (midCollisions === 0 ? 3.5 : -3.5) + Math.min(12.0, dist) * 0.32;
+        score += probeOpenNeighbors(cx, cz, ang) * 0.9;
+
+        // For non-aquatic/amphibious land walkers (e.g. turtles), escape onto dry open ground
+        // rather than re-entering a shallow-water pocket that dead-ends at deep water
+        if (preferDryLand) {
+          const endH = terrain.getHeightAt(cx, cz);
+          const midH = terrain.getHeightAt(creature.x + dx * (dist * 0.5), creature.z + dz * (dist * 0.5));
+          if (endH < terrain.waterLevel + 0.16) {
+            score -= 5.8;
+          } else if (endH >= terrain.waterLevel + 0.35) {
+            score += 2.5;
+          }
+          if (midH < terrain.waterLevel + 0.12) {
+            score -= 2.4;
+          }
+        }
+
+        // Penalize continuing into the blocked goal direction; reward flanking for long treks
+        if (!Number.isNaN(blockedGoalAng)) {
+          const goalAlign = Math.cos(ang - blockedGoalAng);
+          if (goalAlign > 0.65) {
+            score -= 5.2 * goalAlign;
+          } else if ((keepEmigrating || keepWarMarching) && Math.abs(goalAlign) < 0.45) {
+            score += 2.2;
+          }
+        }
+
+        // Explicitly penalize repeating the previously tried escape direction
+        if (!Number.isNaN(prevEscapeAng)) {
+          const prevAlign = Math.cos(ang - prevEscapeAng);
+          if (prevAlign > 0.55) {
+            score -= 6.5 * prevAlign;
+          }
+        }
+
+        // Reward genuinely moving away from the trapped pocket origin
+        if (!Number.isNaN(creature.deadlockOriginX)) {
+          const originDist = Math.hypot(
+            cx - creature.deadlockOriginX,
+            cz - creature.deadlockOriginZ,
+          );
+          score += Math.min(14.0, originDist) * 0.35;
+        }
+
+        // Gentle smoothness tie-breaker favoring smaller turns among equally open corridors
+        score += (dx * fwdX + dz * fwdZ) * 0.35;
+
         if (score > bestScore) {
           bestScore = score;
           bestX = cx;
           bestZ = cz;
+          bestDist = dist;
+          bestLeg2Sign = 0;
+        }
+      }
+    }
+
+    // 2-leg flanking dogleg search when boxed into a tight U-cove or rock cluster with no clean direct exit
+    if (bestScore < 2.0 || bestDist < 5.0) {
+      const leg1Dists = [3.6, 5.2];
+      const leg2Turns = [1.25, -1.25, 1.75, -1.75];
+      const leg2Dist = 6.5;
+      for (let k = 0; k < 12; k++) {
+        const ang1 = baseAng + (k * Math.PI * 2) / 12;
+        const dx1 = Math.cos(ang1);
+        const dz1 = Math.sin(ang1);
+        for (let li = 0; li < leg1Dists.length; li++) {
+          const d1 = leg1Dists[li];
+          const m1x = creature.x + dx1 * d1;
+          const m1z = creature.z + dz1 * d1;
+          if (m1x * m1x + m1z * m1z > maxBoundR * maxBoundR) continue;
+          if (!canStep(m1x, m1z)) continue;
+          if (!canStep(creature.x + dx1 * (d1 * 0.5), creature.z + dz1 * (d1 * 0.5))) continue;
+          world.obstacles.resolveCollisionsInto(m1x, m1z, creatureR, 0, ang1);
+          if (world.obstacles.resCollided) continue;
+
+          for (let ti = 0; ti < leg2Turns.length; ti++) {
+            const turn = leg2Turns[ti];
+            const ang2 = ang1 + turn;
+            const dx2 = Math.cos(ang2);
+            const dz2 = Math.sin(ang2);
+            const e2x = m1x + dx2 * leg2Dist;
+            const e2z = m1z + dz2 * leg2Dist;
+            if (e2x * e2x + e2z * e2z > maxBoundR * maxBoundR) continue;
+            if (!canStep(e2x, e2z)) continue;
+            if (!canStep(m1x + dx2 * (leg2Dist * 0.5), m1z + dz2 * (leg2Dist * 0.5))) continue;
+            world.obstacles.resolveCollisionsInto(e2x, e2z, creatureR, 0, ang2);
+            if (world.obstacles.resCollided) continue;
+
+            let doglegScore = 3.0 + probeOpenNeighbors(e2x, e2z, ang2) * 0.9;
+            if (preferDryLand) {
+              const h1 = terrain.getHeightAt(m1x, m1z);
+              const h2 = terrain.getHeightAt(e2x, e2z);
+              if (h2 < terrain.waterLevel + 0.16) doglegScore -= 5.5;
+              else if (h2 >= terrain.waterLevel + 0.35) doglegScore += 2.6;
+              if (h1 < terrain.waterLevel + 0.12) doglegScore -= 2.2;
+            }
+            if (!Number.isNaN(prevEscapeAng)) {
+              const prevAlign = Math.cos(ang1 - prevEscapeAng);
+              if (prevAlign > 0.55) doglegScore -= 5.5 * prevAlign;
+            }
+            if (!Number.isNaN(creature.deadlockOriginX)) {
+              const originDist = Math.hypot(
+                e2x - creature.deadlockOriginX,
+                e2z - creature.deadlockOriginZ,
+              );
+              doglegScore += Math.min(14.0, originDist) * 0.4;
+            }
+            if (doglegScore > bestScore) {
+              bestScore = doglegScore;
+              bestX = m1x;
+              bestZ = m1z;
+              bestDist = d1;
+              bestLeg2Sign = turn > 0 ? 1 : -1;
+            }
+          }
         }
       }
     }
 
     creature.targetX = bestX;
     creature.targetZ = bestZ;
+    const chosenDx = bestX - creature.x;
+    const chosenDz = bestZ - creature.z;
+    const chosenDist = Math.hypot(chosenDx, chosenDz);
+    if (chosenDist > 0.25) {
+      creature.lastEscapeAngle = Math.atan2(chosenDz, chosenDx);
+      const cross = fwdX * chosenDz - fwdZ * chosenDx;
+      creature.detourSign =
+        bestLeg2Sign !== 0 ? bestLeg2Sign : cross >= 0 ? 1 : -1;
+    } else {
+      creature.detourSign = flankSign;
+    }
+
+    const estSpeed = Math.max(0.85, creature.def.baseSpeed * 0.72);
+    const escapeDuration =
+      bestScore > -Infinity ? Math.min(9.5, Math.max(3.8, chosenDist / estSpeed + 1.4)) : 1.0;
+    creature.deadlockEscapeTimer = escapeDuration;
+    creature.detourTimer = Math.min(4.5, escapeDuration * 0.65);
+
     if (keepEmigrating) {
       creature.activity = 'emigrating';
-      creature.detourTimer = 3.2;
-      creature.detourSign = creature.detourSign === 0 ? 1 : ((-creature.detourSign) as -1 | 1);
       creature.thought = 'Blazing a trail around obstacles toward a new village';
     } else if (keepWarMarching) {
       creature.activity = 'marching';
-      creature.detourTimer = 2.8;
-      creature.detourSign = creature.detourSign === 0 ? 1 : ((-creature.detourSign) as -1 | 1);
       creature.thought = 'Flanking around terrain toward the battlefield!';
     } else {
-      creature.actionTimer = bestScore > -Infinity ? 3.2 : 0.4;
+      creature.actionTimer = escapeDuration;
       creature.thought = 'Finding a clearer woodland path';
     }
   }
@@ -3124,10 +3525,38 @@ export class CreatureAI {
     if (creature.detourTimer <= 0) {
       creature.detourSign = 0;
     }
+    creature.deadlockGraceTimer = Math.max(0, creature.deadlockGraceTimer - dt);
+    creature.deadlockEscapeTimer = Math.max(0, creature.deadlockEscapeTimer - dt);
+    creature.avoidTargetTimer = Math.max(0, creature.avoidTargetTimer - dt);
+    if (creature.avoidTargetTimer <= 0) {
+      creature.avoidTargetId = null;
+    }
+    creature.avoidZoneTimer = Math.max(0, creature.avoidZoneTimer - dt);
+    if (creature.avoidZoneTimer <= 0) {
+      creature.avoidZoneX = NaN;
+      creature.avoidZoneZ = NaN;
+    }
+    if (
+      creature.deadlockEscalation > 0 &&
+      creature.deadlockEscapeTimer <= 0 &&
+      !Number.isNaN(creature.deadlockOriginX)
+    ) {
+      const escDx = creature.x - creature.deadlockOriginX;
+      const escDz = creature.z - creature.deadlockOriginZ;
+      if (escDx * escDx + escDz * escDz >= 81.0) {
+        creature.deadlockEscalation = 0;
+        creature.deadlockOriginX = NaN;
+        creature.deadlockOriginZ = NaN;
+        creature.lastEscapeAngle = NaN;
+      }
+    }
 
     const dx = creature.targetX - creature.x;
     const dz = creature.targetZ - creature.z;
     let dist = Math.sqrt(dx * dx + dz * dz);
+    if (creature.deadlockEscapeTimer > 0 && dist <= 0.9) {
+      creature.deadlockEscapeTimer = 0;
+    }
     const isMarching = creature.activity === 'marching';
     const isUrgentActivity =
       creature.activity === 'fighting' || creature.activity === 'fleeing' || isMarching;
@@ -3235,6 +3664,9 @@ export class CreatureAI {
       } else {
         // Idle woodland strolling
         speedMult = 0.54;
+      }
+      if (creature.deadlockEscapeTimer > 0) {
+        speedMult = Math.max(speedMult, 0.85);
       }
 
       // Tired or elder creatures naturally ease down into a calmer stroll unless in danger or trekking
@@ -3483,6 +3915,12 @@ export class CreatureAI {
         let bestScore = -Infinity;
         let bestIdx = STEER_ZERO_INDEX;
 
+        const discourageShallowWater =
+          creature.def.amphibious &&
+          !creature.def.aquatic &&
+          !canFordWater &&
+          (creature.deadlockEscapeTimer > 0 ||
+            terrain.getHeightAt(creature.targetX, creature.targetZ) >= terrain.waterLevel + 0.12);
         for (let k = 0; k < STEER_OFFSETS.length; k++) {
           const offset = STEER_OFFSETS[k];
           const cosOff = STEER_COS[k];
@@ -3518,6 +3956,9 @@ export class CreatureAI {
                 : terrain.canCreatureTraverse(nearProbeX, nearProbeZ, creature.def);
             if (!nearOk) {
               hazard += 6.5;
+            } else if (discourageShallowWater && terrain.getHeightAt(nearProbeX, nearProbeZ) < terrain.waterLevel + 0.08) {
+              // Prefer flanking around bankside obstacles on dry land rather than diving into shallow water traps
+              hazard += 0.65;
             }
             const midProbeX = creature.x + cx * midProbeStep;
             const midProbeZ = creature.z + cz * midProbeStep;
@@ -3527,6 +3968,8 @@ export class CreatureAI {
                 : terrain.canCreatureTraverse(midProbeX, midProbeZ, creature.def);
             if (!midOk) {
               hazard += 2.6;
+            } else if (discourageShallowWater && terrain.getHeightAt(midProbeX, midProbeZ) < terrain.waterLevel + 0.08) {
+              hazard += 0.35;
             }
             if (farProbeStep > midProbeStep + 0.25) {
               const farProbeX = creature.x + cx * farProbeStep;
@@ -3633,7 +4076,9 @@ export class CreatureAI {
         const straightHazard = this.steerHazards[STEER_ZERO_INDEX];
         if (straightHazard < 0.04 && Math.abs(blendedOffset) < 0.14) {
           // Direct path is clear again — ease out detour lock smoothly without boundary chatter
-          creature.detourTimer = Math.max(0, creature.detourTimer - dt * 3.5);
+          if (creature.deadlockEscapeTimer <= 0) {
+            creature.detourTimer = Math.max(0, creature.detourTimer - dt * 3.5);
+          }
           if (creature.detourTimer <= 0) {
             creature.detourSign = 0;
           }
@@ -3860,6 +4305,8 @@ export class CreatureAI {
         creature.navBestGoalDist = Infinity;
         creature.navProgressTimer = 0;
       }
+      // Sliding-window spatial loop detector (catches water-rock ping-pong & cross-task loops)
+      this.updateMovementLoopDetector(creature, world, dt, dist, stopDist);
     } else if (creature.def.aerial) {
       creature.currentSpeed *= Math.exp(-9 * dt);
       creature.headingVel *= Math.exp(-10 * dt);
@@ -3870,6 +4317,7 @@ export class CreatureAI {
       creature.flightAltitude += (0 - creature.flightAltitude) * (1 - Math.exp(-4.2 * dt));
       creature.navBestGoalDist = Infinity;
       creature.navProgressTimer = 0;
+      this.updateMovementLoopDetector(creature, world, dt, dist, stopDist);
     } else {
       creature.currentSpeed *= Math.exp(-9 * dt);
       creature.headingVel *= Math.exp(-10 * dt);
@@ -3879,6 +4327,7 @@ export class CreatureAI {
       creature.steerHeading = creature.heading;
       creature.navBestGoalDist = Infinity;
       creature.navProgressTimer = 0;
+      this.updateMovementLoopDetector(creature, world, dt, dist, stopDist);
     }
 
     // Keep stationary/just-landed creatures outside newly placed buildings & obstacles

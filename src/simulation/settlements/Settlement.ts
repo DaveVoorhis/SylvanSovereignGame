@@ -15,13 +15,77 @@ import {
   type VillageAdaptationProfile,
 } from './VillageAdaptation';
 
+export interface TerrainHeightSampler {
+  readonly waterLevel: number;
+  getHeightAt(x: number, z: number): number;
+  getRenderedSurfaceHeightAt(x: number, z: number): number;
+}
+
+const DIAG = Math.SQRT1_2;
+
+/**
+ * Computes the grounded elevation for a dryland building or settlement hearth plaza so it sits
+ * cleanly above both the analytical and rendered terrain triangles across its footprint without
+ * getting buried into uphill slopes.
+ */
+export function computeDryStructureGroundY(
+  terrain: TerrainHeightSampler,
+  x: number,
+  z: number,
+  footprintRadius: number,
+): number {
+  const sampleAt = (sx: number, sz: number): number =>
+    Math.max(terrain.getHeightAt(sx, sz), terrain.getRenderedSurfaceHeightAt(sx, sz));
+  const centerY = sampleAt(x, z);
+  const r = Math.max(0.75, footprintRadius * 0.62);
+  const dr = r * DIAG;
+  const maxRimY = Math.max(
+    centerY,
+    sampleAt(x + r, z),
+    sampleAt(x - r, z),
+    sampleAt(x, z + r),
+    sampleAt(x, z - r),
+    sampleAt(x + dr, z + dr),
+    sampleAt(x + dr, z - dr),
+    sampleAt(x - dr, z + dr),
+    sampleAt(x - dr, z - dr),
+  );
+  return Math.max(centerY, maxRimY - 0.14);
+}
+
+/**
+ * Returns true if the center and 8-point perimeter of a dryland structure sit above the
+ * minimum allowed elevation relative to `terrain.waterLevel`.
+ */
+export function isDryFootprintAboveWater(
+  terrain: TerrainHeightSampler,
+  x: number,
+  z: number,
+  footprintRadius: number,
+  minRimOffsetFromWater = -0.08,
+): boolean {
+  const minY = terrain.waterLevel + minRimOffsetFromWater;
+  const r = Math.max(0.75, footprintRadius * 0.62);
+  const dr = r * DIAG;
+  return (
+    terrain.getHeightAt(x + r, z) >= minY &&
+    terrain.getHeightAt(x - r, z) >= minY &&
+    terrain.getHeightAt(x, z + r) >= minY &&
+    terrain.getHeightAt(x, z - r) >= minY &&
+    terrain.getHeightAt(x + dr, z + dr) >= minY &&
+    terrain.getHeightAt(x + dr, z - dr) >= minY &&
+    terrain.getHeightAt(x - dr, z + dr) >= minY &&
+    terrain.getHeightAt(x - dr, z - dr) >= minY
+  );
+}
+
 export interface BuildingInstance {
   readonly id: string;
   readonly settlementId: string;
   readonly type: BuildingType;
-  readonly position: Vec2;
-  readonly groundY: number;
-  readonly rotation: number;
+  position: Vec2;
+  groundY: number;
+  rotation: number;
   progress: number; // 0..100
   completed: boolean;
   /** True while builders are actively dismantling this structure to make room for a larger building. */
@@ -172,7 +236,7 @@ export class Settlement {
   readonly name: string;
   readonly bannerColor: number;
   readonly center: Vec2;
-  readonly groundY: number;
+  groundY: number;
   readonly biome: BiomeType;
   readonly adaptation: VillageAdaptationId;
   readonly foundingSpecies: SpeciesId[];
