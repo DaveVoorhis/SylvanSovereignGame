@@ -654,7 +654,6 @@ export class FloraRenderer {
   private readonly toadstoolStemMat: THREE.MeshStandardMaterial;
   private readonly mushroomStemMesh: THREE.InstancedMesh;
   private readonly mushroomCapMesh: THREE.InstancedMesh;
-  private readonly fairyLanternMat: THREE.MeshStandardMaterial;
   private readonly wildflowerGroup = new THREE.Group();
   private readonly lilyGroup = new THREE.Group();
   private readonly fallenLitterGroup = new THREE.Group();
@@ -859,13 +858,6 @@ export class FloraRenderer {
       roughness: 0.80,
     });
 
-    this.fairyLanternMat = new THREE.MeshStandardMaterial({
-      color: 0xecdcb6,
-      emissive: 0xffaa42,
-      emissiveIntensity: 0.1,
-      roughness: 0.28,
-    });
-
     this.foliageMats = [
       this.oakFoliageMat,
       this.pineFoliageMat,
@@ -895,7 +887,6 @@ export class FloraRenderer {
       this.bushMat,
       this.toadstoolCapMat,
       this.toadstoolStemMat,
-      this.fairyLanternMat,
     );
 
     const dummy = new THREE.Object3D();
@@ -906,12 +897,10 @@ export class FloraRenderer {
     if (oaks.length > 0) {
       const trunkGeo = createGnarledOakTrunkGeo();
       const crownGeo = createOakCanopyGeo();
-      const lanternGeo = new THREE.SphereGeometry(0.12, 10, 8);
-      this.disposables.push(trunkGeo, crownGeo, lanternGeo);
+      this.disposables.push(trunkGeo, crownGeo);
 
       const indexedOaks = oaks.map((spot, origIdx) => ({ spot, origIdx }));
       const oakChunks = partitionByGrid(indexedOaks, (o) => o.spot.x, (o) => o.spot.z, mapHalfExtent, 5);
-      const lanternPositions: THREE.Vector3[] = [];
 
       for (const chunk of oakChunks) {
         const trunks = new THREE.InstancedMesh(trunkGeo, oakBarkMat, chunk.length);
@@ -940,16 +929,6 @@ export class FloraRenderer {
           const v = ((i * 17) % 13) / 12 - 0.5;
           tint.setRGB(1 + v * 0.16, 1 + v * 0.10, 1 - v * 0.10);
           crowns.setColorAt(ci, tint);
-
-          if (i % 7 === 0) {
-            const cosR = Math.cos(t.rotation);
-            const sinR = Math.sin(t.rotation);
-            const lx = 1.45 * cosR - 0.65 * sinR;
-            const lz = 1.45 * sinR + 0.65 * cosR;
-            lanternPositions.push(
-              new THREE.Vector3(t.x + lx * t.scale, t.y + 3.45 * t.scale, t.z + lz * t.scale),
-            );
-          }
         }
         finalizeInstancedBounds(trunks, 0.5);
         finalizeInstancedBounds(crowns, 1.5);
@@ -968,19 +947,6 @@ export class FloraRenderer {
           const idx = ci;
           this.deciduousTreeAnchors.push({ spot: chunkSpots[idx], isCleared: () => groupRecord.cleared[idx] !== 0 });
         }
-      }
-
-      if (lanternPositions.length > 0) {
-        const lanterns = new THREE.InstancedMesh(lanternGeo, this.fairyLanternMat, lanternPositions.length);
-        lanternPositions.forEach((p, idx) => {
-          dummy.position.copy(p);
-          dummy.rotation.set(0, idx, 0);
-          dummy.scale.set(1, 1.25, 1);
-          dummy.updateMatrix();
-          lanterns.setMatrixAt(idx, dummy.matrix);
-        });
-        finalizeInstancedBounds(lanterns, 0.25);
-        this.group.add(lanterns);
       }
     }
 
@@ -1841,11 +1807,6 @@ export class FloraRenderer {
 
     const t = this.world.elapsedSeconds;
     this.lilyGroup.position.y = this.world.floodSurge + Math.sin(t * 1.45) * 0.018;
-
-    // Lanterns only glow warmly at dusk/night, never glowing neon bulbs in noon sunlight
-    const sunY = Math.sin((this.world.timeOfDay - 0.25) * Math.PI * 2);
-    const nightAmt = THREE.MathUtils.clamp(1 - (sunY + 0.08) * 2.6, 0.0, 1.35);
-    this.fairyLanternMat.emissiveIntensity = nightAmt * (1.25 + Math.sin(t * 3.8) * 0.16);
   }
 
   private syncMushrooms(): void {
