@@ -353,7 +353,7 @@ export class TopBar {
     this.zenBtn.type = 'button';
     this.zenBtn.className = 'hud-btn';
     this.zenBtn.textContent = '🌿 Zen';
-    this.zenBtn.title = 'Enter full-screen Zen Mode — hide all UI (Z)';
+    this.zenBtn.title = 'Toggle Zen Mode — hide all UI (Z)';
     this.zenBtn.addEventListener('click', () => this.callbacks.onToggleZenMode());
 
     this.soundBtn = document.createElement('button');
@@ -850,7 +850,7 @@ export class TopBar {
     const activeLocals = world.festivals.activeCelebrations.filter((c) => c.scope === 'local');
 
     let nextTargets: string[] = [];
-    let nextEventBadgeClass = 'is-idle';
+    let nextEventBadgeClass: string;
 
     if (nationalHoliday) {
       nextTargets = [
@@ -902,6 +902,22 @@ export class TopBar {
         : 'Village celebration underway — Click to close inspector';
       this.setTextIfChanged(this.eventIconEl, primaryLocal?.icon ?? '🎉');
       this.setTextIfChanged(this.eventTextEl, `${celebratingCount} Celebrating`);
+    } else if (world.sports.activeMatches.length > 0) {
+      const primaryMatch = world.sports.activeMatches[0];
+      const hostName = world.getSettlement(primaryMatch.hostSettlementId)?.name ?? 'village';
+      nextTargets = [primaryMatch.hostSettlementId];
+      nextEventBadgeClass = 'scope-sports';
+      const scoreTag =
+        primaryMatch.discipline === 'acorn_ball'
+          ? ` (${primaryMatch.homeScore}–${primaryMatch.awayScore})`
+          : '';
+      this.eventTooltipClosed = `${primaryMatch.name}${scoreTag} — Click to go to ${hostName}`;
+      this.eventTooltipOpen = `${primaryMatch.name}${scoreTag} — Click to close inspector`;
+      this.setTextIfChanged(this.eventIconEl, primaryMatch.icon);
+      this.setTextIfChanged(
+        this.eventTextEl,
+        `${primaryMatch.name}${scoreTag}`,
+      );
     } else {
       nextEventBadgeClass = 'is-idle';
       this.eventTooltipClosed = '';

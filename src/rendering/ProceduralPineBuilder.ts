@@ -664,11 +664,11 @@ class DirectMeshWriter {
         const c = rowB + j + 1;
         const d = rowA + j + 1;
         this.indices[this.indexCount++] = a;
-        this.indices[this.indexCount++] = b;
         this.indices[this.indexCount++] = d;
         this.indices[this.indexCount++] = b;
+        this.indices[this.indexCount++] = b;
+        this.indices[this.indexCount++] = d;
         this.indices[this.indexCount++] = c;
-        this.indices[this.indexCount++] = d;
       }
     }
   }
@@ -1134,8 +1134,10 @@ export function buildProceduralPineForest(
 
     if (n > 0) {
       (instMesh.instanceMatrix.array as Float32Array).set(bucket.matrices.subarray(0, n * 16));
-      const colAttr = new THREE.InstancedBufferAttribute(bucket.colors.subarray(0, n * 3), 3);
-      instMesh.instanceColor = colAttr;
+      instMesh.instanceColor = new THREE.InstancedBufferAttribute(
+        bucket.colors.subarray(0, n * 3),
+        3,
+      );
       instMesh.instanceColor.needsUpdate = true;
     }
     instMesh.instanceMatrix.needsUpdate = true;

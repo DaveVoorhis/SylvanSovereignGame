@@ -14,6 +14,7 @@ import {
   buildYoungSummary,
   type RealmOverviewTab,
 } from '@ui/RealmOverviewLogic';
+import { RealmOverviewModal, sortBuildingRows, type BuildingSortKey } from '@ui/RealmOverviewModal';
 import { TopBar } from '@ui/TopBar';
 
 interface FakePillButton extends DialogPillButton {
@@ -1260,8 +1261,8 @@ describe('RealmOverviewLogic', () => {
       readFileSync: (path: URL, encoding: string) => string;
     };
     const css = fs.readFileSync(new URL('../src/style.css', import.meta.url), 'utf8');
-    const deityBlock = css.match(/\.hud-deity\s*\{([^}]*)\}/)?.[1] ?? '';
-    const chronicleBlock = css.match(/\.hud-chronicle\s*\{([^}]*)\}/)?.[1] ?? '';
+    const deityBlock = css.match(/\.hud-deity\s*\{([^}]*)}/)?.[1] ?? '';
+    const chronicleBlock = css.match(/\.hud-chronicle\s*\{([^}]*)}/)?.[1] ?? '';
 
     const deityLeft = Number(deityBlock.match(/left:\s*(\d+)px/)?.[1]);
     const deityWidth = Number(deityBlock.match(/width:\s*(\d+)px/)?.[1]);
@@ -1970,6 +1971,147 @@ describe('RealmOverviewLogic', () => {
       } else {
         (globalThis as { document?: unknown }).document = prevDocument;
       }
+    }
+  });
+
+  it('sorts Structure Directory columns and renders Structure Directory above Active Construction Sites', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 13579,
+      initialSettlements: 2,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 6,
+    });
+    const sA = world.settlements[0];
+    const sB = world.settlements[1];
+    sA.buildings.push(
+      {
+        id: 'sort_b1',
+        type: 'tavern',
+        settlementId: sA.id,
+        position: { x: sA.center.x + 5, z: sA.center.z },
+        groundY: sA.groundY,
+        rotation: 0,
+        progress: 100,
+        completed: true,
+      },
+      {
+        id: 'sort_b2',
+        type: 'shrine',
+        settlementId: sA.id,
+        position: { x: sA.center.x - 5, z: sA.center.z },
+        groundY: sA.groundY,
+        rotation: 0,
+        progress: 40,
+        completed: false,
+      },
+    );
+    sB.buildings.push({
+      id: 'sort_b3',
+      type: 'burrow_cottage',
+      settlementId: sB.id,
+      position: { x: sB.center.x + 5, z: sB.center.z },
+      groundY: sB.groundY,
+      rotation: 0,
+      progress: 100,
+      completed: true,
+    });
+
+    const summary = buildBuildingsSummary(world);
+    expect(summary.buildings.length).toBeGreaterThanOrEqual(4);
+
+    const keys: BuildingSortKey[] = ['name', 'settlement', 'status', 'housing', 'prosperity', 'devotion'];
+    for (const key of keys) {
+      const asc = sortBuildingRows(summary.buildings, key, 'asc');
+      const desc = sortBuildingRows(summary.buildings, key, 'desc');
+      expect(asc.length).toBe(summary.buildings.length);
+      expect(desc.length).toBe(summary.buildings.length);
+      if (key === 'name') {
+        expect(asc[0].displayName.localeCompare(asc[asc.length - 1].displayName)).toBeLessThanOrEqual(0);
+        expect(desc[0].displayName.localeCompare(desc[desc.length - 1].displayName)).toBeGreaterThanOrEqual(0);
+      } else if (key === 'status') {
+        expect(asc[0].completed).toBe(false);
+        expect(desc[0].completed).toBe(true);
+      } else if (key === 'housing') {
+        expect(asc[0].housingCapacity).toBeLessThanOrEqual(asc[asc.length - 1].housingCapacity);
+        expect(desc[0].housingCapacity).toBeGreaterThanOrEqual(desc[desc.length - 1].housingCapacity);
+      } else if (key === 'prosperity') {
+        expect(asc[0].prosperityValue).toBeLessThanOrEqual(asc[asc.length - 1].prosperityValue);
+        expect(desc[0].prosperityValue).toBeGreaterThanOrEqual(desc[desc.length - 1].prosperityValue);
+      } else if (key === 'devotion') {
+        expect(asc[0].devotionValue).toBeLessThanOrEqual(asc[asc.length - 1].devotionValue);
+        expect(desc[0].devotionValue).toBeGreaterThanOrEqual(desc[desc.length - 1].devotionValue);
+      }
+    }
+
+    // Render Buildings tab HTML and confirm Structure Directory precedes Active Construction Sites
+    const makeMinimalEl = () => {
+      const classes = new Set<string>();
+      const el: Record<string, unknown> = {
+        className: '',
+        textContent: '',
+        innerHTML: '',
+        title: '',
+        type: '',
+        scrollTop: 0,
+        scrollLeft: 0,
+        children: [] as unknown[],
+        dataset: {} as Record<string, string>,
+        classList: {
+          add: (c: string) => classes.add(c),
+          remove: (c: string) => classes.delete(c),
+          toggle: (c: string, force?: boolean) => {
+            if (force === undefined) {
+              if (classes.has(c)) classes.delete(c);
+              else classes.add(c);
+            } else if (force) classes.add(c);
+            else classes.delete(c);
+          },
+          contains: (c: string) => classes.has(c),
+        },
+        setAttribute: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        append: (...nodes: unknown[]) => {
+          (el.children as unknown[]).push(...nodes);
+        },
+        appendChild: (node: unknown) => {
+          (el.children as unknown[]).push(node);
+          return node;
+        },
+      };
+      return el;
+    };
+    const prevDoc = (globalThis as { document?: unknown }).document;
+    const prevWin = (globalThis as { window?: unknown }).window;
+    (globalThis as { document?: unknown }).document = { createElement: () => makeMinimalEl() };
+    (globalThis as { window?: unknown }).window = {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    try {
+      const modal = new RealmOverviewModal({
+        onClose: () => {},
+        onTabChange: () => {},
+        onInspectCreature: () => {},
+        onEnterCreaturePov: () => {},
+        onFocusSettlement: () => {},
+        onFocusPosition: () => {},
+        onOpenLineage: () => {},
+      });
+      modal.openTab(world, 'buildings');
+      const html = (modal as unknown as { bodyEl: { innerHTML: string } }).bodyEl.innerHTML;
+      const dirIdx = html.indexOf('Structure Directory');
+      const activeIdx = html.indexOf('Active Construction Sites');
+      expect(dirIdx).toBeGreaterThan(-1);
+      expect(activeIdx).toBeGreaterThan(dirIdx);
+      expect(html).toContain('data-action="sort-bldg"');
+    } finally {
+      if (prevDoc === undefined) delete (globalThis as { document?: unknown }).document;
+      else (globalThis as { document?: unknown }).document = prevDoc;
+      if (prevWin === undefined) delete (globalThis as { window?: unknown }).window;
+      else (globalThis as { window?: unknown }).window = prevWin;
     }
   });
 });

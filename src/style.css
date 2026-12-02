@@ -10,6 +10,7 @@
   --radius: 12px;
   --font-ui: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --font-serif: Georgia, 'Times New Roman', serif;
+  --hud-top-offset: 108px;
 }
 
 * {
@@ -656,9 +657,9 @@ body,
 .village-dropdown-list {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding: 6px;
-  max-height: min(360px, 60vh);
+  gap: 2px;
+  padding: 5px;
+  max-height: calc(100vh - var(--hud-top-offset, 108px) - 52px);
   overflow-y: auto;
   overflow-x: hidden;
   scrollbar-width: thin;
@@ -683,14 +684,14 @@ body,
   align-items: center;
   gap: 7px;
   width: 100%;
-  min-height: 28px;
-  padding: 4px 9px;
+  min-height: 24px;
+  padding: 2px 9px;
   border-radius: 8px;
   background: rgba(255, 255, 255, 0.045);
   border: 1px solid rgba(255, 255, 255, 0.08);
   color: var(--text-main);
   font-family: inherit;
-  font-size: 12px;
+  font-size: 11.5px;
   text-align: left;
   white-space: nowrap;
   cursor: pointer;
@@ -849,6 +850,12 @@ body,
   border-color: rgba(255, 150, 196, 0.68);
   background: linear-gradient(90deg, rgba(255, 206, 104, 0.26), rgba(255, 122, 178, 0.26));
   color: #fff2c2;
+}
+
+.celebration-pill.scope-sports {
+  border-color: rgba(126, 224, 150, 0.62);
+  background: linear-gradient(90deg, rgba(92, 186, 118, 0.24), rgba(140, 214, 128, 0.2));
+  color: #dcfce7;
 }
 
 .celebration-pill.active {
@@ -1482,7 +1489,7 @@ button.eco-chip.clickable:active {
   left: max(12px, min(298px, calc(100vw - 322px)));
   width: 310px;
   max-width: calc(100vw - 24px);
-  max-height: min(230px, calc(100vh - var(--hud-top-offset, 108px) - 48px));
+  max-height: min(480px, calc(100vh - var(--hud-top-offset, 108px) - 48px));
   padding: 10px 12px;
   display: flex;
   flex-direction: column;
@@ -1539,6 +1546,17 @@ button.eco-chip.clickable:active {
 .chronicle-item.cat-festival {
   border-left-color: #ff9c59;
   background: rgba(255, 188, 96, 0.09);
+}
+
+.chronicle-item.cat-whisper {
+  border-left-color: #8ee5dc;
+  background: rgba(126, 224, 214, 0.08);
+  font-style: italic;
+}
+
+.chronicle-item.cat-sports {
+  border-left-color: #7ee387;
+  background: rgba(114, 218, 126, 0.085);
 }
 
 .war-banner {
@@ -1601,6 +1619,33 @@ button.eco-chip.clickable:active {
 .festival-banner-theme {
   color: #dde8da;
   margin-top: 3px;
+}
+
+.sport-banner {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(114, 214, 134, 0.45);
+  background: linear-gradient(135deg, rgba(64, 168, 92, 0.16), rgba(40, 118, 86, 0.14));
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+.sport-banner-title {
+  font-weight: 700;
+  color: #c2f5c8;
+}
+
+.sport-banner-meta {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  margin-top: 1px;
+}
+
+.sport-banner-theme {
+  color: #e2f5e6;
+  margin-top: 3px;
+  font-weight: 600;
 }
 
 .chronicle-meta {

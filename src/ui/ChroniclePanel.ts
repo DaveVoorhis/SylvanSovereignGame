@@ -75,7 +75,7 @@ export class ChroniclePanel {
     this.lastEntryCount = entryCount;
 
     this.listEl.innerHTML = '';
-    const count = Math.min(26, entryCount);
+    const count = Math.min(48, entryCount);
     this.visiblePositions.length = count;
     const container: DocumentFragment | HTMLElement =
       typeof document.createDocumentFragment === 'function'

@@ -5,8 +5,29 @@ import {
   ALL_VILLAGE_ADAPTATIONS,
   resolveVillageAdaptation,
 } from '@simulation/settlements/VillageAdaptation';
-import { getBridgeDeckHeightAt, type BridgeInstance } from './Bridge';
+import {
+  getAerialBridgeClearanceAt,
+  getBridgeDeckHeightAt,
+  type BridgeInstance,
+} from './Bridge';
 import { Noise2D } from './Noise';
+
+/**
+ * C1-smooth non-uniform coordinate warp shared with TerrainRenderer so headless surface queries
+ * match the exact rendered mesh triangulation across mountain crags and steep slopes.
+ */
+export function warpTerrainCoord(u: number, halfCore: number, horizonExtent: number): number {
+  const coreFrac = 0.68;
+  const sign = u < 0 ? -1 : 1;
+  const a = Math.abs(u);
+  if (a <= coreFrac) {
+    return sign * (a / coreFrac) * halfCore;
+  }
+  const t = (a - coreFrac) / (1 - coreFrac);
+  const linearSlope = (halfCore / coreFrac) * (1 - coreFrac);
+  const extraSpan = Math.max(0, horizonExtent - halfCore - linearSlope);
+  return sign * (halfCore + linearSlope * t + extraSpan * Math.pow(t, 3.2));
+}
 
 export interface ResourceNode {
   readonly id: string;
@@ -226,6 +247,11 @@ export class TerrainMap {
   private readonly walkGridHalf: number;
   private readonly walkGridSize: number;
   private readonly walkCache: Uint8Array;
+  private readonly renderGridSegments: number;
+  private readonly renderGridCols: number;
+  private readonly renderHalfCore: number;
+  private readonly renderWarpedCoords: Float32Array;
+  private readonly renderHeightCache: Float32Array;
   private readonly completedBridges: BridgeInstance[] = [];
   private tmpAridity = 0;
   private tmpPrairie = 0;
@@ -238,6 +264,17 @@ export class TerrainMap {
     this.walkGridHalf = Math.ceil(this.playableRadius * 2) + 2;
     this.walkGridSize = this.walkGridHalf * 2;
     this.walkCache = new Uint8Array(this.walkGridSize * this.walkGridSize);
+    this.renderGridSegments = Math.max(300, config.terrainSegments + 52);
+    this.renderGridCols = this.renderGridSegments + 1;
+    this.renderHalfCore = config.worldSize * 0.56;
+    const renderHorizonExtent = config.worldSize * 6.5;
+    this.renderWarpedCoords = new Float32Array(this.renderGridCols);
+    for (let k = 0; k < this.renderGridCols; k++) {
+      const u = -1 + (k / this.renderGridSegments) * 2;
+      this.renderWarpedCoords[k] = warpTerrainCoord(u, this.renderHalfCore, renderHorizonExtent);
+    }
+    this.renderHeightCache = new Float32Array(this.renderGridCols * this.renderGridCols);
+    this.renderHeightCache.fill(Number.NaN);
 
     const rng = new SeededRandom(config.seed ^ 0x4f524553);
     this.elevationNoise = new Noise2D(rng.int(1, 1_000_000));
@@ -608,8 +645,7 @@ export class TerrainMap {
     if (!this.isWithinPlayableArea(x, z)) return false;
     if (this.getBridgeDeckY(x, z) !== null) return true;
     if (this.isDeepSeaAt(x, z)) return false;
-    if (this.isImpassableMountainAt(x, z)) return false;
-    return true;
+    return !this.isImpassableMountainAt(x, z);
   }
 
   /** Interpolates a world XZ point & width along an arc-length-parameterized river polyline. */
@@ -2026,6 +2062,9 @@ export class TerrainMap {
 
   isWalkable(x: number, z: number, amphibious = false): boolean {
     if (!this.isWithinPlayableArea(x, z)) return false;
+    // Check exact bridge corridor BEFORE 0.5m walkCache grid quantization so rotated bridges
+    // never suffer jagged unwalkable water notches along their abutments or deck edges.
+    if (this.getBridgeDeckY(x, z) !== null) return true;
     const gx = Math.floor(x * 2) + this.walkGridHalf;
     const gz = Math.floor(z * 2) + this.walkGridHalf;
     if (gx >= 0 && gx < this.walkGridSize && gz >= 0 && gz < this.walkGridSize) {
@@ -2218,12 +2257,95 @@ export class TerrainMap {
     if (this.completedBridges.length === 0) return null;
     let best: number | null = null;
     for (let i = 0; i < this.completedBridges.length; i++) {
-      const y = getBridgeDeckHeightAt(this.completedBridges[i], x, z, 0.12, 0.7);
+      const y = getBridgeDeckHeightAt(this.completedBridges[i], x, z, 0.28, 0.85);
       if (y !== null && (best === null || y > best)) {
         best = y;
       }
     }
     return best;
+  }
+
+  /**
+   * Returns smooth aerial clearance elevation above any completed or under-construction bridge
+   * so flying birds climb cleanly over bridge arches, parapets, and lanterns.
+   */
+  getAerialBridgeClearanceY(bridges: readonly BridgeInstance[], x: number, z: number): number | null {
+    if (bridges.length === 0) return null;
+    let best: number | null = null;
+    for (let i = 0; i < bridges.length; i++) {
+      const y = getAerialBridgeClearanceAt(bridges[i], x, z);
+      if (y !== null && (best === null || y > best)) {
+        best = y;
+      }
+    }
+    return best;
+  }
+
+  /** Populates the rendered surface vertex height cache directly from TerrainRenderer's mesh build. */
+  setRenderedGridHeights(gridHeights: Float32Array): void {
+    if (gridHeights.length === this.renderHeightCache.length) {
+      this.renderHeightCache.set(gridHeights);
+    }
+  }
+
+  private findRenderGridIndex(coord: number): number {
+    const coords = this.renderWarpedCoords;
+    const segs = this.renderGridSegments;
+    if (coord <= coords[0]) return 0;
+    if (coord >= coords[segs]) return segs - 1;
+    if (Math.abs(coord) <= this.renderHalfCore) {
+      const u = (coord / this.renderHalfCore) * 0.68;
+      let idx = Math.floor((u + 1) * 0.5 * segs);
+      if (idx < 0) idx = 0;
+      if (idx >= segs) idx = segs - 1;
+      while (idx > 0 && coords[idx] > coord) idx--;
+      while (idx < segs - 1 && coords[idx + 1] < coord) idx++;
+      return idx;
+    }
+    let lo = 0;
+    let hi = segs - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (coords[mid + 1] < coord) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+
+  private sampleRenderVertexHeight(ix: number, iz: number): number {
+    const idx = iz * this.renderGridCols + ix;
+    let h = this.renderHeightCache[idx];
+    if (Number.isNaN(h)) {
+      h = this.getHeightAt(this.renderWarpedCoords[ix], this.renderWarpedCoords[iz]);
+      this.renderHeightCache[idx] = h;
+    }
+    return h;
+  }
+
+  /**
+   * Exact barycentric elevation of the rendered Three.js terrain mesh triangle at (x, z).
+   * Eliminates mountain-side sinking and floating caused by high-frequency analytical crags
+   * diverging from the 5.4m rendered mesh triangles.
+   */
+  getRenderedSurfaceHeightAt(x: number, z: number): number {
+    const ix = this.findRenderGridIndex(x);
+    const iz = this.findRenderGridIndex(z);
+    const x0 = this.renderWarpedCoords[ix];
+    const x1 = this.renderWarpedCoords[ix + 1];
+    const z0 = this.renderWarpedCoords[iz];
+    const z1 = this.renderWarpedCoords[iz + 1];
+    const fx = Math.max(0, Math.min(1, x1 > x0 ? (x - x0) / (x1 - x0) : 0));
+    const fz = Math.max(0, Math.min(1, z1 > z0 ? (z - z0) / (z1 - z0) : 0));
+
+    const h00 = this.sampleRenderVertexHeight(ix, iz);
+    const h10 = this.sampleRenderVertexHeight(ix + 1, iz);
+    const h01 = this.sampleRenderVertexHeight(ix, iz + 1);
+    const h11 = this.sampleRenderVertexHeight(ix + 1, iz + 1);
+
+    if (fx + fz <= 1) {
+      return h00 + fx * (h10 - h00) + fz * (h01 - h00);
+    }
+    return h11 + (1 - fx) * (h01 - h11) + (1 - fz) * (h10 - h11);
   }
 
   /**
@@ -2277,7 +2399,18 @@ export class TerrainMap {
               this.getSlopeAt(ax, az) < 0.3 &&
               !this.isImpassableMountainAt(ax, az, ay)
             ) {
-              return { x: ax, z: az, y: ay };
+              // Verify the creature approach/exit apron 1.2m past the abutment is also dry & walkable
+              const ex = cx + nx * sign * (d + 2.7);
+              const ez = cz + nz * sign * (d + 2.7);
+              if (Math.hypot(ex, ez) > maxPlayable) continue;
+              const ey = this.getHeightAt(ex, ez);
+              if (
+                ey >= this.waterLevel + 0.24 &&
+                this.getSlopeAt(ex, ez) < 0.32 &&
+                !this.isImpassableMountainAt(ex, ez, ey)
+              ) {
+                return { x: ax, z: az, y: ay };
+              }
             }
           }
         }

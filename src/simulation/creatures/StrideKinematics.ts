@@ -327,12 +327,13 @@ export function solveGroundedFootTransformInto(
   scaleY: number,
   scaleXZ: number,
   out: MutableFootPose,
+  slopeYOffset = 0,
 ): MutableFootPose {
   const safeScaleY = Math.max(0.2, scaleY);
   const safeScaleXZ = Math.max(0.2, scaleXZ);
 
   const zRootTarget = safeScaleXZ * (baseFootZ + zRel);
-  const yRootTarget = safeScaleY * yLift;
+  const yRootTarget = safeScaleY * yLift + slopeYOffset;
 
   const dy = yRootTarget - bobY;
   const dz = zRootTarget;
@@ -348,7 +349,7 @@ export function solveGroundedFootTransformInto(
   const sinTheta = clamp((zRel * rotFraction) / CREATURE_LEG_LENGTH, -0.78, 0.78);
   const rotX = -Math.asin(sinTheta);
 
-  const toeOffClearance = Math.max(0, Math.sin(rotX)) * 0.04;
+  const toeOffClearance = Math.max(0, Math.sin(rotX)) * 0.056;
   out.rotX = rotX;
   out.hipZ = zBg + CREATURE_LEG_LENGTH * Math.sin(rotX);
   out.hipY = yBg + CREATURE_LEG_LENGTH * Math.cos(rotX) + toeOffClearance;
@@ -390,7 +391,7 @@ export function solveGroundedFootTransform(params: {
   const rotX = -Math.asin(sinTheta);
 
   // Slight rear-stance clearance so forward-projecting toes stay flush on ground at toe-off
-  const toeOffClearance = Math.max(0, Math.sin(rotX)) * 0.04;
+  const toeOffClearance = Math.max(0, Math.sin(rotX)) * 0.056;
   const hipZ = zBg + CREATURE_LEG_LENGTH * Math.sin(rotX);
   const hipY = yBg + CREATURE_LEG_LENGTH * Math.cos(rotX) + toeOffClearance;
 

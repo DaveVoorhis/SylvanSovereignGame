@@ -87,6 +87,11 @@ export interface MutableBridgeApproach {
   farX: number;
   farZ: number;
   nearDist: number;
+  /** Signed perpendicular offset from bridge centerline at queried (x, z) */
+  across: number;
+  /** Unit direction from near abutment into the bridge deck */
+  inDirX: number;
+  inDirZ: number;
 }
 
 /** Allocation-free bridge approach query writing into `out`. */
@@ -98,18 +103,25 @@ export function getBridgeApproachInto(
 ): MutableBridgeApproach {
   const dStart = Math.hypot(bridge.startX - x, bridge.startZ - z);
   const dEnd = Math.hypot(bridge.endX - x, bridge.endZ - z);
+  const rx = x - bridge.centerX;
+  const rz = z - bridge.centerZ;
+  out.across = -rx * bridge.dirZ + rz * bridge.dirX;
   if (dStart <= dEnd) {
     out.nearX = bridge.startX;
     out.nearZ = bridge.startZ;
     out.farX = bridge.endX;
     out.farZ = bridge.endZ;
     out.nearDist = dStart;
+    out.inDirX = bridge.dirX;
+    out.inDirZ = bridge.dirZ;
   } else {
     out.nearX = bridge.endX;
     out.nearZ = bridge.endZ;
     out.farX = bridge.startX;
     out.farZ = bridge.startZ;
     out.nearDist = dEnd;
+    out.inDirX = -bridge.dirX;
+    out.inDirZ = -bridge.dirZ;
   }
   return out;
 }
@@ -126,5 +138,46 @@ export function getBridgeApproach(
     farX: 0,
     farZ: 0,
     nearDist: 0,
+    across: 0,
+    inDirX: 0,
+    inDirZ: 0,
   });
+}
+
+/**
+ * Smooth aerial clearance envelope over both completed and in-progress bridges so flying birds
+ * climb gracefully over bridge arches, parapets, and entrance lanterns instead of clipping them.
+ */
+export function getAerialBridgeClearanceAt(
+  bridge: BridgeInstance,
+  x: number,
+  z: number,
+): number | null {
+  if (!bridge.completed && bridge.progress < 2) return null;
+  const rx = x - bridge.centerX;
+  const rz = z - bridge.centerZ;
+  const along = rx * bridge.dirX + rz * bridge.dirZ;
+  const across = -rx * bridge.dirZ + rz * bridge.dirX;
+
+  const innerHalfLen = bridge.length * 0.5 + 1.8;
+  const outerHalfLen = innerHalfLen + 4.8;
+  const absAlong = Math.abs(along);
+  if (absAlong > outerHalfLen) return null;
+
+  const innerHalfW = bridge.width * 0.5 + 1.6;
+  const outerHalfW = innerHalfW + 4.8;
+  const absAcross = Math.abs(across);
+  if (absAcross > outerHalfW) return null;
+
+  const tAlong = absAlong <= innerHalfLen ? 1 : 1 - (absAlong - innerHalfLen) / (outerHalfLen - innerHalfLen);
+  const tAcross = absAcross <= innerHalfW ? 1 : 1 - (absAcross - innerHalfW) / (outerHalfW - innerHalfW);
+  const smoothAlong = tAlong * tAlong * (3 - 2 * tAlong);
+  const smoothAcross = tAcross * tAcross * (3 - 2 * tAcross);
+  const blend = smoothAlong * smoothAcross;
+
+  const t = Math.max(0, Math.min(1, along / bridge.length + 0.5));
+  const deckY = sampleBridgeDeckY(bridge, t);
+  const peakClearY = deckY + 1.7;
+  const baseFloorY = Math.min(bridge.startY, bridge.endY);
+  return baseFloorY + (peakClearY - baseFloorY) * blend;
 }

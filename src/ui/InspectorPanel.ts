@@ -111,6 +111,12 @@ export class InspectorPanel {
       const statusText = c.alive ? c.activity.replace(/_/g, ' ') : 'fallen';
       const weaponStats = c.warWeapon ? getWeaponStats(c.warWeapon) : null;
       const creatureWar = c.activeWarId ? world.wars.getWarById(c.activeWarId) : undefined;
+      const creatureSport = c.activeSportId ? world.sports.getMatchById(c.activeSportId) : undefined;
+      const sportRowHtml = creatureSport
+        ? `<div>Sport</div><div><strong>${creatureSport.icon} ${creatureSport.name}</strong> (${
+            c.sportTeam === 'spectator' ? 'Spectator' : c.sportTeam === 'away' ? 'Blue/Guest' : 'Gold/Home'
+          }${creatureSport.discipline === 'acorn_ball' ? ` · ${creatureSport.homeScore}–${creatureSport.awayScore}` : ''})</div>`
+        : '';
       const warEnemyName = creatureWar
         ? world.getSettlement(
             creatureWar.settlementAId === c.settlementId ? creatureWar.settlementBId : creatureWar.settlementAId,
@@ -174,6 +180,7 @@ export class InspectorPanel {
           <div>Life Stage</div><div><strong>${stageLabel}</strong> (${c.ageDays.toFixed(1)}d)</div>
           <div>Activity</div><div><strong>${statusText}</strong></div>
           ${weaponStats ? `<div>War Gear</div><div><strong>${weaponStats.icon} ${weaponStats.label}</strong>${warEnemyName ? ` (vs ${warEnemyName})` : ''}</div>` : ''}
+          ${sportRowHtml}
           ${mate ? `<div>Mate</div><div>❤️ ${mate.name}${mate.alive ? '' : ' (late)'}</div>` : ''}
           ${parents.length > 0 ? `<div>Parents</div><div>${parents.join(' & ')}</div>` : ''}
           ${littermates.length > 0 ? `<div>Littermates</div><div>${littermates.join(', ')}</div>` : ''}
@@ -225,6 +232,23 @@ export class InspectorPanel {
             : `${s.tier[0].toUpperCase()}${s.tier.slice(1)} Festival`
         : '';
 
+      const activeSport = world.sports.getMatchForSettlement(s.id);
+      let sportBannerHtml = '';
+      if (activeSport) {
+        const sportPlayers = world.sports.getParticipantCount(world, activeSport.id);
+        const scoreLine =
+          activeSport.discipline === 'acorn_ball'
+            ? `Score: ${activeSport.homeScore} – ${activeSport.awayScore}`
+            : activeSport.discipline === 'river_regatta'
+              ? `${activeSport.totalLaps}-Lap River Regatta`
+              : `${activeSport.totalLaps}-Lap Meadow Footrace`;
+        sportBannerHtml = `<div class="sport-banner">
+          <div class="sport-banner-title">${activeSport.icon} ${activeSport.name}</div>
+          <div class="sport-banner-meta">${activeSport.isTournament ? 'Friendly Tournament' : 'Pickup Match'} · ${sportPlayers} gathered</div>
+          <div class="sport-banner-theme">${scoreLine}</div>
+        </div>`;
+      }
+
       const activeWar = world.wars.getWarForSettlement(s.id);
       let warBannerHtml = '';
       if (activeWar) {
@@ -259,6 +283,7 @@ export class InspectorPanel {
         </div>
         <div class="inspector-sub">${profile.title} (${s.tier}) · ${biomeLabel}</div>
         ${warBannerHtml}
+        ${sportBannerHtml}
         ${
           activeCel
             ? `<div class="festival-banner scope-${activeCel.scope}">

@@ -8,6 +8,7 @@ import {
   type ResourceBundle,
   type ResourceType,
   type SpeciesId,
+  type SportTeam,
   type Vec2,
   type WarWeapon,
 } from '@core/Types';
@@ -18,10 +19,14 @@ export const YOUNG_MAX_AGE_DAYS = 0.75;
 export const ADULT_AGE_DAYS = 1.6;
 export const ELDER_AGE_DAYS = 16.0;
 
-export function resolveLifeStage(ageDays: number): LifeStage {
+export function resolveLifeStage(ageDays: number, lifespanDays?: number): LifeStage {
   if (ageDays < YOUNG_MAX_AGE_DAYS) return 'young';
   if (ageDays < ADULT_AGE_DAYS) return 'juvenile';
-  if (ageDays < ELDER_AGE_DAYS) return 'adult';
+  const elderThreshold =
+    lifespanDays !== undefined
+      ? Math.max(ADULT_AGE_DAYS + 2.0, lifespanDays * 0.65)
+      : ELDER_AGE_DAYS;
+  if (ageDays < elderThreshold) return 'adult';
   return 'elder';
 }
 
@@ -84,6 +89,9 @@ export interface CreatureSnapshot {
   readonly activeCelebrationId: string | null;
   readonly celebrationHostSettlementId: string | null;
   readonly isDancingAtCelebration: boolean;
+  readonly activeSportId?: string | null;
+  readonly sportTeam?: SportTeam | null;
+  readonly sportSlot?: number;
   readonly activeWarId?: string | null;
   readonly warWeapon?: WarWeapon | null;
   readonly warFormationSlot?: number;
@@ -177,6 +185,11 @@ export class Creature {
   celebrationHostSettlementId: string | null = null;
   isDancingAtCelebration = false;
 
+  /** Active woodland sports match participation state (Acorn-Ball, River Regatta, Footrace). */
+  activeSportId: string | null = null;
+  sportTeam: SportTeam | null = null;
+  sportSlot = 0;
+
   /** Active village war mobilization, equipped weapon, and transient combat kinematics. */
   activeWarId: string | null = null;
   warWeapon: WarWeapon | null = null;
@@ -227,8 +240,8 @@ export class Creature {
     this.personality = params.personality;
     this.animPhase = params.animPhase;
     this.ageDays = params.ageDays ?? 3.5;
-    this.lifeStage = resolveLifeStage(this.ageDays);
     this.lifespanDays = params.lifespanDays ?? 25;
+    this.lifeStage = resolveLifeStage(this.ageDays, this.lifespanDays);
     this.generation = params.generation ?? 1;
     this.parentIds = params.parentIds ? [...params.parentIds] : [];
     this.litterId = params.litterId ?? null;
@@ -278,14 +291,11 @@ export class Creature {
     if (other.id === this.id) return true;
     if (this.litterId && other.litterId && this.litterId === other.litterId) return true;
     if (this.parentIds.includes(other.id) || other.parentIds.includes(this.id)) return true;
-    if (
+    return (
       this.parentIds.length > 0 &&
       other.parentIds.length > 0 &&
       this.parentIds.some((pid) => other.parentIds.includes(pid))
-    ) {
-      return true;
-    }
-    return false;
+    );
   }
 
   /** Resets loop-detection anchor and committed detour when starting a fresh route. */
@@ -387,6 +397,9 @@ export class Creature {
       activeCelebrationId: this.activeCelebrationId,
       celebrationHostSettlementId: this.celebrationHostSettlementId,
       isDancingAtCelebration: this.isDancingAtCelebration,
+      activeSportId: this.activeSportId,
+      sportTeam: this.sportTeam,
+      sportSlot: this.sportSlot,
       activeWarId: this.activeWarId,
       warWeapon: this.warWeapon,
       warFormationSlot: this.warFormationSlot,
@@ -453,6 +466,9 @@ export class Creature {
     c.activeCelebrationId = snapshot.activeCelebrationId;
     c.celebrationHostSettlementId = snapshot.celebrationHostSettlementId;
     c.isDancingAtCelebration = snapshot.isDancingAtCelebration;
+    c.activeSportId = snapshot.activeSportId ?? null;
+    c.sportTeam = snapshot.sportTeam ?? null;
+    c.sportSlot = snapshot.sportSlot ?? 0;
     c.activeWarId = snapshot.activeWarId ?? null;
     c.warWeapon = snapshot.warWeapon ?? null;
     c.warFormationSlot = snapshot.warFormationSlot ?? 0;

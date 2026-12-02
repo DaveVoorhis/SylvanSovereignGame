@@ -17,7 +17,9 @@ import { FloraRenderer } from './FloraRenderer';
 import { createTextureLibrary, type TextureLibrary } from './ProceduralTextures';
 import { ScreenRaindropPass } from './ScreenRaindropPass';
 import { SettlementRenderer } from './SettlementRenderer';
+import { SportsRenderer } from './SportsRenderer';
 import { TerrainRenderer } from './TerrainRenderer';
+import { WaterfowlRenderer } from './WaterfowlRenderer';
 
 /**
  * Renders supernatural divine beam columns, shockwave rings, halos, and stardust AFTER
@@ -78,6 +80,8 @@ export class SceneManager {
   private settlementRenderer!: SettlementRenderer;
   private creatureRenderer!: CreatureRenderer;
   private ambientCritterRenderer!: AmbientCritterRenderer;
+  private waterfowlRenderer!: WaterfowlRenderer;
+  private sportsRenderer!: SportsRenderer;
   private loadedTextureResolution = 0;
   private povUnderwaterNear = false;
   private readonly dofParamsScratch: {
@@ -340,10 +344,12 @@ export class SceneManager {
     await nextPaintFrame();
     this.settlementRenderer = new SettlementRenderer(this.scene, world, this.textures);
 
-    onProgress?.(92, 'Tailoring cloaks for foxes, beavers, otters & river koi…');
+    onProgress?.(92, 'Tailoring cloaks for foxes, ducks, otters & river koi…');
     await nextPaintFrame();
     this.creatureRenderer = new CreatureRenderer(this.scene, world, this.textures);
     this.ambientCritterRenderer = new AmbientCritterRenderer(this.scene, world, q.grassMultiplier);
+    this.waterfowlRenderer = new WaterfowlRenderer(this.scene, world, q.grassMultiplier);
+    this.sportsRenderer = new SportsRenderer(this.scene, world);
 
     this.bindWorldEvents(world);
     this.focusFoundingVillage(world, immediateFocus);
@@ -370,6 +376,8 @@ export class SceneManager {
       ...this.settlementRenderer.getWarmupMaterials(),
       ...this.creatureRenderer.getWarmupMaterials(),
       ...(this.ambientCritterRenderer?.getWarmupMaterials() ?? []),
+      ...(this.waterfowlRenderer?.getWarmupMaterials() ?? []),
+      ...(this.sportsRenderer?.getWarmupMaterials() ?? []),
       ...(this.raindropPass ? [this.raindropPass.material] : []),
     ];
     for (const mat of allMats) {
@@ -417,6 +425,8 @@ export class SceneManager {
     this.settlementRenderer.update(dt, sky, focusTarget);
     this.creatureRenderer.update(dt, this.selection, this.povCreatureId);
     this.ambientCritterRenderer?.update(dt, sky);
+    this.waterfowlRenderer?.update(dt, sky);
+    this.sportsRenderer?.update(dt, sky);
 
     if (this.dofPass) {
       const isPov = this.cameraController.isInCreaturePov();
@@ -520,6 +530,8 @@ export class SceneManager {
     this.settlementRenderer = new SettlementRenderer(this.scene, world, this.textures);
     this.creatureRenderer = new CreatureRenderer(this.scene, world, this.textures);
     this.ambientCritterRenderer = new AmbientCritterRenderer(this.scene, world, q.grassMultiplier);
+    this.waterfowlRenderer = new WaterfowlRenderer(this.scene, world, q.grassMultiplier);
+    this.sportsRenderer = new SportsRenderer(this.scene, world);
     this.bindWorldEvents(world);
   }
 
@@ -647,6 +659,8 @@ export class SceneManager {
     this.settlementRenderer?.dispose();
     this.creatureRenderer?.dispose();
     this.ambientCritterRenderer?.dispose();
+    this.waterfowlRenderer?.dispose();
+    this.sportsRenderer?.dispose();
     if (!preserveTextures) {
       this.textures?.dispose();
       this.loadedTextureResolution = 0;

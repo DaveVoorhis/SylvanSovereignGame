@@ -287,6 +287,7 @@ export class AmbientSoundscape {
   private cricketTimer = 1.8;
   private crackleTimer = 0.6;
   private wildBirdTimer = 4.2;
+  private wildDuckTimer = 6.5;
   private lastMix: AmbientMixTargets | null = null;
   private sampleAccum = 0.25;
   private paramAccum = 0.1;
@@ -612,6 +613,22 @@ export class AmbientSoundscape {
         this.playDistantCanopyBird(0.055 * mix.treeDensity * prox);
       }
     }
+
+    // Occasional soft wild mallard quacks near rivers, ponds, and waterway villages
+    if (
+      mix.daylight > 0.32 &&
+      mix.riverGain > 0.055 &&
+      mix.weather !== 'storm' &&
+      listener.focusDistance < 135
+    ) {
+      this.wildDuckTimer -= dt;
+      if (this.wildDuckTimer <= 0) {
+        this.wildDuckTimer = 5.5 + Math.random() * 8.5;
+        const prox = 1 - smoothstep(32, 135, listener.focusDistance);
+        const waterWeight = Math.min(1, mix.riverGain / 0.14);
+        this.playDistantPondDuck(0.052 * waterWeight * prox);
+      }
+    }
   }
 
   private playDistantThunder(amp: number): void {
@@ -701,6 +718,37 @@ export class AmbientSoundscape {
       env.connect(this.masterFilter);
       osc.start(t);
       osc.stop(t + 0.11);
+    }
+  }
+
+  private playDistantPondDuck(amp: number): void {
+    if (amp <= 0.005) return;
+    const now = this.ctx.currentTime;
+    const quacks = 2 + (Math.random() < 0.55 ? 1 : 0);
+    const base = 250 + Math.random() * 55;
+    for (let i = 0; i < quacks; i++) {
+      const t = now + i * (0.17 + Math.random() * 0.04);
+      const dur = 0.115 + Math.random() * 0.035;
+      const osc = this.ctx.createOscillator();
+      const bp = this.ctx.createBiquadFilter();
+      const env = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      const f0 = base * (1 - i * 0.045);
+      osc.frequency.setValueAtTime(f0 * 1.12, t);
+      osc.frequency.exponentialRampToValueAtTime(f0 * 0.78, t + dur);
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(980, t);
+      bp.frequency.exponentialRampToValueAtTime(760, t + dur);
+      bp.Q.value = 4.2;
+      const qAmp = amp * Math.pow(0.88, i);
+      env.gain.setValueAtTime(0.0001, t);
+      env.gain.linearRampToValueAtTime(qAmp, t + 0.012);
+      env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      osc.connect(bp);
+      bp.connect(env);
+      env.connect(this.masterFilter);
+      osc.start(t);
+      osc.stop(t + dur + 0.025);
     }
   }
 

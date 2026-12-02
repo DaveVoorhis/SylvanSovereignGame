@@ -1,4 +1,4 @@
-import type { BuildingType, HabitatScar } from '@core/Types';
+import type { BuildingType, HabitatScar, VillageAdaptationId } from '@core/Types';
 import { BUILDING_CATALOG } from '@simulation/settlements/BuildingCatalog';
 import type { Settlement } from '@simulation/settlements/Settlement';
 import { isPointNearBridge, type BridgeInstance } from './Bridge';
@@ -28,8 +28,12 @@ export interface SolidObstacle {
 }
 
 /** Tight physical wall/plinth collision radius for each building type. */
-export function getBuildingCollisionRadius(type: BuildingType): number {
-  return BUILDING_CATALOG[type].footprintRadius * 0.88;
+export function getBuildingCollisionRadius(
+  type: BuildingType,
+  adaptation?: VillageAdaptationId,
+): number {
+  const mult = adaptation === 'mountain_stone' ? 1.04 : 0.88;
+  return BUILDING_CATALOG[type].footprintRadius * mult;
 }
 
 /** Solid trunk + root-flare collision radius for woodland trees. */
@@ -40,7 +44,7 @@ export function getTreeTrunkRadius(tree: TreeSpot): number {
 
 /** Solid boulder collision radius matching FloraRenderer's mossy boulders. */
 export function getRockCollisionRadius(rock: PropSpot): number {
-  return 1.02 * rock.scale;
+  return 1.24 * rock.scale;
 }
 
 /** Solid berry-bush collision radius matching FloraRenderer's plump berry bushes. */
@@ -235,7 +239,7 @@ export class ObstacleMap {
         addObstacle(
           b.position.x,
           b.position.z,
-          getBuildingCollisionRadius(b.type),
+          getBuildingCollisionRadius(b.type, s.adaptation),
           4.2,
           'building',
         );

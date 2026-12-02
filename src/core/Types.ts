@@ -62,7 +62,8 @@ export type SpeciesId =
   | 'magpie'
   | 'beaver'
   | 'otter'
-  | 'fish';
+  | 'fish'
+  | 'duck';
 
 export type LocomotionKind = 'walk' | 'hop' | 'scurry' | 'fly' | 'slither' | 'swim';
 
@@ -82,11 +83,15 @@ export type CreatureActivity =
   | 'nesting'
   | 'playing'
   | 'celebrating'
+  | 'playing_sport'
   | 'marching'
   | 'fighting'
   | 'fleeing'
   | 'resting'
   | 'praying';
+
+export type SportDiscipline = 'acorn_ball' | 'river_regatta' | 'footrace';
+export type SportTeam = 'home' | 'away' | 'spectator';
 
 export type WarWeapon = 'spear' | 'sword' | 'battle_axe' | 'war_club' | 'bow';
 
@@ -199,10 +204,12 @@ export type PrayerIntent = 'prosperity' | 'peace' | 'drama' | 'mystery';
 
 export type ChronicleCategory =
   | 'deity'
+  | 'whisper'
   | 'settlement'
   | 'trade'
   | 'social'
   | 'festival'
+  | 'sports'
   | 'combat'
   | 'nature';
 
@@ -227,6 +234,44 @@ export interface ActiveCelebration {
   readonly duration: number;
   /** Target fraction of invited population attending (local ~0.85, regional ~0.55, national 1.0). */
   readonly attendanceRatio: number;
+}
+
+export interface ActiveSportMatch {
+  readonly id: string;
+  readonly discipline: SportDiscipline;
+  readonly name: string;
+  readonly icon: string;
+  readonly hostSettlementId: string;
+  readonly guestSettlementId: string | null;
+  readonly isTournament: boolean;
+  readonly center: Vec2;
+  readonly heading: number;
+  readonly pitchHalfLength: number;
+  readonly pitchHalfWidth: number;
+  readonly homeColorHex: number;
+  readonly awayColorHex: number;
+  readonly startedAt: number;
+  readonly startedDay: number;
+  readonly duration: number;
+  readonly waypoints: readonly Vec2[];
+  readonly totalLaps: number;
+  homeScore: number;
+  awayScore: number;
+  ballX: number;
+  ballY: number;
+  ballZ: number;
+  ballCarrierId: string | null;
+  ballFromX: number;
+  ballFromZ: number;
+  ballToX: number;
+  ballToZ: number;
+  ballFlightT: number;
+  ballFlightDuration: number;
+  ballFlightArc: number;
+  kickoffCooldown: number;
+  racerProgress: Record<string, number>;
+  winnerCreatureId: string | null;
+  goalCelebrationTimer: number;
 }
 
 export interface ActiveDivineInfluence {
@@ -305,7 +350,8 @@ export type CreatureInteractionKind =
   | 'build'
   | 'pray'
   | 'alarm'
-  | 'combat_call';
+  | 'combat_call'
+  | 'sport';
 
 export interface CreatureInteractionEvent {
   readonly kind: CreatureInteractionKind;

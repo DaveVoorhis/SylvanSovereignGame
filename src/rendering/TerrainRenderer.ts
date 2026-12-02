@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { BiomeType, Season } from '@core/Types';
 import type { WorldState } from '@simulation/WorldState';
+import { warpTerrainCoord } from '@simulation/terrain/TerrainMap';
 import type { TextureLibrary } from './ProceduralTextures';
 import {
   createRealisticWaterSurface,
@@ -18,24 +19,6 @@ interface TerrainShaderUniforms {
   uDroughtHeat: { value: number };
   uRockMap: { value: THREE.Texture | null };
   uHasRockMap: { value: number };
-}
-
-/**
- * C1-smooth non-uniform coordinate warp: preserves high vertex density across the
- * central playable continent (|u| <= coreFrac) and smoothly expands outward to horizonExtent
- * so there are zero seams, T-junctions, or visible terrain edges.
- */
-function warpTerrainCoord(u: number, halfCore: number, horizonExtent: number): number {
-  const coreFrac = 0.68;
-  const sign = u < 0 ? -1 : 1;
-  const a = Math.abs(u);
-  if (a <= coreFrac) {
-    return sign * (a / coreFrac) * halfCore;
-  }
-  const t = (a - coreFrac) / (1 - coreFrac);
-  const linearSlope = (halfCore / coreFrac) * (1 - coreFrac);
-  const extraSpan = Math.max(0, horizonExtent - halfCore - linearSlope);
-  return sign * (halfCore + linearSlope * t + extraSpan * Math.pow(t, 3.2));
 }
 
 function enhanceTerrainMaterial(
@@ -250,6 +233,7 @@ export class TerrainRenderer {
         uv.setXY(i, x / 145 + 0.5, z / 145 + 0.5);
       }
     }
+    world.terrain.setRenderedGridHeights(gridHeights);
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geo.computeVertexNormals();
     geo.computeBoundingSphere();

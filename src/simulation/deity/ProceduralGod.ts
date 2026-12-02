@@ -11,7 +11,7 @@ import type {
 import type { Creature } from '@simulation/creatures/Creature';
 import { ALL_SPECIES_IDS } from '@simulation/creatures/SpeciesCatalog';
 import { BUILDING_CATALOG } from '@simulation/settlements/BuildingCatalog';
-import type { Settlement } from '@simulation/settlements/Settlement';
+import type { BuildingInstance, Settlement } from '@simulation/settlements/Settlement';
 import type { WorldState } from '@simulation/WorldState';
 import { DIVINE_EVENT_CATALOG } from './DivineEvents';
 
@@ -161,6 +161,7 @@ export class ProceduralGod {
   lastActionName = 'Quiet Watch';
   favoredSettlementId: string | null = null;
   whisperCooldown = 0;
+  shrineWhisperCooldown = 28;
 
   private decisionTimer: number;
   private effectSeq = 1;
@@ -195,6 +196,62 @@ export class ProceduralGod {
     const prev = this.settlementFavor.get(settlementId) ?? 0;
     this.settlementFavor.set(settlementId, prev + amount);
     this.updateFavoredSettlement();
+  }
+
+  /**
+   * Channels a discrete shrine prayer whisper to the Deity and records it in the Living Chronicle
+   * (rate-limited across the realm so whispers enrich the story without flooding the log).
+   */
+  receiveShrineWhisper(
+    creature: Creature,
+    shrine: BuildingInstance,
+    settlement: Settlement | undefined,
+    world: WorldState,
+  ): boolean {
+    if (this.shrineWhisperCooldown > 0) return false;
+    if (shrine.type !== 'shrine' && shrine.type !== 'tide_shrine') return false;
+
+    this.shrineWhisperCooldown = world.rng.range(46, 72);
+    this.receivePrayer(2.4, creature.settlementId);
+
+    const placeName = settlement?.name ?? 'the grove';
+    const shrineLabel = shrine.type === 'tide_shrine' ? 'River-Pearl Tide Shrine' : 'Sylvan Shrine';
+    const isAtWar = Boolean(world.wars.getWarForSettlement(creature.settlementId));
+    let whisperText: string;
+    if (isAtWar) {
+      whisperText = `"O ${this.name}, shield our kin of ${placeName} and turn blades back into plowshares."`;
+    } else if (world.miasmaIntensity > 0.25) {
+      whisperText = `"${this.name}, breathe clean wind over ${placeName} and wash away the bitter haze."`;
+    } else if (world.climateHeat > 0.3) {
+      whisperText = `"Merciful ${this.name}, send cool rain to soothe the parched roots around ${placeName}."`;
+    } else if (world.climateFreeze > 0.3 || world.season === 'winter') {
+      whisperText = `"Keep our hearths aglow through the frost, ${this.name}, and shelter every burrow."`;
+    } else if (shrine.type === 'tide_shrine') {
+      const riverWhispers = [
+        `"May the currents carry peace and silver fish past ${placeName}, ${this.name}."`,
+        `"Hear our ripple-prayer, ${this.name}; keep the reeds lush and our bridges steady."`,
+        `"We lay river-pearls at the water's edge in gratitude to ${this.name}."`,
+      ];
+      whisperText = world.rng.pick(riverWhispers);
+    } else {
+      const sylvanWhispers = [
+        `"Bless the acorns, the timber, and the young playing beneath the boughs of ${placeName}, ${this.name}."`,
+        `"We listen to the rustling canopy for your sign, ${this.name} — guide our builders' paws."`,
+        `"Gratitude for sunlit mornings and warm hearths in ${placeName}, ${this.name}."`,
+        `"May neighboring villages walk in friendship beneath your boughs, ${this.name}."`,
+      ];
+      whisperText = world.rng.pick(sylvanWhispers);
+    }
+
+    world.chronicle.record(
+      world.day,
+      world.season,
+      'whisper',
+      `Shrine Whisper to ${this.name}`,
+      `${creature.name} knelt at ${placeName}'s ${shrineLabel}: ${whisperText}`,
+      { x: shrine.position.x, z: shrine.position.z },
+    );
+    return true;
   }
 
   observeConflict(severity: number): void {
@@ -537,6 +594,7 @@ export class ProceduralGod {
 
   tick(world: WorldState, dt: number): void {
     this.whisperCooldown = Math.max(0, this.whisperCooldown - dt);
+    this.shrineWhisperCooldown = Math.max(0, this.shrineWhisperCooldown - dt);
 
     // Charge energy smoothly in proportion to the configured rarity interval
     const baseChargeRate = Math.max(0.68, 56 / Math.max(4, world.config.deityDecisionIntervalSec));
@@ -666,7 +724,7 @@ export class ProceduralGod {
       },
       {
         item: 'polar_snap',
-        weight: (isWinter ? 1.55 : 0.55) * (t.chaos * 1.0 + t.wrath * 0.75 + 0.25),
+        weight: (isWinter ? 1.55 : 0.55) * (t.chaos + t.wrath * 0.75 + 0.25),
       },
       {
         item: 'sanctuary_rewilding',

@@ -237,7 +237,7 @@ export class AmbientCritterRenderer {
     const beeGeo = buildBeeGeo();
     const dragonflyGeo = buildDragonflyGeo();
     const ladybugGeo = buildLadybugGeo();
-    const fireflyGeo = new THREE.SphereGeometry(0.062, 7, 6);
+    const fireflyGeo = new THREE.SphereGeometry(0.034, 8, 6);
     this.disposables.push(butterflyGeo, beeGeo, dragonflyGeo, ladybugGeo, fireflyGeo);
 
     // 2. Crisp vibrant materials with GPU wing-flap shaders

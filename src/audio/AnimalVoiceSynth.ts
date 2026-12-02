@@ -49,6 +49,7 @@ export function interactionKindToMood(kind: CreatureInteractionKind): VocalMood 
     case 'birth':
       return 'affectionate';
     case 'celebrate':
+    case 'sport':
       return 'excited';
     case 'argue':
     case 'combat_call':
@@ -298,7 +299,7 @@ function scheduleSyrinxNote(
 type SpeciesSynthFn = (sc: SynthContext) => void;
 
 /**
- * Exhaustive bioacoustic synthesis library for all 24 woodland species.
+ * Exhaustive bioacoustic synthesis library for all 25 woodland species.
  * Every vocalization uses formant/syrinx/turbulent modeling shaped by emotional mood.
  */
 const SPECIES_SYNTHS: Record<SpeciesId, SpeciesSynthFn> = {
@@ -1075,6 +1076,58 @@ const SPECIES_SYNTHS: Record<SpeciesId, SpeciesSynthFn> = {
     }
     scheduleNoiseBurst(sc, sc.pinkNoise, 0.02, 0.18, 1600, 880, 1.6, 0.09, 0.15);
   },
+
+  // 25. Mallard Duck: crisp nasal formant-filtered "quack-quack-quack" (and sweet peeps for ducklings!)
+  duck(sc) {
+    // Ducklings (high pitchScale from young stage) give cheerful rapid peeps
+    if (sc.pitchScale > 1.28) {
+      const peeps = 3 + (sc.rand() < 0.5 ? 1 : 0);
+      let offset = 0;
+      for (let i = 0; i < peeps; i++) {
+        const dur = randRange(sc.rand, 0.055, 0.085);
+        const f0 = randRange(sc.rand, 2300, 2900);
+        scheduleSyrinxNote(sc, {
+          offsetSec: offset,
+          dur,
+          fStart: f0 * 0.88,
+          fMid: f0 * 1.12,
+          fEnd: f0 * 0.92,
+          amp: 0.22,
+          harmonic2: 0.12,
+        });
+        offset += dur + randRange(sc.rand, 0.045, 0.085);
+      }
+      return;
+    }
+
+    const excited = sc.mood === 'excited' || sc.mood === 'playful' || sc.mood === 'alarmed';
+    const quacks = excited ? 3 + (sc.rand() < 0.45 ? 1 : 0) : 2 + (sc.rand() < 0.55 ? 1 : 0);
+    let offset = 0;
+    for (let i = 0; i < quacks; i++) {
+      const decay = Math.pow(0.9, i);
+      const dur = randRange(sc.rand, 0.11, 0.165) * (i === 0 ? 1.08 : 0.94);
+      const base = randRange(sc.rand, 240, 315) * (1 - i * 0.04);
+      scheduleFormantVoice(sc, {
+        offsetSec: offset,
+        dur,
+        wave: 'sawtooth',
+        f0Start: base * 1.14,
+        f0Mid: base * 1.02,
+        f0End: base * 0.78,
+        formant1Start: 940,
+        formant1End: 740,
+        q1: 4.4,
+        formant2Start: 2050,
+        formant2End: 1620,
+        q2: 4.8,
+        amp: 0.36 * decay,
+        amRateHz: randRange(sc.rand, 32, 46),
+        amDepth: 0.36,
+        attackFrac: 0.1,
+      });
+      offset += dur + randRange(sc.rand, 0.065, 0.115);
+    }
+  },
 };
 
 export function hasSpeciesVoiceSynth(species: SpeciesId): boolean {
@@ -1202,6 +1255,42 @@ export class AnimalVoiceSynth {
         osc.start(t);
         osc.stop(t + 0.52);
       });
+    }
+
+    if (kind === 'sport') {
+      // Crisp wooden referee trill whistle + soft acorn-ball kick thump
+      const thump = this.ctx.createOscillator();
+      const thumpEnv = this.ctx.createGain();
+      thump.type = 'sine';
+      thump.frequency.setValueAtTime(175, now);
+      thump.frequency.exponentialRampToValueAtTime(58, now + 0.09);
+      thumpEnv.gain.setValueAtTime(0.001, now);
+      thumpEnv.gain.linearRampToValueAtTime(0.28, now + 0.006);
+      thumpEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
+      thump.connect(thumpEnv);
+      thumpEnv.connect(out);
+      thump.start(now);
+      thump.stop(now + 0.13);
+
+      const whistle = this.ctx.createOscillator();
+      const lfo = this.ctx.createOscillator();
+      const lfoGain = this.ctx.createGain();
+      const wEnv = this.ctx.createGain();
+      whistle.type = 'sine';
+      whistle.frequency.setValueAtTime(2480, now + 0.04);
+      lfo.frequency.value = 34;
+      lfoGain.gain.value = 110;
+      lfo.connect(lfoGain);
+      lfoGain.connect(whistle.frequency);
+      wEnv.gain.setValueAtTime(0.0001, now + 0.04);
+      wEnv.gain.linearRampToValueAtTime(0.11, now + 0.06);
+      wEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.34);
+      whistle.connect(wEnv);
+      wEnv.connect(out);
+      whistle.start(now + 0.04);
+      lfo.start(now + 0.04);
+      whistle.stop(now + 0.36);
+      lfo.stop(now + 0.36);
     }
   }
 

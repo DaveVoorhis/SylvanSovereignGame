@@ -122,6 +122,9 @@ export class CreatureAI {
     farX: 0,
     farZ: 0,
     nearDist: 0,
+    across: 0,
+    inDirX: 0,
+    inDirZ: 0,
   };
   private creatureGridStep = -1;
   private hasMultipleSettlementCreatures = false;
@@ -269,19 +272,24 @@ export class CreatureAI {
     }
   }
 
-  updateCreature(creature: Creature, world: WorldState, dt: number): void {
+  updateCreature(
+    creature: Creature,
+    world: WorldState,
+    dt: number,
+    dayFraction?: number,
+  ): void {
     if (!creature.alive) return;
 
     creature.isActivelyWorking = false;
     creature.activeConstructionStage = null;
     creature.isDancingAtCelebration = false;
 
-    // Passive physiological drift
-    creature.ageDays += dt / world.config.dayLengthSeconds;
+    // Passive physiological drift synchronized to the world day clock
+    creature.ageDays += dayFraction ?? dt / world.config.dayLengthSeconds;
     creature.reproductionCooldown = Math.max(0, creature.reproductionCooldown - dt);
 
     // Natural life-stage progression (young -> juvenile -> adult -> elder -> peaceful passing)
-    const nextStage = resolveLifeStage(creature.ageDays);
+    const nextStage = resolveLifeStage(creature.ageDays, creature.lifespanDays);
     if (nextStage !== creature.lifeStage) {
       const prevStage = creature.lifeStage;
       creature.lifeStage = nextStage;
@@ -310,6 +318,20 @@ export class CreatureAI {
     if (creature.ageDays >= creature.lifespanDays) {
       world.markCreatureDead(creature);
       creature.health = 0;
+      creature.activeWarId = null;
+      creature.warWeapon = null;
+      creature.emigrationPartyId = null;
+      creature.emigrationTargetX = null;
+      creature.emigrationTargetZ = null;
+      creature.activeCelebrationId = null;
+      creature.celebrationHostSettlementId = null;
+      creature.isDancingAtCelebration = false;
+      creature.activeSportId = null;
+      creature.sportTeam = null;
+      creature.sportSlot = 0;
+      creature.targetBuildingId = null;
+      creature.targetBridgeId = null;
+      creature.targetCreatureId = null;
       if (creature.mateId) {
         const mate = world.getCreature(creature.mateId);
         if (mate && mate.mateId === creature.id) {
@@ -432,6 +454,8 @@ export class CreatureAI {
       this.handlePlaying(creature, world, dt);
     } else if (creature.activity === 'celebrating') {
       this.handleCelebrating(creature, world, dt);
+    } else if (creature.activity === 'playing_sport') {
+      this.handlePlayingSport(creature, world, dt);
     } else if (creature.activity === 'trading') {
       this.handleTrading(creature, world, dt);
     } else if (creature.activity === 'building') {
@@ -1552,6 +1576,18 @@ export class CreatureAI {
       world.deity.receivePrayer(dt * 0.9 * devotionMult, creature.settlementId);
     }
     if (creature.actionTimer <= 0) {
+      if (dist < 3.4 && creature.targetBuildingId) {
+        const home = world.getSettlement(creature.settlementId);
+        const shrine = home?.buildings.find(
+          (b) =>
+            b.id === creature.targetBuildingId &&
+            b.completed &&
+            (b.type === 'shrine' || b.type === 'tide_shrine'),
+        );
+        if (shrine) {
+          world.deity.receiveShrineWhisper(creature, shrine, home, world);
+        }
+      }
       creature.activity = 'idle';
       creature.targetBuildingId = null;
     }
@@ -2072,6 +2108,43 @@ export class CreatureAI {
     }
   }
 
+  private handlePlayingSport(creature: Creature, world: WorldState, dt: number): void {
+    const match = creature.activeSportId
+      ? world.sports.getMatchById(creature.activeSportId)
+      : undefined;
+    if (!match) {
+      creature.activeSportId = null;
+      creature.sportTeam = null;
+      creature.sportSlot = 0;
+      creature.activity = 'idle';
+      creature.actionTimer = 0.25;
+      return;
+    }
+
+    creature.mood = Math.min(100, creature.mood + dt * 3.8);
+    const target = world.sports.getParticipantTarget(match, creature, world);
+    creature.targetX = target.x;
+    creature.targetZ = target.z;
+
+    // Spectators face the live ball or course center once they reach the sideline
+    if (creature.sportTeam === 'spectator') {
+      const distToStand = Math.hypot(target.x - creature.x, target.z - creature.z);
+      if (distToStand < 1.1) {
+        const lookX = match.discipline === 'acorn_ball' ? match.ballX : match.center.x;
+        const lookZ = match.discipline === 'acorn_ball' ? match.ballZ : match.center.z;
+        const desiredHeading = Math.atan2(lookX - creature.x, lookZ - creature.z);
+        this.turnCreatureToward(creature, desiredHeading, dt, 0.7);
+      }
+    }
+
+    if (creature.actionTimer <= 0) {
+      creature.actionTimer = world.rng.range(0.35, 0.65);
+      if (match.discipline !== 'river_regatta' && !creature.def.aquatic) {
+        this.ensureReachableTarget(creature, world);
+      }
+    }
+  }
+
   private depositInventory(creature: Creature, home: { stockpile: Record<ResourceType, number> }): void {
     const keys: ResourceType[] = ['timber', 'berries', 'acorns', 'stone', 'herbs', 'crafts'];
     for (const k of keys) {
@@ -2260,18 +2333,44 @@ export class CreatureAI {
   }
 
   private updateCreatureElevation(creature: Creature, world: WorldState): void {
-    const groundY = world.terrain.getHeightAt(creature.x, creature.z);
+    const analyticalGroundY = world.terrain.getHeightAt(creature.x, creature.z);
+    const groundY = world.terrain.getRenderedSurfaceHeightAt(creature.x, creature.z);
     const bridgeY = world.terrain.getBridgeDeckY(creature.x, creature.z);
     if (creature.def.strictlyAquatic) {
-      const waterDepth = Math.max(0.28, world.terrain.waterLevel - groundY);
+      const waterDepth = Math.max(0.28, world.terrain.waterLevel - analyticalGroundY);
       const targetSubmersion = Math.min(0.38, Math.max(0.24, waterDepth * 0.52));
       const bob = Math.sin(creature.animPhase * 0.7) * 0.03;
-      creature.y = Math.max(groundY + 0.1, world.terrain.waterLevel - targetSubmersion + bob);
+      creature.y = Math.max(analyticalGroundY + 0.1, world.terrain.waterLevel - targetSubmersion + bob);
       return;
     }
-    if (creature.def.aquatic && groundY < world.terrain.waterLevel - 0.02 && bridgeY === null) {
-      creature.y = Math.max(groundY, world.terrain.waterLevel - 0.44);
+    if (creature.def.aquatic && analyticalGroundY < world.terrain.waterLevel - 0.02 && bridgeY === null) {
+      creature.y = Math.max(analyticalGroundY, world.terrain.waterLevel - 0.44);
       return;
+    }
+    // Elevate grounded creatures smoothly onto raised settlement hearth plaza terraces (especially mountain_stone)
+    let plazaFloorY = -Infinity;
+    if (!creature.def.aerial || creature.flightAltitude < 0.25) {
+      for (let i = 0; i < world.settlements.length; i++) {
+        const s = world.settlements[i];
+        const dx = creature.x - s.center.x;
+        const dz = creature.z - s.center.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < 3.35 * 3.35) {
+          const dist = Math.sqrt(dSq);
+          const topOffset =
+            s.adaptation === 'mountain_stone'
+              ? 0.175
+              : s.adaptation === 'riverside_stilts' ||
+                  s.adaptation === 'coastal_harbor' ||
+                  s.adaptation === 'waterway_haven'
+                ? 0.37
+                : 0.17;
+          const topY = s.groundY + topOffset;
+          const blend = dist <= 2.85 ? 1 : Math.max(0, 1 - (dist - 2.85) / 0.5);
+          const floorY = groundY + (topY - groundY) * blend;
+          if (floorY > plazaFloorY) plazaFloorY = floorY;
+        }
+      }
     }
     const isRegionalFestivalTraveler =
       creature.activity === 'celebrating' &&
@@ -2288,9 +2387,22 @@ export class CreatureAI {
       isWarTraveler
         ? world.terrain.waterLevel - 0.06
         : world.terrain.waterLevel;
-    creature.y =
-      Math.max(groundY, bridgeY ?? -Infinity, waterFloor) +
-      creature.flightAltitude;
+    let baseElevation = Math.max(groundY, plazaFloorY, bridgeY ?? -Infinity, waterFloor);
+    if (creature.def.aerial && world.bridges.length > 0) {
+      const aerialBridgeY = world.terrain.getAerialBridgeClearanceY(
+        world.bridges,
+        creature.x,
+        creature.z,
+      );
+      if (aerialBridgeY !== null) {
+        creature.y = Math.max(
+          baseElevation + creature.flightAltitude,
+          aerialBridgeY + Math.max(0.25, creature.flightAltitude * 0.35),
+        );
+        return;
+      }
+    }
+    creature.y = baseElevation + creature.flightAltitude;
   }
 
   private moveCreature(creature: Creature, world: WorldState, dt: number): void {
@@ -2362,7 +2474,15 @@ export class CreatureAI {
         !creature.isDancingAtCelebration &&
         creature.celebrationHostSettlementId !== null &&
         creature.celebrationHostSettlementId !== creature.settlementId;
-      const canFordWater = isEmigrating || isRegionalFestivalTraveler || isWarFighter;
+      const activeSport =
+        creature.activity === 'playing_sport' && creature.activeSportId
+          ? world.sports.getMatchById(creature.activeSportId)
+          : undefined;
+      const isTournamentTraveler =
+        activeSport !== undefined &&
+        activeSport.isTournament &&
+        activeSport.hostSettlementId !== creature.settlementId;
+      const canFordWater = isEmigrating || isRegionalFestivalTraveler || isTournamentTraveler || isWarFighter;
       const terrain = world.terrain;
       const isFordingWater =
         canFordWater &&
@@ -2392,6 +2512,8 @@ export class CreatureAI {
         speedMult = 1.24;
       } else if (isHungryDash) {
         speedMult = 1.22;
+      } else if (creature.activity === 'playing_sport') {
+        speedMult = creature.sportTeam === 'spectator' ? 0.72 : 1.3;
       } else if (creature.activity === 'playing') {
         speedMult = playfulBurst && dist > 2.2 ? 1.26 : 0.68;
       } else if (creature.activity === 'trading') {
@@ -2438,7 +2560,8 @@ export class CreatureAI {
 
       // Smart waterway bridge guidance: route grounded travelers onto nearby completed bridges
       // when a stream blocks their direct path, and keep them aligned down the arched deck.
-      if (!creature.def.aerial && !creature.def.aquatic && world.bridges.length > 0 && dist > 2.2) {
+      let isOnBridgeDeck = false;
+      if (!creature.def.aerial && !creature.def.aquatic && world.bridges.length > 0 && dist > 0.9) {
         let guidedX: number | null = null;
         let guidedZ: number | null = null;
 
@@ -2446,7 +2569,8 @@ export class CreatureAI {
         for (let i = 0; i < world.bridges.length; i++) {
           const br = world.bridges[i];
           if (!br.completed) continue;
-          if (getBridgeDeckHeightAt(br, creature.x, creature.z, 0.32, 0.85) !== null) {
+          if (getBridgeDeckHeightAt(br, creature.x, creature.z, 0.28, 0.85) !== null) {
+            isOnBridgeDeck = true;
             const dStartTgt = Math.hypot(br.startX - creature.targetX, br.startZ - creature.targetZ);
             const dEndTgt = Math.hypot(br.endX - creature.targetX, br.endZ - creature.targetZ);
             const exitX = dEndTgt <= dStartTgt ? br.endX + br.dirX * 1.1 : br.startX - br.dirX * 1.1;
@@ -2461,15 +2585,20 @@ export class CreatureAI {
 
         // Otherwise, if a waterway lies ahead on our direct line, head to a nearby completed bridge crossing
         if (guidedX === null) {
-          const p1x = creature.x + dirX * Math.min(dist * 0.5, 2.4);
-          const p1z = creature.z + dirZ * Math.min(dist * 0.5, 2.4);
-          const p2x = creature.x + dirX * Math.min(dist * 0.8, 5.4);
-          const p2z = creature.z + dirZ * Math.min(dist * 0.8, 5.4);
-          const waterAhead =
-            (!world.terrain.isWalkable(p1x, p1z, creature.def.amphibious) &&
-              world.terrain.getHeightAt(p1x, p1z) < world.terrain.waterLevel + 0.12) ||
-            (!world.terrain.isWalkable(p2x, p2z, creature.def.amphibious) &&
-              world.terrain.getHeightAt(p2x, p2z) < world.terrain.waterLevel + 0.12);
+          let waterAhead = false;
+          const probeSpan = Math.min(dist, 6.8);
+          for (let s = 1; s <= 4; s++) {
+            const dProbe = (probeSpan * s) * 0.25;
+            const px = creature.x + dirX * dProbe;
+            const pz = creature.z + dirZ * dProbe;
+            if (
+              !world.terrain.isWalkable(px, pz, creature.def.amphibious) &&
+              world.terrain.getHeightAt(px, pz) < world.terrain.waterLevel + 0.12
+            ) {
+              waterAhead = true;
+              break;
+            }
+          }
 
           if (waterAhead) {
             let bestCost = Infinity;
@@ -2491,9 +2620,14 @@ export class CreatureAI {
               const totalCost = approach.nearDist + farToTarget;
               if (totalCost < bestCost) {
                 bestCost = totalCost;
-                if (approach.nearDist < 2.2) {
+                const alignedWithCenterline = Math.abs(approach.across) <= br.width * 0.42;
+                if (approach.nearDist < 1.8 && alignedWithCenterline) {
                   guidedX = approach.farX;
                   guidedZ = approach.farZ;
+                } else if (!alignedWithCenterline && approach.nearDist < 4.5) {
+                  // Line up cleanly on the dry centerline apron before stepping onto the bridge deck
+                  guidedX = approach.nearX - approach.inDirX * 1.45;
+                  guidedZ = approach.nearZ - approach.inDirZ * 1.45;
                 } else {
                   guidedX = approach.nearX;
                   guidedZ = approach.nearZ;
@@ -2576,6 +2710,8 @@ export class CreatureAI {
 
       if (!pathBlocked) {
         const creatureLookahead = Math.min(lookahead, 3.0);
+        const crowdPad = isOnBridgeDeck ? 0.16 : 0.65;
+        const perpPad = isOnBridgeDeck ? 0.08 : 0.3;
         for (let i = 0; i < this.nearbyCreatures.length; i++) {
           const other = this.nearbyCreatures[i];
           if (creature.activity === 'fighting' && other.id === creature.targetCreatureId) continue;
@@ -2583,14 +2719,14 @@ export class CreatureAI {
           const toOtherX = other.x - creature.x;
           const toOtherZ = other.z - creature.z;
           const dSq = toOtherX * toOtherX + toOtherZ * toOtherZ;
-          if (dSq < (pairR + 0.65) * (pairR + 0.65)) {
+          if (dSq < (pairR + crowdPad) * (pairR + crowdPad)) {
             pathBlocked = true;
             break;
           }
           const proj = toOtherX * baseDirX + toOtherZ * baseDirZ;
           if (proj > 0 && proj < creatureLookahead + pairR) {
             const perpSq = Math.max(0, dSq - proj * proj);
-            if (perpSq < (pairR + 0.3) * (pairR + 0.3)) {
+            if (perpSq < (pairR + perpPad) * (pairR + perpPad)) {
               pathBlocked = true;
               break;
             }
@@ -2912,6 +3048,8 @@ export class CreatureAI {
               creature.x = altX;
               creature.z = altZ;
               creature.steerHeading = candHeading;
+              // Turn gently toward detour direction so legs step naturally instead of sliding sideways
+              this.turnCreatureToward(creature, candHeading, dt, 0.85);
               if (!isReverse) {
                 creature.detourSign = curSign;
                 creature.detourTimer = Math.max(creature.detourTimer, 1.8);

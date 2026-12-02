@@ -10,7 +10,11 @@ import {
   getTreeTrunkRadius,
   type SolidObstacle,
 } from '@simulation/terrain/ObstacleMap';
-import { ALL_SPECIES_IDS, SPECIES_CATALOG } from '@simulation/creatures/SpeciesCatalog';
+import {
+  ALL_SPECIES_IDS,
+  SPECIES_BASE_LIFESPAN_DAYS,
+  SPECIES_CATALOG,
+} from '@simulation/creatures/SpeciesCatalog';
 import { ALL_BUILDING_TYPES, BUILDING_CATALOG } from '@simulation/settlements/BuildingCatalog';
 import { getBuildingStage, getConstructionStageLabel } from '@simulation/settlements/Settlement';
 import {
@@ -104,8 +108,9 @@ describe('Forest Procedural God Game — Headless Simulation', () => {
       'beaver',
       'otter',
       'fish',
+      'duck',
     ];
-    expect(ALL_SPECIES_IDS).toHaveLength(24);
+    expect(ALL_SPECIES_IDS).toHaveLength(25);
     for (const id of required) {
       expect(ALL_SPECIES_IDS).toContain(id);
       expect(SPECIES_CATALOG[id as keyof typeof SPECIES_CATALOG].displayName.length).toBeGreaterThan(0);
@@ -118,6 +123,9 @@ describe('Forest Procedural God Game — Headless Simulation', () => {
     expect(SPECIES_CATALOG.otter.aquatic).toBe(true);
     expect(SPECIES_CATALOG.fish.strictlyAquatic).toBe(true);
     expect(SPECIES_CATALOG.fish.locomotion).toBe('swim');
+    expect(SPECIES_CATALOG.duck.aquatic).toBe(true);
+    expect(SPECIES_CATALOG.duck.amphibious).toBe(true);
+    expect(SPECIES_CATALOG.duck.locomotion).toBe('swim');
     // Every species must be naturally adapted to at least one biome village adaptation
     const covered = new Set(
       ALL_VILLAGE_ADAPTATIONS.flatMap((id) => VILLAGE_ADAPTATION_CATALOG[id].adaptedSpecies),
@@ -2175,5 +2183,98 @@ describe('Forest Procedural God Game — Headless Simulation', () => {
     expect(nearTreeCount / all.length).toBeGreaterThan(0.65);
     expect(nearSeaCount / all.length).toBeLessThan(0.03);
     expect(nearSeaCount).toBeLessThan(inlandOpenCount);
+  });
+
+  it('clears aerial birds over bridges, syncs species lifespans to world days, logs shrine whispers, and runs woodland sports matches', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 654321,
+      initialSettlements: 2,
+      initialWaterwaySettlements: 1,
+      initialCreaturesPerSettlement: 8,
+      deityDecisionIntervalSec: 999,
+    });
+
+    // 1. Aerial bridge clearance covers both in-progress (progress >= 2) and completed bridges
+    const sampleBridge = {
+      id: 'bridge_aerial_test',
+      settlementId: world.settlements[0].id,
+      style: 'timber_arch' as const,
+      startX: 0,
+      startZ: 0,
+      startY: 3.0,
+      endX: 10,
+      endZ: 0,
+      endY: 3.0,
+      centerX: 5,
+      centerZ: 0,
+      length: 10,
+      width: 2.2,
+      archHeight: 0.9,
+      dirX: 1,
+      dirZ: 0,
+      yaw: Math.PI / 2,
+      progress: 12,
+      completed: false,
+    };
+    world.bridges.push(sampleBridge);
+    const clearanceMid = world.terrain.getAerialBridgeClearanceY(world.bridges, 5, 0);
+    expect(clearanceMid).not.toBeNull();
+    expect(clearanceMid!).toBeGreaterThan(sampleBridge.startY + sampleBridge.archHeight + 1.2);
+
+    // 2. Species base lifespans cover all 25 species and aging syncs with day clock
+    for (const sp of ALL_SPECIES_IDS) {
+      expect(SPECIES_BASE_LIFESPAN_DAYS[sp]).toBeGreaterThanOrEqual(16);
+    }
+    const elderTest = world.creatures[0];
+    const initialAge = elderTest.ageDays;
+    const initialClockDays = world.day + world.timeOfDay;
+    for (let i = 0; i < 20; i++) {
+      world.step(0.05);
+    }
+    const elapsedClockDays = world.day + world.timeOfDay - initialClockDays;
+    expect(elderTest.ageDays).toBeGreaterThan(initialAge);
+    expect(elderTest.ageDays - initialAge).toBeCloseTo(elapsedClockDays, 4);
+
+    // 3. Shrine whispers log rate-limited poetic entries under the 'whisper' Chronicle category
+    const host = world.settlements[0];
+    const testShrine = {
+      id: 'whisper_shrine_test',
+      type: 'shrine' as const,
+      settlementId: host.id,
+      position: { x: host.center.x + 3, z: host.center.z + 2 },
+      groundY: host.groundY,
+      rotation: 0,
+      progress: 100,
+      completed: true,
+    };
+    world.deity.shrineWhisperCooldown = 0;
+    const sentFirst = world.deity.receiveShrineWhisper(elderTest, testShrine, host, world);
+    const sentImmediateSecond = world.deity.receiveShrineWhisper(elderTest, testShrine, host, world);
+    expect(sentFirst).toBe(true);
+    expect(sentImmediateSecond).toBe(false); // rate-limited
+    const whispers = world.chronicle.entries.filter((e) => e.category === 'whisper');
+    expect(whispers.length).toBeGreaterThanOrEqual(1);
+    expect(whispers[0].position).toBeDefined();
+
+    // 4. SportsSystem starts, simulates, and chronicles woodland sports matches
+    const sA = world.settlements[0];
+    const sB = world.settlements[1];
+    const match =
+      world.sports.startMatch(world, sA, 'acorn_ball', sB) ??
+      world.sports.startMatch(world, sA, 'footrace', sB);
+    expect(match).not.toBeNull();
+    expect(world.sports.activeMatches.length).toBe(1);
+    expect(world.sports.getParticipantCount(world, match!.id)).toBeGreaterThanOrEqual(2);
+    expect(world.chronicle.entries.some((e) => e.category === 'sports')).toBe(true);
+
+    // Step the match forward and verify finite positions & active simulation
+    for (let i = 0; i < 40; i++) {
+      world.step(0.2);
+    }
+    for (const c of world.creatures) {
+      expect(Number.isFinite(c.x)).toBe(true);
+      expect(Number.isFinite(c.y)).toBe(true);
+      expect(Number.isFinite(c.z)).toBe(true);
+    }
   });
 });

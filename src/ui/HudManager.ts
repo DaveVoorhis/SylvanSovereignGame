@@ -432,13 +432,16 @@ export class HudManager {
   }
 
   /** Toggles Zen Mode: hides all floating HUD panels/text and briefly fades a whisper exit hint. */
-  setZenMode(active: boolean): void {
+  setZenMode(active: boolean, isFullscreen = false): void {
     this.zenMode = active;
     if (active && this.isAnyModalOpen()) {
       this.closeModals();
     }
     this.root.classList.toggle('zen-mode', active);
     this.topBar.setZenActive(active);
+    this.zenToast.textContent = isFullscreen
+      ? 'Zen Mode · Press Z to return (stays in Fullscreen)'
+      : 'Zen Mode · Press Z or Esc to return';
 
     if (this.zenToastTimer !== null) {
       window.clearTimeout(this.zenToastTimer);

@@ -117,7 +117,7 @@ export const VILLAGE_ADAPTATION_CATALOG: Record<VillageAdaptationId, VillageAdap
     economySummary: 'Seafaring trade harbors, coastal kelp & herb foraging, and brisk driftwood carpentry',
     summary:
       'Set beside tidal sands and rolling waves, coastal villagers raise driftwood wharves, light harbor beacons, and trade far along the coast.',
-    adaptedSpecies: ['crow', 'turtle', 'fox', 'pigeon', 'raccoon', 'frog', 'cat', 'sparrow', 'rat'],
+    adaptedSpecies: ['crow', 'turtle', 'duck', 'fox', 'pigeon', 'raccoon', 'frog', 'cat', 'sparrow', 'rat'],
     settlementNames: ['Saltcrest', 'Driftwharf', 'Gullhaven', 'Tidewatch', 'Shellbay', 'Breakerpoint'],
     starterHome: 'timber_house',
     starterCivic: 'market_stall',
@@ -209,7 +209,7 @@ export const VILLAGE_ADAPTATION_CATALOG: Record<VillageAdaptationId, VillageAdap
     economySummary: 'Abundant grain, berry, and acorn harvests feeding bustling mills, bakeries, and open markets',
     summary:
       'Across wide sunlit grasslands and wildflower plains, pastoral villagers harness steady prairie winds with windmills and harvest abundant stores.',
-    adaptedSpecies: ['rabbit', 'cat', 'weasel', 'magpie', 'pigeon', 'mouse', 'sparrow', 'robin', 'hedgehog'],
+    adaptedSpecies: ['rabbit', 'duck', 'cat', 'weasel', 'magpie', 'pigeon', 'mouse', 'sparrow', 'robin', 'hedgehog'],
     settlementNames: ['Goldfield', 'Windmeadow', 'Clovercrest', 'Sunsteppe', 'Wheatglen', 'Breezehollow'],
     starterHome: 'burrow_cottage',
     starterCivic: 'windmill',
@@ -301,7 +301,7 @@ export const VILLAGE_ADAPTATION_CATALOG: Record<VillageAdaptationId, VillageAdap
     economySummary: 'Lush river-bank herbs, fertile fen berries, and eager timber-arch bridgecraft',
     summary:
       'Built high on pilings above rushing streams and misty fens, riverside folk keep dry above seasonal floods and span rivers with arched bridges.',
-    adaptedSpecies: ['frog', 'raccoon', 'turtle', 'snake', 'weasel', 'rat', 'robin', 'badger', 'mouse', 'beaver', 'otter'],
+    adaptedSpecies: ['duck', 'frog', 'raccoon', 'turtle', 'beaver', 'otter', 'snake', 'weasel', 'rat', 'robin', 'badger', 'mouse'],
     settlementNames: ['Willowford', 'Reedwalk', 'Fenbridge', 'Creekstilt', 'Brookhaven', 'Mistybank'],
     starterHome: 'burrow_cottage',
     starterCivic: 'greenhouse',
@@ -347,7 +347,7 @@ export const VILLAGE_ADAPTATION_CATALOG: Record<VillageAdaptationId, VillageAdap
     economySummary: 'Master driftwood engineering, spinning waterwheels, lush river-kelp harvests, and shimmering pearl devotion',
     summary:
       'Built directly in winding rivers and tranquil woodland ponds, beavers, otters, and river koi weave timber lodges, float boathouses, and glow with lotus lanterns.',
-    adaptedSpecies: ['beaver', 'otter', 'fish', 'frog', 'turtle'],
+    adaptedSpecies: ['beaver', 'otter', 'duck', 'fish', 'frog', 'turtle'],
     settlementNames: ['Beaverdam', 'Otterbend', 'Lilyhaven', 'Rippleford', 'Mossweir', 'Koiwater'],
     starterHome: 'beaver_lodge',
     starterCivic: 'waterwheel_mill',
