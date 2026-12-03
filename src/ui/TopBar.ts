@@ -22,6 +22,7 @@ export interface TopBarCallbacks {
   onSetChroniclePanelOpen: (open: boolean) => void;
   isSaveModalOpen: () => boolean;
   onSetSaveModalOpen: (open: boolean) => void;
+  onTakeScreenshot: () => void;
   onToggleFullscreen: () => void;
   onToggleZenMode: () => void;
   onToggleMute: () => boolean;
@@ -109,6 +110,7 @@ export class TopBar {
   private readonly povToggleBtn: HTMLButtonElement;
   private readonly deityBtn: HTMLButtonElement;
   private readonly chronicleBtn: HTMLButtonElement;
+  private readonly screenshotBtn: HTMLButtonElement;
   private readonly fullscreenBtn: HTMLButtonElement;
   private readonly zenBtn: HTMLButtonElement;
   private readonly soundBtn: HTMLButtonElement;
@@ -354,6 +356,14 @@ export class TopBar {
       this.cinematicBtn.classList.toggle('active', active);
     });
 
+    this.screenshotBtn = document.createElement('button');
+    this.screenshotBtn.type = 'button';
+    this.screenshotBtn.className = 'hud-btn screenshot-btn';
+    this.screenshotBtn.textContent = '📷 Screenshot';
+    this.screenshotBtn.title = 'Save a clean PNG screenshot of the forest (P)';
+    this.screenshotBtn.setAttribute('aria-label', 'Take and download a PNG screenshot');
+    this.screenshotBtn.addEventListener('click', () => this.callbacks.onTakeScreenshot());
+
     this.fullscreenBtn = document.createElement('button');
     this.fullscreenBtn.type = 'button';
     this.fullscreenBtn.className = 'hud-btn';
@@ -384,6 +394,7 @@ export class TopBar {
       this.povToggleBtn,
       overviewBtn,
       this.cinematicBtn,
+      this.screenshotBtn,
       this.fullscreenBtn,
       this.zenBtn,
       this.soundBtn,

@@ -503,12 +503,39 @@ export class SceneManager {
       this.raindropPass.update(rp);
     }
 
+    this.renderCurrentOutput();
+  }
+
+  /**
+   * Synchronously renders the current frame (including post-processing and divine overlays)
+   * into the WebGL drawing buffer and encodes it immediately so screenshots are never blank
+   * even when `preserveDrawingBuffer` is false.
+   */
+  captureScreenshotDataUrl(mimeType = 'image/png'): string | null {
+    if (
+      !this.atmosphere ||
+      !this.terrainRenderer ||
+      !this.floraRenderer ||
+      !this.settlementRenderer ||
+      !this.creatureRenderer
+    ) {
+      return null;
+    }
+    this.renderCurrentOutput();
+    try {
+      return this.canvas.toDataURL(mimeType);
+    } catch {
+      return null;
+    }
+  }
+
+  private renderCurrentOutput(): void {
     if (this.composer) {
       this.composer.render();
     } else {
       this.renderer.render(this.scene, this.camera);
-      const hasBeams = this.atmosphere.syncDivineDepthUniforms(null, window.innerWidth, window.innerHeight);
-      if (hasBeams) {
+      const hasBeams = this.atmosphere?.syncDivineDepthUniforms(null, window.innerWidth, window.innerHeight) ?? false;
+      if (hasBeams && this.atmosphere) {
         const prevAutoClear = this.renderer.autoClear;
         this.renderer.autoClear = false;
         this.renderer.render(this.atmosphere.divineOverlayScene, this.camera);

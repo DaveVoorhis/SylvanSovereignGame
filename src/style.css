@@ -49,11 +49,11 @@ body,
   z-index: 10;
 }
 
-#hud-root > :not(.zen-exit-toast) {
+#hud-root > :not(.zen-exit-toast):not(.screenshot-toast):not(.screenshot-flash) {
   transition: opacity 0.35s ease, visibility 0.35s ease;
 }
 
-#hud-root.zen-mode > :not(.zen-exit-toast) {
+#hud-root.zen-mode > :not(.zen-exit-toast):not(.screenshot-toast):not(.screenshot-flash) {
   opacity: 0 !important;
   visibility: hidden !important;
   pointer-events: none !important;
@@ -82,6 +82,60 @@ body,
 .zen-exit-toast.visible {
   opacity: 0.78;
   visibility: visible;
+}
+
+.screenshot-flash {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  pointer-events: none;
+  background: radial-gradient(circle at 50% 50%, rgba(255, 252, 240, 0.34), rgba(255, 250, 232, 0.16));
+  opacity: 0;
+  transition: opacity 0.18s ease-out;
+}
+
+.screenshot-flash.active {
+  opacity: 1;
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .screenshot-flash {
+    display: none;
+  }
+}
+
+.screenshot-toast {
+  position: absolute;
+  bottom: 54px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 41;
+  font-size: 12px;
+  letter-spacing: 0.02em;
+  color: #f6efe0;
+  background: rgba(13, 22, 17, 0.78);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  padding: 7px 16px;
+  border-radius: 999px;
+  border: 1px solid rgba(229, 190, 109, 0.42);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36);
+  white-space: nowrap;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.25s ease, visibility 0.25s ease;
+}
+
+.screenshot-toast.visible {
+  opacity: 0.96;
+  visibility: visible;
+}
+
+.screenshot-toast.is-error {
+  border-color: rgba(224, 106, 96, 0.58);
+  color: #ffd9d4;
 }
 
 .hidden {
@@ -403,6 +457,13 @@ body,
 
 .hud-btn.sound-btn {
   min-width: 82px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+}
+
+.hud-btn.screenshot-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;

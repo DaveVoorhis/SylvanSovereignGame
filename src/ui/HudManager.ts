@@ -18,6 +18,7 @@ export interface HudCallbacks {
   onSetSpeed: (speed: number) => void;
   onToggleCinematic: () => boolean;
   onToggleCreatureView: () => void;
+  onTakeScreenshot: () => void;
   onToggleFullscreen: () => void;
   onToggleZenMode: () => void;
   onToggleMute: () => boolean;
@@ -64,11 +65,15 @@ export class HudManager {
   private readonly povBar: CreaturePovBar;
   private readonly footerHint: HTMLElement;
   private readonly zenToast: HTMLElement;
+  private readonly screenshotFlash: HTMLElement;
+  private readonly screenshotToast: HTMLElement;
   private readonly panelDragManager: HudPanelDragManager;
   private readonly topBarResizeObserver: ResizeObserver | null = null;
   private lastWorld: WorldState | null = null;
   private zenMode = false;
   private zenToastTimer: number | null = null;
+  private screenshotToastTimer: number | null = null;
+  private screenshotFlashTimer: number | null = null;
   private lastFooterHidden = false;
   private accumSec = 0.25;
 
@@ -159,6 +164,7 @@ export class HudManager {
       onSetChroniclePanelOpen: (open) => this.setChroniclePanelOpen(open),
       isSaveModalOpen: () => this.saveLoadModal.isOpen(),
       onSetSaveModalOpen: (open) => this.setSaveModalOpen(open),
+      onTakeScreenshot: callbacks.onTakeScreenshot,
       onToggleFullscreen: callbacks.onToggleFullscreen,
       onToggleZenMode: callbacks.onToggleZenMode,
       onToggleMute: callbacks.onToggleMute,
@@ -173,11 +179,19 @@ export class HudManager {
     this.footerHint = document.createElement('div');
     this.footerHint.className = 'hud-controls-hint';
     this.footerHint.textContent =
-      'Drag to orbit · Scroll to zoom · WASD to pan · Click to inspect · C Census · V Creature View · F Fullscreen · Z Zen Mode · M Mute';
+      'Drag to orbit · Scroll to zoom · WASD to pan · Click to inspect · C Census · V Creature View · P Screenshot · F Fullscreen · Z Zen Mode · M Mute';
 
     this.zenToast = document.createElement('div');
     this.zenToast.className = 'zen-exit-toast';
     this.zenToast.textContent = 'Zen Mode · Press Z or Esc to return';
+
+    this.screenshotFlash = document.createElement('div');
+    this.screenshotFlash.className = 'screenshot-flash';
+    this.screenshotFlash.setAttribute('aria-hidden', 'true');
+
+    this.screenshotToast = document.createElement('div');
+    this.screenshotToast.className = 'screenshot-toast';
+    this.screenshotToast.setAttribute('role', 'status');
 
     root.append(
       this.topBar.element,
@@ -187,6 +201,8 @@ export class HudManager {
       this.povBar.element,
       this.footerHint,
       this.zenToast,
+      this.screenshotFlash,
+      this.screenshotToast,
       this.directoryModal.element,
       this.realmOverviewModal.element,
       this.saveLoadModal.element,
@@ -461,6 +477,43 @@ export class HudManager {
     }
   }
 
+  /** Displays a brief camera shutter flash and whisper toast after capturing a screenshot. */
+  showScreenshotFeedback(success: boolean, detail?: string): void {
+    if (this.screenshotFlashTimer !== null) {
+      window.clearTimeout(this.screenshotFlashTimer);
+      this.screenshotFlashTimer = null;
+    }
+    if (this.screenshotToastTimer !== null) {
+      window.clearTimeout(this.screenshotToastTimer);
+      this.screenshotToastTimer = null;
+    }
+
+    if (success) {
+      this.screenshotFlash.classList.remove('active');
+      // Force reflow so consecutive screenshots cleanly re-trigger the flash transition
+      void this.screenshotFlash.offsetWidth;
+      this.screenshotFlash.classList.add('active');
+      this.screenshotFlashTimer = window.setTimeout(() => {
+        this.screenshotFlash.classList.remove('active');
+        this.screenshotFlashTimer = null;
+      }, 180);
+    } else {
+      this.screenshotFlash.classList.remove('active');
+    }
+
+    this.screenshotToast.textContent = success
+      ? detail
+        ? `📷 Screenshot saved · ${detail}`
+        : '📷 Screenshot saved'
+      : '⚠️ Could not capture screenshot';
+    this.screenshotToast.classList.toggle('is-error', !success);
+    this.screenshotToast.classList.add('visible');
+    this.screenshotToastTimer = window.setTimeout(() => {
+      this.screenshotToast.classList.remove('visible');
+      this.screenshotToastTimer = null;
+    }, success ? 2200 : 2500);
+  }
+
   update(
     dt: number,
     world: WorldState,
@@ -508,6 +561,14 @@ export class HudManager {
     if (this.zenToastTimer !== null) {
       window.clearTimeout(this.zenToastTimer);
       this.zenToastTimer = null;
+    }
+    if (this.screenshotToastTimer !== null) {
+      window.clearTimeout(this.screenshotToastTimer);
+      this.screenshotToastTimer = null;
+    }
+    if (this.screenshotFlashTimer !== null) {
+      window.clearTimeout(this.screenshotFlashTimer);
+      this.screenshotFlashTimer = null;
     }
   }
 }

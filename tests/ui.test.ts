@@ -16,6 +16,11 @@ import {
   type RealmOverviewTab,
 } from '@ui/RealmOverviewLogic';
 import { RealmOverviewModal, sortBuildingRows, type BuildingSortKey } from '@ui/RealmOverviewModal';
+import {
+  buildScreenshotFilename,
+  dataUrlToBlob,
+  triggerScreenshotDownload,
+} from '@ui/ScreenshotCapture';
 import { TopBar } from '@ui/TopBar';
 
 interface FakePillButton extends DialogPillButton {
@@ -554,6 +559,7 @@ describe('RealmOverviewLogic', () => {
       let zenClicks = 0;
       let isMuted = false;
       let muteClicks = 0;
+      let screenshotClicks = 0;
       const topBar = new TopBar({
         onSetSpeed: () => {},
         onToggleCinematic: () => false,
@@ -569,6 +575,9 @@ describe('RealmOverviewLogic', () => {
         onSetChroniclePanelOpen: () => {},
         isSaveModalOpen: () => false,
         onSetSaveModalOpen: () => {},
+        onTakeScreenshot: () => {
+          screenshotClicks++;
+        },
         onToggleFullscreen: () => {
           fullscreenClicks++;
         },
@@ -639,6 +648,15 @@ describe('RealmOverviewLogic', () => {
       expect(soundBtn!.attrs.get('aria-pressed')).toBe('false');
       expect(soundBtn!.classList.contains('is-muted')).toBe(false);
       expect(soundBtn!.title).toContain('Mute sound');
+
+      // Screenshot button sits in the view control group and triggers screenshot capture
+      const screenshotBtn = viewGroup.children.find((n) => n.className.includes('screenshot-btn'));
+      expect(screenshotBtn).toBeDefined();
+      expect(screenshotBtn!.textContent).toContain('Screenshot');
+      expect(screenshotBtn!.title).toContain('PNG screenshot');
+      expect(screenshotBtn!.attrs.get('aria-label')).toContain('screenshot');
+      screenshotBtn!.click();
+      expect(screenshotClicks).toBe(1);
 
       topBar.dispose();
     } finally {
@@ -1855,6 +1873,7 @@ describe('RealmOverviewLogic', () => {
         onSetChroniclePanelOpen: () => {},
         isSaveModalOpen: () => false,
         onSetSaveModalOpen: () => {},
+        onTakeScreenshot: () => {},
         onToggleFullscreen: () => {},
         onToggleZenMode: () => {},
         onToggleMute: () => false,
@@ -2271,6 +2290,7 @@ describe('RealmOverviewLogic', () => {
         onSetChroniclePanelOpen: () => {},
         isSaveModalOpen: () => false,
         onSetSaveModalOpen: () => {},
+        onTakeScreenshot: () => {},
         onToggleFullscreen: () => {},
         onToggleZenMode: () => {},
         onToggleMute: () => false,
@@ -2608,6 +2628,118 @@ describe('RealmOverviewLogic', () => {
       } else {
         (globalThis as { document?: unknown }).document = prevDocument;
       }
+    }
+  });
+});
+
+describe('ScreenshotCapture', () => {
+  // Valid 1x1 transparent PNG encoded as base64
+  const TINY_PNG_DATA_URL =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+
+  it('formats chronological, collision-resistant PNG filenames from world metadata and date', () => {
+    const date = new Date(2026, 4, 7, 9, 5, 3); // 2026-05-07 09:05:03 local
+    const filename = buildScreenshotFilename({ day: 42, season: 'autumn' }, date);
+    expect(filename).toBe('sylvan-sovereign-day-42-autumn-20260507-090503.png');
+
+    const fallback = buildScreenshotFilename({ day: 0, season: 'spring' }, date);
+    expect(fallback).toBe('sylvan-sovereign-day-1-spring-20260507-090503.png');
+  });
+
+  it('decodes base64 PNG data URLs into binary Blobs and rejects invalid input', () => {
+    const blob = dataUrlToBlob(TINY_PNG_DATA_URL);
+    expect(blob).not.toBeNull();
+    expect(blob!.type).toBe('image/png');
+    expect(blob!.size).toBeGreaterThan(0);
+
+    expect(dataUrlToBlob('')).toBeNull();
+    expect(dataUrlToBlob('https://example.com/image.png')).toBeNull();
+    expect(dataUrlToBlob('data:image/png;base64,!!!invalid!!!')).toBeNull();
+  });
+
+  it('creates a temporary download anchor, triggers click, cleans up DOM, and revokes object URL', () => {
+    interface FakeAnchor {
+      href: string;
+      download: string;
+      rel: string;
+      style: { display: string };
+      clicked: boolean;
+      removed: boolean;
+      click: () => void;
+      remove: () => void;
+    }
+
+    let createdAnchor: FakeAnchor | null = null;
+    let appendedCount = 0;
+    const revokedUrls: string[] = [];
+    const scheduledCallbacks: Array<() => void> = [];
+
+    const prevDocument = (globalThis as { document?: unknown }).document;
+    const prevSetTimeout = globalThis.setTimeout;
+    const prevCreateObjectURL = URL.createObjectURL;
+    const prevRevokeObjectURL = URL.revokeObjectURL;
+
+    (globalThis as { document?: unknown }).document = {
+      body: {
+        appendChild: (node: FakeAnchor) => {
+          appendedCount++;
+          expect(node).toBe(createdAnchor);
+        },
+      },
+      createElement: (tag: string) => {
+        expect(tag).toBe('a');
+        createdAnchor = {
+          href: '',
+          download: '',
+          rel: '',
+          style: { display: '' },
+          clicked: false,
+          removed: false,
+          click() {
+            this.clicked = true;
+          },
+          remove() {
+            this.removed = true;
+          },
+        };
+        return createdAnchor;
+      },
+    };
+    (URL as { createObjectURL: (blob: Blob) => string }).createObjectURL = () =>
+      'blob:sylvan-test-screenshot';
+    (URL as { revokeObjectURL: (url: string) => void }).revokeObjectURL = (url: string) => {
+      revokedUrls.push(url);
+    };
+    (globalThis as { setTimeout: unknown }).setTimeout = (fn: () => void) => {
+      scheduledCallbacks.push(fn);
+      return 1;
+    };
+
+    try {
+      const ok = triggerScreenshotDownload(TINY_PNG_DATA_URL, 'sylvan-sovereign-day-5-summer.png');
+      expect(ok).toBe(true);
+      expect(appendedCount).toBe(1);
+      expect(createdAnchor).not.toBeNull();
+      expect(createdAnchor!.href).toBe('blob:sylvan-test-screenshot');
+      expect(createdAnchor!.download).toBe('sylvan-sovereign-day-5-summer.png');
+      expect(createdAnchor!.clicked).toBe(true);
+      expect(createdAnchor!.removed).toBe(true);
+      expect(scheduledCallbacks.length).toBe(1);
+      scheduledCallbacks[0]();
+      expect(revokedUrls).toEqual(['blob:sylvan-test-screenshot']);
+
+      // Rejects non-image data URLs and empty filenames cleanly
+      expect(triggerScreenshotDownload('data:text/plain;base64,SGk=', 'test.png')).toBe(false);
+      expect(triggerScreenshotDownload(TINY_PNG_DATA_URL, '   ')).toBe(false);
+    } finally {
+      if (prevDocument === undefined) {
+        delete (globalThis as { document?: unknown }).document;
+      } else {
+        (globalThis as { document?: unknown }).document = prevDocument;
+      }
+      globalThis.setTimeout = prevSetTimeout;
+      URL.createObjectURL = prevCreateObjectURL;
+      URL.revokeObjectURL = prevRevokeObjectURL;
     }
   });
 });

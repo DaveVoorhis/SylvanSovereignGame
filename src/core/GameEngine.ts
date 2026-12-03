@@ -20,6 +20,7 @@ import { computeStrideCycleLengthWorld } from '@simulation/creatures/StrideKinem
 import { getBuildingDoorTransform } from '@simulation/settlements/Settlement';
 import { WorldState } from '@simulation/WorldState';
 import { HudManager } from '@ui/HudManager';
+import { buildScreenshotFilename, triggerScreenshotDownload } from '@ui/ScreenshotCapture';
 import { nextPaintFrame, type SplashScreen } from '@ui/SplashScreen';
 
 const AUTOSAVE_INTERVAL_SEC = 25;
@@ -215,6 +216,9 @@ export class GameEngine {
           this.enterSelectedOrFirstCreaturePov();
         }
       },
+      onTakeScreenshot: () => {
+        this.takeScreenshot();
+      },
       onToggleFullscreen: () => {
         this.toggleFullscreen();
       },
@@ -377,6 +381,9 @@ export class GameEngine {
       if (e.code === 'KeyZ' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         this.toggleZenMode();
+      } else if (e.code === 'KeyP' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        this.takeScreenshot();
       } else if (e.code === 'KeyF' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         this.toggleFullscreen();
@@ -459,6 +466,23 @@ export class GameEngine {
   setMuted(muted: boolean): void {
     this.audio.setMuted(muted);
     this.hud.setMuted(muted);
+  }
+
+  /** Captures the current 3D woodland view as a crisp PNG and triggers a browser download. */
+  takeScreenshot(): boolean {
+    const dataUrl = this.sceneManager.captureScreenshotDataUrl('image/png');
+    if (!dataUrl) {
+      this.hud.showScreenshotFeedback(false);
+      return false;
+    }
+    const filename = buildScreenshotFilename({
+      day: this.world.day,
+      season: this.world.season,
+    });
+    const ok = triggerScreenshotDownload(dataUrl, filename);
+    const seasonLabel = `${this.world.season[0].toUpperCase()}${this.world.season.slice(1)}`;
+    this.hud.showScreenshotFeedback(ok, ok ? `Day ${this.world.day} · ${seasonLabel}` : undefined);
+    return ok;
   }
 
   toggleFullscreen(): void {
