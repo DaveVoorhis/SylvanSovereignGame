@@ -28,6 +28,7 @@ import {
   PINE_VARIANT_COUNT,
   createBerryBushGeo,
   createBirchCanopyGeo,
+  createCattailClusterGeo,
   createCragSpireGeo,
   createCurvedBirchTrunkGeo,
   createCurvedGrassTuftGeo,
@@ -58,6 +59,24 @@ import {
   createPineFrondGeo,
   generateProceduralPineSpec,
 } from '@rendering/ProceduralPineBuilder';
+import {
+  ALL_GROUND_FLORA_SPECIES,
+  createAlpineCushionGeo,
+  createBroadleafHostaGeo,
+  createCloverCarpetGeo,
+  createDesertYuccaGeo,
+  createFoxgloveSpireGeo,
+  createHeatherGorseShrubGeo,
+  createPlumedPrairieGrassGeo,
+  createPricklyPearCactusGeo,
+  createRiverIrisGeo,
+  createSeaOatsGeo,
+} from '@rendering/ProceduralGroundFlora';
+import {
+  ALL_MUSHROOM_ARCHETYPES,
+  MUSHROOM_ARCHETYPE_COUNT,
+  createProceduralMushroomVariant,
+} from '@rendering/ProceduralMushroomBuilder';
 import { nextPaintFrame, SplashScreen, WHIMSICAL_HINTS } from '@ui/SplashScreen';
 import {
   MAX_SCREEN_RAINDROPS,
@@ -4108,5 +4127,230 @@ describe('High-Resolution Whimsical Procedural Models', () => {
     }
 
     renderer.dispose();
+  });
+
+  it('builds 10 distinct biome-authentic procedural ground-flora species with valid vertex-colored meshes and seasonal dormancy', () => {
+    const foxglove = createFoxgloveSpireGeo();
+    const prairie = createPlumedPrairieGrassGeo();
+    const hosta = createBroadleafHostaGeo();
+    const clover = createCloverCarpetGeo();
+    const heather = createHeatherGorseShrubGeo();
+    const iris = createRiverIrisGeo();
+    const cactus = createPricklyPearCactusGeo();
+    const yucca = createDesertYuccaGeo();
+    const seaOats = createSeaOatsGeo();
+    const cushion = createAlpineCushionGeo();
+
+    const groundedBases: THREE.BufferGeometry[] = [
+      foxglove.foliage,
+      prairie.blades,
+      hosta,
+      clover.foliage,
+      heather.stems,
+      iris.leaves,
+      cactus.pads,
+      yucca.blades,
+      seaOats.blades,
+      cushion.cushion,
+    ];
+    const accentParts: THREE.BufferGeometry[] = [
+      foxglove.blooms,
+      prairie.plumes,
+      clover.blooms,
+      heather.blooms,
+      iris.blooms,
+      cactus.buds,
+      yucca.blooms,
+      seaOats.plumes,
+      cushion.blooms,
+    ];
+
+    for (const geo of groundedBases) {
+      assertValidGeometry(geo, true);
+      geo.computeBoundingBox();
+      const box = geo.boundingBox!;
+      expect(box.min.y).toBeLessThanOrEqual(0.05);
+      expect(box.max.y).toBeGreaterThan(0.10);
+    }
+    for (const geo of accentParts) {
+      assertValidGeometry(geo, true);
+      geo.computeBoundingBox();
+      expect(geo.boundingBox!.max.y).toBeGreaterThan(0.05);
+    }
+    for (const geo of [...groundedBases, ...accentParts]) {
+      geo.dispose();
+    }
+
+    const world = new WorldState(new EventBus(), {
+      seed: 424242,
+      initialSettlements: 2,
+      initialWaterwaySettlements: 1,
+      initialCreaturesPerSettlement: 4,
+    });
+    const scene = new THREE.Scene();
+    const textures = createStubTextureLibrary();
+    const flora = new FloraRenderer(scene, world, textures, 1.0);
+
+    const counts = flora.getGroundFloraSpeciesCounts();
+    expect(Object.keys(counts).sort()).toEqual([...ALL_GROUND_FLORA_SPECIES].sort());
+    const populatedSpecies = ALL_GROUND_FLORA_SPECIES.filter((id) => counts[id] > 0);
+    expect(populatedSpecies.length).toBeGreaterThanOrEqual(8);
+    const totalInstances = ALL_GROUND_FLORA_SPECIES.reduce((acc, id) => acc + counts[id], 0);
+    expect(totalInstances).toBeGreaterThan(800);
+
+    const makeSky = (isWinter: boolean) => ({
+      sunDirection: new THREE.Vector3(0.4, 0.75, 0.5).normalize(),
+      sunColor: new THREE.Color(0xfff2d6),
+      skyTopColor: new THREE.Color(0x2a619e),
+      skyHorizonColor: new THREE.Color(0xc8dece),
+      fogColor: new THREE.Color(0xc8dece),
+      fogDensity: 0.0005,
+      daylight: 0.9,
+      windStrength: 0.45,
+      isWinter,
+    });
+
+    // Spring/summer/autumn show seasonal ground blooms; winter and deep polar freeze hide them
+    world.season = 'summer';
+    flora.update(0.1, makeSky(false));
+    expect(flora.isGroundFloraBloomVisible()).toBe(true);
+
+    world.season = 'autumn';
+    flora.update(0.1, makeSky(false));
+    expect(flora.isGroundFloraBloomVisible()).toBe(true);
+
+    world.season = 'winter';
+    flora.update(0.1, makeSky(true));
+    expect(flora.isGroundFloraBloomVisible()).toBe(false);
+
+    world.season = 'spring';
+    world.climateFreeze = 0.85;
+    flora.update(0.1, makeSky(false));
+    expect(flora.isGroundFloraBloomVisible()).toBe(false);
+
+    world.climateFreeze = 0;
+    flora.update(0.1, makeSky(false));
+    expect(flora.isGroundFloraBloomVisible()).toBe(true);
+
+    flora.dispose();
+    textures.dispose();
+  });
+
+  it('procedurally varies all original ground-based plants and generates 12 distinct ephemeral mushroom morphologies', () => {
+    // 1. Original ground-based plant builders produce distinct geometry across seeds
+    const distinctSignatureCount = (geos: THREE.BufferGeometry[]): number => {
+      const sigs = new Set<string>();
+      for (const g of geos) {
+        assertValidGeometry(g);
+        g.computeBoundingBox();
+        const b = g.boundingBox!;
+        const pos = g.attributes.position as THREE.BufferAttribute;
+        sigs.add(`${pos.count}:${b.max.x.toFixed(2)}:${b.max.y.toFixed(2)}:${b.min.z.toFixed(2)}`);
+        g.dispose();
+      }
+      return sigs.size;
+    };
+
+    expect(distinctSignatureCount([1, 2, 3, 4, 5].map((s) => createFernRosetteGeo(s)))).toBeGreaterThanOrEqual(4);
+    expect(
+      distinctSignatureCount(
+        [0, 1, 2, 3].map((s) => {
+          const b = createBerryBushGeo(s);
+          b.berries.dispose();
+          return b.foliage;
+        }),
+      ),
+    ).toBeGreaterThanOrEqual(4);
+    expect(
+      distinctSignatureCount(
+        [0, 1, 2, 3].map((s) => {
+          const w = createWildflowerClusterGeo(s);
+          w.stems.dispose();
+          w.centers.dispose();
+          return w.petals;
+        }),
+      ),
+    ).toBeGreaterThanOrEqual(4);
+    expect(distinctSignatureCount([0, 11, 23, 37, 51].map((s) => createLilyPadGeo(s)))).toBeGreaterThanOrEqual(4);
+    expect(distinctSignatureCount([0, 1, 2, 3].map((s) => createLotusBloomGeo(s)))).toBeGreaterThanOrEqual(4);
+    expect(
+      distinctSignatureCount(
+        [1, 2, 3, 4, 5].map((s) => {
+          const c = createCattailClusterGeo(s);
+          c.heads.dispose();
+          return c.reeds;
+        }),
+      ),
+    ).toBeGreaterThanOrEqual(4);
+    expect(distinctSignatureCount([0, 1, 2, 3, 4].map((s) => createCurvedGrassTuftGeo(s)))).toBeGreaterThanOrEqual(4);
+    expect(distinctSignatureCount([0, 1, 2, 3].map((s) => createDesertScrubGeo(s)))).toBeGreaterThanOrEqual(4);
+
+    // 2. All 12 procedural mushroom archetypes have valid geometry and varied cluster sizes (1 to 6, not always 3)
+    const bodyCounts = new Set<number>();
+    const capSigs = new Set<string>();
+    for (let i = 0; i < MUSHROOM_ARCHETYPE_COUNT; i++) {
+      const variant = createProceduralMushroomVariant(i, 98765 + i * 31);
+      assertValidGeometry(variant.stems, true);
+      assertValidGeometry(variant.caps, true);
+      variant.caps.computeBoundingBox();
+      const box = variant.caps.boundingBox!;
+      const pos = variant.caps.attributes.position as THREE.BufferAttribute;
+      capSigs.add(`${pos.count}:${box.max.y.toFixed(2)}:${(box.max.x - box.min.x).toFixed(2)}`);
+      bodyCounts.add(variant.fruitingBodyCount);
+      variant.stems.dispose();
+      variant.caps.dispose();
+    }
+    expect(capSigs.size).toBeGreaterThanOrEqual(10);
+    expect(bodyCounts.has(1)).toBe(true); // solitary specimens (e.g. porcini, parasol, solo toadstool)
+    expect(bodyCounts.has(2)).toBe(true); // paired specimens
+    expect([...bodyCounts].some((n) => n >= 4)).toBe(true); // larger multi-mushroom clusters
+    expect([...bodyCounts].some((n) => n >= 5)).toBe(true); // dense tufts/bouquets
+
+    // 3. FloraRenderer wires multi-variant original plants & all 12 ephemeral mushroom archetypes cleanly
+    const world = new WorldState(new EventBus(), { seed: 616263 });
+    const scene = new THREE.Scene();
+    const textures = createStubTextureLibrary();
+    const flora = new FloraRenderer(scene, world, textures, 0.85);
+
+    const variantCounts = flora.getProceduralOriginalFloraVariantCounts();
+    expect(variantCounts.ferns).toBeGreaterThanOrEqual(4);
+    expect(variantCounts.bushes).toBeGreaterThanOrEqual(4);
+    expect(variantCounts.wildflowers).toBeGreaterThanOrEqual(4);
+    expect(variantCounts.lilyPads).toBeGreaterThanOrEqual(4);
+    expect(variantCounts.lotusBlooms).toBeGreaterThanOrEqual(4);
+    expect(variantCounts.cattails).toBeGreaterThanOrEqual(4);
+    expect(variantCounts.grassTufts).toBeGreaterThanOrEqual(4);
+    expect(variantCounts.desertScrubs).toBeGreaterThanOrEqual(4);
+    expect(variantCounts.mushrooms).toBe(MUSHROOM_ARCHETYPE_COUNT);
+
+    const archetypeCounts = flora.getMushroomArchetypeCounts();
+    let archetypeSum = 0;
+    let activeArchetypes = 0;
+    for (const id of ALL_MUSHROOM_ARCHETYPES) {
+      archetypeSum += archetypeCounts[id];
+      if (archetypeCounts[id] > 0) activeArchetypes++;
+    }
+    expect(activeArchetypes).toBe(MUSHROOM_ARCHETYPE_COUNT);
+    expect(archetypeSum).toBe(world.mushrooms.patches.length);
+    expect(flora.getRenderedMushroomCount()).toBe(world.mushrooms.patches.length);
+
+    // Ephemeral 1-2 day lifetime is preserved across all procedural mushroom archetypes
+    for (const p of world.mushrooms.patches) {
+      expect(p.lifespanDays).toBeGreaterThanOrEqual(1.0);
+      expect(p.lifespanDays).toBeLessThanOrEqual(2.0);
+    }
+    const initialIds = new Set(world.mushrooms.patches.map((p) => p.id));
+    for (let step = 0; step < 6; step++) {
+      world.mushrooms.tick(world, 0.4);
+    }
+    flora.update(0.05);
+    expect(world.mushrooms.patches.some((p) => initialIds.has(p.id))).toBe(false);
+    const postCycleCounts = flora.getMushroomArchetypeCounts();
+    const postActive = ALL_MUSHROOM_ARCHETYPES.filter((id) => postCycleCounts[id] > 0).length;
+    expect(postActive).toBeGreaterThanOrEqual(10);
+    expect(flora.getRenderedMushroomCount()).toBe(world.mushrooms.patches.length);
+
+    flora.dispose();
+    textures.dispose();
   });
 });

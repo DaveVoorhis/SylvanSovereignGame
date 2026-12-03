@@ -16,6 +16,7 @@ import {
 import {
   createBerryBushGeo,
   createBirchCanopyGeo,
+  createCattailClusterGeo,
   createCragSpireGeo,
   createCurvedBirchTrunkGeo,
   createCurvedGrassTuftGeo,
@@ -30,16 +31,27 @@ import {
   createMossyBoulderGeo,
   createOakCanopyGeo,
   createStratifiedOutcropGeo,
-  createToadstoolClusterGeo,
   createWildflowerClusterGeo,
-  mergePartGeometries,
 } from './GeometryHelpers';
+import {
+  ALL_MUSHROOM_ARCHETYPES,
+  MUSHROOM_ARCHETYPE_COUNT,
+  createProceduralMushroomVariant,
+  selectMushroomVariantIndex,
+  type MushroomArchetypeId,
+} from './ProceduralMushroomBuilder';
 import {
   buildProceduralHorizonPines,
   buildProceduralPineForest,
   type HorizonPinePlacement,
   type ProceduralPineForestResult,
 } from './ProceduralPineBuilder';
+import {
+  applyGroundFloraSeasonPalette,
+  buildProceduralGroundFlora,
+  type GroundFloraSeasonalMaterials,
+  type GroundFloraSpeciesId,
+} from './ProceduralGroundFlora';
 import type { PbrTextureSet, TextureLibrary } from './ProceduralTextures';
 import type { SkyLightingState } from './WaterShader';
 
@@ -79,6 +91,25 @@ interface ClearableOutcropGroup {
   readonly cleared: Uint8Array;
   readonly saved: Map<number, THREE.Matrix4>;
 }
+
+interface DynamicMushroomBucket {
+  readonly archetype: MushroomArchetypeId;
+  readonly stemMesh: THREE.InstancedMesh;
+  readonly capMesh: THREE.InstancedMesh;
+  readonly capacity: number;
+  readonly capPalette: readonly number[];
+  readonly stemPalette: readonly number[];
+  readonly fruitingBodyCount: number;
+}
+
+const FERN_VARIANT_COUNT = 6;
+const BUSH_VARIANT_COUNT = 6;
+const WILDFLOWER_VARIANT_COUNT = 6;
+const LILY_PAD_VARIANT_COUNT = 5;
+const LOTUS_BLOOM_VARIANT_COUNT = 4;
+const CATTAIL_VARIANT_COUNT = 5;
+const GRASS_TUFT_VARIANT_COUNT = 6;
+const DESERT_SCRUB_VARIANT_COUNT = 5;
 
 function partitionByGrid<T>(
   items: readonly T[],
@@ -669,12 +700,17 @@ export class FloraRenderer {
   private readonly grassMat: THREE.MeshStandardMaterial;
   private readonly fernMat: THREE.MeshStandardMaterial;
   private readonly bushMat: THREE.MeshStandardMaterial;
+  private readonly reedMat: THREE.MeshStandardMaterial;
   private readonly toadstoolCapMat: THREE.MeshStandardMaterial;
+  private readonly mushroomNaturalCapMat: THREE.MeshStandardMaterial;
   private readonly toadstoolStemMat: THREE.MeshStandardMaterial;
-  private readonly mushroomStemMesh: THREE.InstancedMesh;
-  private readonly mushroomCapMesh: THREE.InstancedMesh;
+  private readonly mushroomBuckets: DynamicMushroomBucket[] = [];
+  private renderedMushroomCount = 0;
   private readonly wildflowerGroup = new THREE.Group();
   private readonly lilyGroup = new THREE.Group();
+  private readonly groundFloraBloomGroup: THREE.Group;
+  private readonly groundFloraSeasonalMats: GroundFloraSeasonalMaterials;
+  private readonly groundFloraSpeciesCounts: Record<GroundFloraSpeciesId, number>;
   private readonly fallenLitterGroup = new THREE.Group();
   private readonly fallenLitterUniform = { value: 0 };
   private readonly deciduousCrownMeshes: THREE.InstancedMesh[] = [];
@@ -873,10 +909,19 @@ export class FloraRenderer {
       color: 0xffffff,
       roughness: 0.36,
       metalness: 0.02,
+      vertexColors: true,
+    });
+    // Organic vertex-colored woodland cap material for boletes, parasols, chanterelles, inkcaps, etc.
+    this.mushroomNaturalCapMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.42,
+      metalness: 0.02,
+      vertexColors: true,
     });
     this.toadstoolStemMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       roughness: 0.80,
+      vertexColors: true,
     });
 
     this.foliageMats = [
@@ -907,6 +952,7 @@ export class FloraRenderer {
       this.fernMat,
       this.bushMat,
       this.toadstoolCapMat,
+      this.mushroomNaturalCapMat,
       this.toadstoolStemMat,
     );
 
@@ -1212,121 +1258,185 @@ export class FloraRenderer {
       }
     }
 
-    // 5. Arching Ferns (variant 0) & Leafy Berry Shrubs (variant 1)
+    // 5. Procedural Multi-Variant Arching Ferns (variant 0) & Leafy Berry Shrubs (variant 1)
+    const variantBaseSeed = (world.config.seed ^ 0x51a7c3) >>> 0;
     const ferns = world.terrain.undergrowth.filter((u) => u.variant === 0);
     const bushes = world.terrain.undergrowth.filter((u) => u.variant === 1);
 
     if (ferns.length > 0) {
-      const fernGeo = createFernRosetteGeo();
-      this.disposables.push(fernGeo);
-      const fernChunks = partitionByGrid(ferns, (f) => f.x, (f) => f.z, mapHalfExtent, 4);
-      for (const chunk of fernChunks) {
-        const fernMesh = new THREE.InstancedMesh(fernGeo, this.fernMat, chunk.length);
-        fernMesh.castShadow = true;
-        fernMesh.receiveShadow = true;
-        for (let i = 0; i < chunk.length; i++) {
-          const f = chunk[i];
-          dummy.position.set(f.x, f.y - 0.02, f.z);
-          dummy.rotation.set(0, f.rotation, 0);
-          dummy.scale.setScalar(f.scale * 1.34);
-          dummy.updateMatrix();
-          fernMesh.setMatrixAt(i, dummy.matrix);
+      const fernGeos: THREE.BufferGeometry[] = [];
+      const fernBuckets: Array<Array<{ spot: (typeof ferns)[number]; origIdx: number }>> = [];
+      for (let v = 0; v < FERN_VARIANT_COUNT; v++) {
+        const g = createFernRosetteGeo(variantBaseSeed + v * 97 + v + 1);
+        fernGeos.push(g);
+        this.disposables.push(g);
+        fernBuckets.push([]);
+      }
+      for (let i = 0; i < ferns.length; i++) {
+        const v = (Math.imul(i + 1, 2654435761) >>> 0) % FERN_VARIANT_COUNT;
+        fernBuckets[v].push({ spot: ferns[i], origIdx: i });
+      }
+      for (let v = 0; v < FERN_VARIANT_COUNT; v++) {
+        const bucket = fernBuckets[v];
+        if (bucket.length === 0) continue;
+        const fernChunks = partitionByGrid(bucket, (b) => b.spot.x, (b) => b.spot.z, mapHalfExtent, 3);
+        for (const chunk of fernChunks) {
+          const fernMesh = new THREE.InstancedMesh(fernGeos[v], this.fernMat, chunk.length);
+          fernMesh.castShadow = true;
+          fernMesh.receiveShadow = true;
+          for (let i = 0; i < chunk.length; i++) {
+            const { spot: f, origIdx } = chunk[i];
+            const hVar = 0.88 + (((origIdx * 37) % 13) / 12) * 0.26;
+            const wVar = 0.90 + (((origIdx * 53) % 11) / 10) * 0.22;
+            dummy.position.set(f.x, f.y - 0.02, f.z);
+            dummy.rotation.set(0, f.rotation, 0);
+            dummy.scale.set(f.scale * 1.34 * wVar, f.scale * 1.34 * hVar, f.scale * 1.34 * wVar);
+            dummy.updateMatrix();
+            fernMesh.setMatrixAt(i, dummy.matrix);
+          }
+          finalizeInstancedBounds(fernMesh, 0.28);
+          this.group.add(fernMesh);
         }
-        finalizeInstancedBounds(fernMesh, 0.25);
-        this.group.add(fernMesh);
       }
     }
 
     if (bushes.length > 0) {
-      const { foliage, berries } = createBerryBushGeo();
       const berryMat = new THREE.MeshStandardMaterial({
         color: 0xffffff,
         roughness: 0.28,
         metalness: 0.04,
       });
-      this.disposables.push(foliage, berries, berryMat);
+      this.disposables.push(berryMat);
 
+      const bushVariants: Array<{ foliage: THREE.BufferGeometry; berries: THREE.BufferGeometry }> = [];
+      const bushBuckets: Array<Array<{ spot: (typeof bushes)[number]; origIdx: number }>> = [];
+      for (let v = 0; v < BUSH_VARIANT_COUNT; v++) {
+        // Ensure seed % 4 cycles cleanly through all 4 shrub growth habits
+        const bGeo = createBerryBushGeo((variantBaseSeed & ~3) + v * 4 + (v % 4));
+        bushVariants.push(bGeo);
+        this.disposables.push(bGeo.foliage, bGeo.berries);
+        bushBuckets.push([]);
+      }
       const berryPalette = [0xa8282b, 0x2f3b6b, 0xc77c26, 0x8f2c4e];
-      const indexedBushes = bushes.map((spot, origIdx) => ({ spot, origIdx }));
-      const bushChunks = partitionByGrid(indexedBushes, (b) => b.spot.x, (b) => b.spot.z, mapHalfExtent, 4);
-      for (const chunk of bushChunks) {
-        const bushMesh = new THREE.InstancedMesh(foliage, this.bushMat, chunk.length);
-        const berryMesh = new THREE.InstancedMesh(berries, berryMat, chunk.length);
-        bushMesh.castShadow = true;
-        bushMesh.receiveShadow = true;
-        bushMesh.customDepthMaterial = bushDepthMat;
+      for (let i = 0; i < bushes.length; i++) {
+        const v = (Math.imul(i + 1, 2246822519) >>> 0) % BUSH_VARIANT_COUNT;
+        bushBuckets[v].push({ spot: bushes[i], origIdx: i });
+      }
 
-        for (let ci = 0; ci < chunk.length; ci++) {
-          const { spot: b, origIdx: i } = chunk[ci];
-          dummy.position.set(b.x, b.y - 0.04, b.z);
-          dummy.rotation.set(0, b.rotation, 0);
-          dummy.scale.setScalar(b.scale * 1.24);
-          dummy.updateMatrix();
-          bushMesh.setMatrixAt(ci, dummy.matrix);
-          berryMesh.setMatrixAt(ci, dummy.matrix);
-          const v = ((i * 13) % 9) / 8 - 0.5;
-          tint.setRGB(1 + v * 0.14, 1 + v * 0.10, 1 - v * 0.08);
-          bushMesh.setColorAt(ci, tint);
-          tint.setHex(berryPalette[i % berryPalette.length]);
-          berryMesh.setColorAt(ci, tint);
+      for (let v = 0; v < BUSH_VARIANT_COUNT; v++) {
+        const bucket = bushBuckets[v];
+        if (bucket.length === 0) continue;
+        const { foliage, berries } = bushVariants[v];
+        const bushChunks = partitionByGrid(bucket, (b) => b.spot.x, (b) => b.spot.z, mapHalfExtent, 3);
+        for (const chunk of bushChunks) {
+          const bushMesh = new THREE.InstancedMesh(foliage, this.bushMat, chunk.length);
+          const berryMesh = new THREE.InstancedMesh(berries, berryMat, chunk.length);
+          bushMesh.castShadow = true;
+          bushMesh.receiveShadow = true;
+          bushMesh.customDepthMaterial = bushDepthMat;
+
+          for (let ci = 0; ci < chunk.length; ci++) {
+            const { spot: b, origIdx: i } = chunk[ci];
+            const hVar = 0.88 + (((i * 29) % 11) / 10) * 0.24;
+            dummy.position.set(b.x, b.y - 0.04, b.z);
+            dummy.rotation.set(0, b.rotation, 0);
+            dummy.scale.set(b.scale * 1.24, b.scale * 1.24 * hVar, b.scale * 1.24);
+            dummy.updateMatrix();
+            bushMesh.setMatrixAt(ci, dummy.matrix);
+            berryMesh.setMatrixAt(ci, dummy.matrix);
+            const shade = ((i * 13) % 9) / 8 - 0.5;
+            tint.setRGB(1 + shade * 0.14, 1 + shade * 0.10, 1 - shade * 0.08);
+            bushMesh.setColorAt(ci, tint);
+            tint.setHex(berryPalette[i % berryPalette.length]);
+            berryMesh.setColorAt(ci, tint);
+          }
+          finalizeInstancedBounds(bushMesh, 0.28);
+          finalizeInstancedBounds(berryMesh, 0.28);
+          this.group.add(bushMesh, berryMesh);
         }
-        finalizeInstancedBounds(bushMesh, 0.25);
-        finalizeInstancedBounds(berryMesh, 0.25);
-        this.group.add(bushMesh, berryMesh);
       }
     }
 
-    // 5b. Dynamic Ephemeral Woodland Mushrooms (sprout, grow, mature, slump & rot within 1-2 days)
+    // 5b. Dynamic Ephemeral Procedural Woodland Mushrooms (12 distinct fungal morphologies & cluster sizes
+    //     from solo specimens to 6-body tufts; sprout, grow, mature, slump & rot within 1-2 days)
     {
-      const { stems, caps } = createToadstoolClusterGeo();
-      this.disposables.push(stems, caps);
-
-      const capacity = world.mushrooms.maxPatches;
-      this.mushroomStemMesh = new THREE.InstancedMesh(stems, this.toadstoolStemMat, capacity);
-      this.mushroomCapMesh = new THREE.InstancedMesh(caps, this.toadstoolCapMat, capacity);
-      this.mushroomStemMesh.name = 'dynamic-mushroom-stems';
-      this.mushroomCapMesh.name = 'dynamic-mushroom-caps';
-      this.mushroomStemMesh.castShadow = true;
-      this.mushroomStemMesh.receiveShadow = true;
-      this.mushroomCapMesh.castShadow = true;
-      this.mushroomCapMesh.receiveShadow = true;
-      this.mushroomStemMesh.frustumCulled = false;
-      this.mushroomCapMesh.frustumCulled = false;
+      const totalCapacity = world.mushrooms.maxPatches;
+      const perBucketCapacity = Math.min(
+        totalCapacity,
+        Math.max(128, Math.ceil((totalCapacity / MUSHROOM_ARCHETYPE_COUNT) * 2.6)),
+      );
 
       this.mushroomCapColor.setHex(0xffffff);
       this.mushroomStemColor.setHex(0xe6dcc8);
-      for (let i = 0; i < capacity; i++) {
-        this.mushroomStemMesh.setMatrixAt(i, this.zeroMatrix);
-        this.mushroomCapMesh.setMatrixAt(i, this.zeroMatrix);
-        this.mushroomStemMesh.setColorAt(i, this.mushroomStemColor);
-        this.mushroomCapMesh.setColorAt(i, this.mushroomCapColor);
+      for (let v = 0; v < MUSHROOM_ARCHETYPE_COUNT; v++) {
+        const variant = createProceduralMushroomVariant(v, variantBaseSeed + v * 251);
+        this.disposables.push(variant.stems, variant.caps);
+        const capMat = variant.usesSpottedTexture ? this.toadstoolCapMat : this.mushroomNaturalCapMat;
+        const stemMesh = new THREE.InstancedMesh(variant.stems, this.toadstoolStemMat, perBucketCapacity);
+        const capMesh = new THREE.InstancedMesh(variant.caps, capMat, perBucketCapacity);
+        stemMesh.name = v === 0 ? 'dynamic-mushroom-stems' : `dynamic-mushroom-stems-${v}`;
+        capMesh.name = v === 0 ? 'dynamic-mushroom-caps' : `dynamic-mushroom-caps-${v}`;
+        stemMesh.castShadow = true;
+        stemMesh.receiveShadow = true;
+        capMesh.castShadow = true;
+        capMesh.receiveShadow = true;
+        stemMesh.frustumCulled = false;
+        capMesh.frustumCulled = false;
+
+        for (let i = 0; i < perBucketCapacity; i++) {
+          stemMesh.setMatrixAt(i, this.zeroMatrix);
+          capMesh.setMatrixAt(i, this.zeroMatrix);
+          stemMesh.setColorAt(i, this.mushroomStemColor);
+          capMesh.setColorAt(i, this.mushroomCapColor);
+        }
+        stemMesh.count = 0;
+        capMesh.count = 0;
+        stemMesh.visible = false;
+        capMesh.visible = false;
+        this.group.add(stemMesh, capMesh);
+        this.mushroomBuckets.push({
+          archetype: variant.archetype,
+          stemMesh,
+          capMesh,
+          capacity: perBucketCapacity,
+          capPalette: variant.capPalette,
+          stemPalette: variant.stemPalette,
+          fruitingBodyCount: variant.fruitingBodyCount,
+        });
       }
-      this.mushroomStemMesh.count = 0;
-      this.mushroomCapMesh.count = 0;
-      this.mushroomStemMesh.visible = false;
-      this.mushroomCapMesh.visible = false;
-      this.group.add(this.mushroomStemMesh, this.mushroomCapMesh);
     }
 
-    // 6. Clustered Scenic Wildflower Drifts & Highland Heather Patches
+    // 6. Clustered Scenic Wildflower Drifts & Highland Heather Patches (6 procedural flower morphologies)
     const circularRadius = world.terrain.halfSize + 8;
     {
       const flowerCount = 2250;
-      const { stems, petals, centers } = createWildflowerClusterGeo();
       const fStemMat = new THREE.MeshStandardMaterial({ color: 0x456332, roughness: 0.86 });
       const fPetalMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.62 });
       const fCenterMat = new THREE.MeshStandardMaterial({
         color: 0xd8aa3e,
         roughness: 0.65,
       });
-      this.disposables.push(stems, petals, centers, fStemMat, fPetalMat, fCenterMat);
+      this.disposables.push(fStemMat, fPetalMat, fCenterMat);
+
+      const flowerVariants: Array<{
+        stems: THREE.BufferGeometry;
+        petals: THREE.BufferGeometry;
+        centers: THREE.BufferGeometry;
+      }> = [];
+      for (let v = 0; v < WILDFLOWER_VARIANT_COUNT; v++) {
+        const fg = createWildflowerClusterGeo((variantBaseSeed & ~3) + v * 4 + (v % 4));
+        flowerVariants.push(fg);
+        this.disposables.push(fg.stems, fg.petals, fg.centers);
+      }
 
       // Authentic wildflower colors (oxeye daisy, buttercup, red clover, cornflower, wild violet, yarrow)
       const petalColors = [0xefeae0, 0xe6c453, 0xd89aa8, 0x8ba8d6, 0xb89ac9, 0xe4b289];
       // Highland heather & upland bellflower palette for elevated hillslopes & ridges
       const heatherColors = [0xa87cb2, 0xc28ea8, 0x9375a6, 0xd4b6c9, 0xb885a4];
       let placed = 0;
-      const flowers: Array<{ x: number; y: number; z: number; rot: number; scale: number; colorHex: number }> = [];
+      const flowerBuckets: Array<
+        Array<{ x: number; y: number; z: number; rot: number; scale: number; colorHex: number }>
+      > = Array.from({ length: WILDFLOWER_VARIANT_COUNT }, () => []);
       const driftCount = 155;
       for (let d = 0; d < driftCount * 4 && placed < flowerCount; d++) {
         const a = rng.range(0, Math.PI * 2);
@@ -1350,6 +1460,8 @@ export class FloraRenderer {
         const palette = isUpland ? heatherColors : petalColors;
         const primaryColor = palette[d % palette.length];
         const secondaryColor = palette[(d + 2) % palette.length];
+        const driftPrimaryVar = isUpland ? 2 + (d % 2) : d % WILDFLOWER_VARIANT_COUNT;
+        const driftSecondaryVar = (driftPrimaryVar + 2) % WILDFLOWER_VARIANT_COUNT;
         const clusterSize = rng.int(10, 18);
         const driftRadius = rng.range(4.2, 10.5);
         for (let k = 0; k < clusterSize && placed < flowerCount; k++) {
@@ -1369,7 +1481,8 @@ export class FloraRenderer {
           ) {
             continue;
           }
-          flowers.push({
+          const variantIdx = k % 4 === 0 ? driftSecondaryVar : driftPrimaryVar;
+          flowerBuckets[variantIdx].push({
             x: px,
             y: py - 0.02,
             z: pz,
@@ -1380,48 +1493,73 @@ export class FloraRenderer {
           placed++;
         }
       }
-      const flowerChunks = partitionByGrid(flowers, (f) => f.x, (f) => f.z, mapHalfExtent, 4);
-      for (const chunk of flowerChunks) {
-        const stemInst = new THREE.InstancedMesh(stems, fStemMat, chunk.length);
-        const petalInst = new THREE.InstancedMesh(petals, fPetalMat, chunk.length);
-        const centerInst = new THREE.InstancedMesh(centers, fCenterMat, chunk.length);
-        for (let i = 0; i < chunk.length; i++) {
-          const f = chunk[i];
-          dummy.position.set(f.x, f.y, f.z);
-          dummy.rotation.set(0, f.rot, 0);
-          dummy.scale.setScalar(f.scale);
-          dummy.updateMatrix();
-          stemInst.setMatrixAt(i, dummy.matrix);
-          petalInst.setMatrixAt(i, dummy.matrix);
-          centerInst.setMatrixAt(i, dummy.matrix);
-          tint.setHex(f.colorHex);
-          petalInst.setColorAt(i, tint);
+      for (let v = 0; v < WILDFLOWER_VARIANT_COUNT; v++) {
+        const bucket = flowerBuckets[v];
+        if (bucket.length === 0) continue;
+        const { stems, petals, centers } = flowerVariants[v];
+        const flowerChunks = partitionByGrid(bucket, (f) => f.x, (f) => f.z, mapHalfExtent, 3);
+        for (const chunk of flowerChunks) {
+          const stemInst = new THREE.InstancedMesh(stems, fStemMat, chunk.length);
+          const petalInst = new THREE.InstancedMesh(petals, fPetalMat, chunk.length);
+          const centerInst = new THREE.InstancedMesh(centers, fCenterMat, chunk.length);
+          for (let i = 0; i < chunk.length; i++) {
+            const f = chunk[i];
+            dummy.position.set(f.x, f.y, f.z);
+            dummy.rotation.set(0, f.rot, 0);
+            dummy.scale.setScalar(f.scale);
+            dummy.updateMatrix();
+            stemInst.setMatrixAt(i, dummy.matrix);
+            petalInst.setMatrixAt(i, dummy.matrix);
+            centerInst.setMatrixAt(i, dummy.matrix);
+            tint.setHex(f.colorHex);
+            petalInst.setColorAt(i, tint);
+          }
+          finalizeInstancedBounds(stemInst, 0.15);
+          finalizeInstancedBounds(petalInst, 0.15);
+          finalizeInstancedBounds(centerInst, 0.15);
+          this.wildflowerGroup.add(stemInst, petalInst, centerInst);
         }
-        finalizeInstancedBounds(stemInst, 0.15);
-        finalizeInstancedBounds(petalInst, 0.15);
-        finalizeInstancedBounds(centerInst, 0.15);
-        this.wildflowerGroup.add(stemInst, petalInst, centerInst);
       }
       this.group.add(this.wildflowerGroup);
     }
 
-    // 7. Pond Lily Pads, Natural Water-Lily Blooms & Riverside Cattails
+    // 7. Procedural Pond Lily Pads (5 variants), Water-Lily Blooms (4 variants) & Riverside Cattails (5 variants)
     {
-      const padGeo = createLilyPadGeo();
-      const lotusGeo = createLotusBloomGeo();
-      const padMat = new THREE.MeshStandardMaterial({ color: 0x355b31, roughness: 0.44 });
+      const padMat = new THREE.MeshStandardMaterial({
+        color: 0x6f9662,
+        roughness: 0.44,
+        vertexColors: true,
+      });
       const lotusMat = new THREE.MeshStandardMaterial({
         color: 0xffffff,
         roughness: 0.48,
         vertexColors: true,
       });
-      this.disposables.push(padGeo, lotusGeo, padMat, lotusMat);
+      this.disposables.push(padMat, lotusMat);
+
+      const padGeos: THREE.BufferGeometry[] = [];
+      for (let v = 0; v < LILY_PAD_VARIANT_COUNT; v++) {
+        const g = createLilyPadGeo(v === 0 ? 0 : variantBaseSeed + v * 173);
+        padGeos.push(g);
+        this.disposables.push(g);
+      }
+      const lotusGeos: THREE.BufferGeometry[] = [];
+      for (let v = 0; v < LOTUS_BLOOM_VARIANT_COUNT; v++) {
+        const g = createLotusBloomGeo((variantBaseSeed & ~3) + v * 4 + v);
+        lotusGeos.push(g);
+        this.disposables.push(g);
+      }
+
+      const padBuckets: Array<Array<{ x: number; y: number; z: number; rot: number; scale: number }>> = Array.from(
+        { length: LILY_PAD_VARIANT_COUNT },
+        () => [],
+      );
+      const lotusBuckets: Array<Array<{ x: number; y: number; z: number; rot: number; scale: number }>> = Array.from(
+        { length: LOTUS_BLOOM_VARIANT_COUNT },
+        () => [],
+      );
 
       const maxPads = 240;
-      const padInst = new THREE.InstancedMesh(padGeo, padMat, maxPads);
-      const lotusInst = new THREE.InstancedMesh(lotusGeo, lotusMat, maxPads);
-      padInst.receiveShadow = true;
-
       let padsPlaced = 0;
       let lotusesPlaced = 0;
       for (let tries = 0; tries < 4200 && padsPlaced < maxPads; tries++) {
@@ -1435,66 +1573,101 @@ export class FloraRenderer {
 
         const rot = rng.range(0, Math.PI * 2);
         const scale = rng.range(0.68, 1.38);
-        dummy.position.set(lx, world.terrain.waterLevel + 0.035, lz);
-        dummy.rotation.set(0, rot, 0);
-        dummy.scale.setScalar(scale);
-        dummy.updateMatrix();
-        padInst.setMatrixAt(padsPlaced++, dummy.matrix);
+        padBuckets[padsPlaced % LILY_PAD_VARIANT_COUNT].push({
+          x: lx,
+          y: world.terrain.waterLevel + 0.035,
+          z: lz,
+          rot,
+          scale,
+        });
+        padsPlaced++;
 
         if (rng.chance(0.42)) {
-          dummy.position.set(lx, world.terrain.waterLevel + 0.055, lz);
-          dummy.scale.setScalar(scale * 1.12);
-          dummy.updateMatrix();
-          lotusInst.setMatrixAt(lotusesPlaced++, dummy.matrix);
+          lotusBuckets[lotusesPlaced % LOTUS_BLOOM_VARIANT_COUNT].push({
+            x: lx,
+            y: world.terrain.waterLevel + 0.055,
+            z: lz,
+            rot: rot + 0.4,
+            scale: scale * 1.12,
+          });
+          lotusesPlaced++;
         }
       }
-      padInst.count = padsPlaced;
-      lotusInst.count = lotusesPlaced;
-      if (padsPlaced > 0) finalizeInstancedBounds(padInst, 0.2);
-      if (lotusesPlaced > 0) finalizeInstancedBounds(lotusInst, 0.2);
-      this.lilyGroup.add(padInst, lotusInst);
+      for (let v = 0; v < LILY_PAD_VARIANT_COUNT; v++) {
+        const list = padBuckets[v];
+        if (list.length === 0) continue;
+        const padInst = new THREE.InstancedMesh(padGeos[v], padMat, list.length);
+        padInst.receiveShadow = true;
+        for (let i = 0; i < list.length; i++) {
+          const p = list[i];
+          dummy.position.set(p.x, p.y, p.z);
+          dummy.rotation.set(0, p.rot, 0);
+          dummy.scale.setScalar(p.scale);
+          dummy.updateMatrix();
+          padInst.setMatrixAt(i, dummy.matrix);
+        }
+        finalizeInstancedBounds(padInst, 0.22);
+        this.lilyGroup.add(padInst);
+      }
+      for (let v = 0; v < LOTUS_BLOOM_VARIANT_COUNT; v++) {
+        const list = lotusBuckets[v];
+        if (list.length === 0) continue;
+        const lotusInst = new THREE.InstancedMesh(lotusGeos[v], lotusMat, list.length);
+        for (let i = 0; i < list.length; i++) {
+          const b = list[i];
+          dummy.position.set(b.x, b.y, b.z);
+          dummy.rotation.set(0, b.rot, 0);
+          dummy.scale.setScalar(b.scale);
+          dummy.updateMatrix();
+          lotusInst.setMatrixAt(i, dummy.matrix);
+        }
+        finalizeInstancedBounds(lotusInst, 0.22);
+        this.lilyGroup.add(lotusInst);
+      }
       this.group.add(this.lilyGroup);
 
-      // Riverside cattail reed clusters
-      const reedParts: THREE.BufferGeometry[] = [];
-      const headParts: THREE.BufferGeometry[] = [];
-      for (let r = 0; r < 5; r++) {
-        const a = (r / 5) * Math.PI * 2;
-        const ox = Math.cos(a) * 0.14;
-        const oz = Math.sin(a) * 0.14;
-        const h = 0.95 + (r % 3) * 0.25;
-        const stalk = new THREE.CylinderGeometry(0.015, 0.026, h, 6);
-        stalk.translate(ox, h * 0.5, oz);
-        stalk.rotateZ((r - 2) * 0.06);
-        reedParts.push(stalk);
-        if (r < 2) {
-          const head = new THREE.CapsuleGeometry(0.042, 0.18, 5, 8);
-          head.translate(ox, h - 0.12, oz);
-          head.rotateZ((r - 2) * 0.06);
-          headParts.push(head);
-        }
-      }
-      const reedGeo = mergePartGeometries(reedParts, false);
-      const headGeo = mergePartGeometries(headParts, false);
-      const reedMat = new THREE.MeshStandardMaterial({ color: 0x4b6838, roughness: 0.86 });
-      const cattailMat = new THREE.MeshStandardMaterial({ color: 0x4f301b, roughness: 0.94 });
-      this.disposables.push(reedGeo, headGeo, reedMat, cattailMat);
+      // Riverside procedural cattail reed clusters (5 distinct variants with arching leaves & swaying stalks)
+      this.reedMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.86,
+        side: THREE.DoubleSide,
+        vertexColors: true,
+      });
+      const cattailMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.94,
+        vertexColors: true,
+      });
+      enhanceGrassWindMaterial(this.reedMat, this.foliageUniforms);
+      enhanceGrassWindMaterial(cattailMat, this.foliageUniforms);
+      this.disposables.push(this.reedMat, cattailMat);
+      this.foliageMats.push(this.reedMat);
 
+      const cattailVariants: Array<{ reeds: THREE.BufferGeometry; heads: THREE.BufferGeometry }> = [];
+      for (let v = 0; v < CATTAIL_VARIANT_COUNT; v++) {
+        const cg = createCattailClusterGeo(variantBaseSeed + v * 197 + 1);
+        cattailVariants.push(cg);
+        this.disposables.push(cg.reeds, cg.heads);
+      }
+
+      const reedBuckets: Array<Array<{ x: number; y: number; z: number; rot: number; scale: number }>> = Array.from(
+        { length: CATTAIL_VARIANT_COUNT },
+        () => [],
+      );
       const maxReeds = 540;
-      const reedInst = new THREE.InstancedMesh(reedGeo, reedMat, maxReeds);
-      const cattailInst = new THREE.InstancedMesh(headGeo, cattailMat, maxReeds);
       let reedsPlaced = 0;
       const tryPlaceReed = (rx: number, rz: number): void => {
         if (reedsPlaced >= maxReeds) return;
         const ry = world.terrain.getHeightAt(rx, rz);
         if (ry < world.terrain.waterLevel - 0.14 || ry > world.terrain.waterLevel + 0.38) return;
         if (world.terrain.getCoastSignedDistance(rx, rz) < 12) return;
-        dummy.position.set(rx, ry - 0.04, rz);
-        dummy.rotation.set(0, rng.range(0, Math.PI * 2), 0);
-        dummy.scale.setScalar(rng.range(0.78, 1.42));
-        dummy.updateMatrix();
-        reedInst.setMatrixAt(reedsPlaced, dummy.matrix);
-        cattailInst.setMatrixAt(reedsPlaced, dummy.matrix);
+        reedBuckets[reedsPlaced % CATTAIL_VARIANT_COUNT].push({
+          x: rx,
+          y: ry - 0.04,
+          z: rz,
+          rot: rng.range(0, Math.PI * 2),
+          scale: rng.range(0.78, 1.42),
+        });
         reedsPlaced++;
       };
 
@@ -1531,30 +1704,49 @@ export class FloraRenderer {
         const ry = world.terrain.getHeightAt(rx, rz);
         if (ry < world.terrain.waterLevel - 0.12 || ry > world.terrain.waterLevel + 0.36) continue;
         if (world.terrain.getCoastSignedDistance(rx, rz) < 12) continue;
-        dummy.position.set(rx, ry - 0.04, rz);
-        dummy.rotation.set(0, rng.range(0, Math.PI * 2), 0);
-        dummy.scale.setScalar(rng.range(0.75, 1.35));
-        dummy.updateMatrix();
-        reedInst.setMatrixAt(reedsPlaced, dummy.matrix);
-        cattailInst.setMatrixAt(reedsPlaced, dummy.matrix);
+        reedBuckets[reedsPlaced % CATTAIL_VARIANT_COUNT].push({
+          x: rx,
+          y: ry - 0.04,
+          z: rz,
+          rot: rng.range(0, Math.PI * 2),
+          scale: rng.range(0.75, 1.35),
+        });
         reedsPlaced++;
       }
-      reedInst.count = reedsPlaced;
-      cattailInst.count = reedsPlaced;
-      if (reedsPlaced > 0) finalizeInstancedBounds(reedInst, 0.25);
-      if (reedsPlaced > 0) finalizeInstancedBounds(cattailInst, 0.25);
-      this.group.add(reedInst, cattailInst);
+      for (let v = 0; v < CATTAIL_VARIANT_COUNT; v++) {
+        const list = reedBuckets[v];
+        if (list.length === 0) continue;
+        const { reeds, heads } = cattailVariants[v];
+        const reedInst = new THREE.InstancedMesh(reeds, this.reedMat, list.length);
+        const cattailInst = new THREE.InstancedMesh(heads, cattailMat, list.length);
+        for (let i = 0; i < list.length; i++) {
+          const rc = list[i];
+          dummy.position.set(rc.x, rc.y, rc.z);
+          dummy.rotation.set(0, rc.rot, 0);
+          dummy.scale.setScalar(rc.scale);
+          dummy.updateMatrix();
+          reedInst.setMatrixAt(i, dummy.matrix);
+          cattailInst.setMatrixAt(i, dummy.matrix);
+        }
+        finalizeInstancedBounds(reedInst, 0.32);
+        finalizeInstancedBounds(cattailInst, 0.32);
+        this.group.add(reedInst, cattailInst);
+      }
     }
 
-    // 8. Dense Curved Multi-Blade Prairie & Woodland Grass Tufts
+    // 8. Dense Curved Multi-Blade Prairie & Woodland Grass Tufts (6 procedural tuft silhouettes)
     const grassCount = Math.floor(world.config.grassBladeCount * grassMultiplier * 0.85);
     if (grassCount > 0) {
-      const tuftGeo = createCurvedGrassTuftGeo();
-      this.disposables.push(tuftGeo);
+      const tuftGeos: THREE.BufferGeometry[] = [];
+      for (let v = 0; v < GRASS_TUFT_VARIANT_COUNT; v++) {
+        const g = createCurvedGrassTuftGeo(variantBaseSeed * 5 + v * 5 + (v % 5));
+        tuftGeos.push(g);
+        this.disposables.push(g);
+      }
 
       let placed = 0;
       const prairieTarget = Math.floor(grassCount * 0.48);
-      const tufts: Array<{
+      type GrassTuftPlacement = {
         x: number;
         y: number;
         z: number;
@@ -1564,7 +1756,8 @@ export class FloraRenderer {
         sx: number;
         sy: number;
         colorHex: number;
-      }> = [];
+      };
+      const grassBuckets: GrassTuftPlacement[][] = Array.from({ length: GRASS_TUFT_VARIANT_COUNT }, () => []);
 
       // Pass A: Open prairies and meadows
       for (let i = 0; i < prairieTarget * 9 && placed < prairieTarget; i++) {
@@ -1583,7 +1776,11 @@ export class FloraRenderer {
         const s = rng.range(0.88, 1.52);
         const tallY = gBiome === 'prairie' ? rng.range(1.28, 1.98) : rng.range(1.0, 1.45);
         const colorHex = gBiome === 'prairie' ? (placed % 3 === 0 ? 0xc2b669 : 0xa6b564) : 0x8eaa62;
-        tufts.push({
+        const vIdx =
+          gBiome === 'prairie'
+            ? [1, 2, 4, 0][placed % 4]
+            : placed % GRASS_TUFT_VARIANT_COUNT;
+        grassBuckets[vIdx].push({
           x: gx,
           y: gy - 0.04,
           z: gz,
@@ -1631,7 +1828,11 @@ export class FloraRenderer {
         } else if (gBiome === 'rocky_ridge') {
           colorHex = 0x7c8c6e;
         }
-        tufts.push({
+        const vIdx =
+          gBiome === 'rocky_ridge' || gBiome === 'moss_hollow'
+            ? [3, 0, 4, 5][placed % 4]
+            : placed % GRASS_TUFT_VARIANT_COUNT;
+        grassBuckets[vIdx].push({
           x: gx,
           y: gy - 0.04,
           z: gz,
@@ -1644,22 +1845,26 @@ export class FloraRenderer {
         });
         placed++;
       }
-      const grassChunks = partitionByGrid(tufts, (t) => t.x, (t) => t.z, mapHalfExtent, 5);
-      for (const chunk of grassChunks) {
-        const grass = new THREE.InstancedMesh(tuftGeo, this.grassMat, chunk.length);
-        grass.receiveShadow = true;
-        for (let i = 0; i < chunk.length; i++) {
-          const g = chunk[i];
-          dummy.position.set(g.x, g.y, g.z);
-          dummy.rotation.set(g.rx, g.ry, g.rz);
-          dummy.scale.set(g.sx, g.sy, g.sx);
-          dummy.updateMatrix();
-          grass.setMatrixAt(i, dummy.matrix);
-          tint.setHex(g.colorHex);
-          grass.setColorAt(i, tint);
+      for (let v = 0; v < GRASS_TUFT_VARIANT_COUNT; v++) {
+        const bucket = grassBuckets[v];
+        if (bucket.length === 0) continue;
+        const grassChunks = partitionByGrid(bucket, (t) => t.x, (t) => t.z, mapHalfExtent, 3);
+        for (const chunk of grassChunks) {
+          const grass = new THREE.InstancedMesh(tuftGeos[v], this.grassMat, chunk.length);
+          grass.receiveShadow = true;
+          for (let i = 0; i < chunk.length; i++) {
+            const g = chunk[i];
+            dummy.position.set(g.x, g.y, g.z);
+            dummy.rotation.set(g.rx, g.ry, g.rz);
+            dummy.scale.set(g.sx, g.sy, g.sx);
+            dummy.updateMatrix();
+            grass.setMatrixAt(i, dummy.matrix);
+            tint.setHex(g.colorHex);
+            grass.setColorAt(i, tint);
+          }
+          finalizeInstancedBounds(grass, 0.45);
+          this.group.add(grass);
         }
-        finalizeInstancedBounds(grass, 0.45);
-        this.group.add(grass);
       }
     }
 
@@ -1811,19 +2016,28 @@ export class FloraRenderer {
         this.group.add(mesh);
       }
 
-      // 9c. Arid desert wadi sagebrush & agave scrub (renderer-only; preserves zero desert undergrowth invariant)
-      const scrubGeo = createDesertScrubGeo();
+      // 9c. Arid desert wadi sagebrush, saltbush, bunchgrass & agave scrub (5 procedural variants; renderer-only)
       const scrubMat = new THREE.MeshStandardMaterial({
         color: 0xffffff,
         roughness: 0.88,
         metalness: 0.0,
         vertexColors: true,
       });
-      this.disposables.push(scrubGeo, scrubMat);
+      this.disposables.push(scrubMat);
 
-      const scrubs: Array<{ x: number; y: number; z: number; rotY: number; scale: number; colorHex: number }> = [];
+      const scrubGeos: THREE.BufferGeometry[] = [];
+      for (let v = 0; v < DESERT_SCRUB_VARIANT_COUNT; v++) {
+        const sg = createDesertScrubGeo((variantBaseSeed & ~3) + v * 4 + (v % 4));
+        scrubGeos.push(sg);
+        this.disposables.push(sg);
+      }
+
+      const scrubBuckets: Array<
+        Array<{ x: number; y: number; z: number; rotY: number; scale: number; colorHex: number }>
+      > = Array.from({ length: DESERT_SCRUB_VARIANT_COUNT }, () => []);
       const scrubPalette = [0x8b9676, 0x9aa07d, 0x7f8a6e, 0xa89b72];
-      for (let tries = 0; tries < 4800 && scrubs.length < 220; tries++) {
+      let scrubCount = 0;
+      for (let tries = 0; tries < 4800 && scrubCount < 220; tries++) {
         const a = sceneryRng.range(0, Math.PI * 2);
         const r = Math.sqrt(sceneryRng.next()) * (circularRadius - 10);
         const sx = Math.cos(a) * r;
@@ -1833,33 +2047,38 @@ export class FloraRenderer {
         if (world.terrain.getBiomeAtKnownHeight(sx, sz, sy) !== 'desert') continue;
         if (world.terrain.getSlopeAt(sx, sz) > 0.22) continue;
         if (!isClearOfSettlements(sx, sz, 15)) continue;
-        scrubs.push({
+        scrubBuckets[scrubCount % DESERT_SCRUB_VARIANT_COUNT].push({
           x: sx,
           y: sy - 0.02,
           z: sz,
           rotY: sceneryRng.range(0, Math.PI * 2),
           scale: sceneryRng.range(0.75, 1.48),
-          colorHex: scrubPalette[scrubs.length % scrubPalette.length],
+          colorHex: scrubPalette[scrubCount % scrubPalette.length],
         });
+        scrubCount++;
       }
 
-      const scrubChunks = partitionByGrid(scrubs, (s) => s.x, (s) => s.z, mapHalfExtent, 4);
-      for (const chunk of scrubChunks) {
-        const mesh = new THREE.InstancedMesh(scrubGeo, scrubMat, chunk.length);
-        mesh.castShadow = true;
-        mesh.receiveShadow = true;
-        for (let i = 0; i < chunk.length; i++) {
-          const s = chunk[i];
-          dummy.position.set(s.x, s.y, s.z);
-          dummy.rotation.set(0, s.rotY, 0);
-          dummy.scale.setScalar(s.scale);
-          dummy.updateMatrix();
-          mesh.setMatrixAt(i, dummy.matrix);
-          tint.setHex(s.colorHex);
-          mesh.setColorAt(i, tint);
+      for (let v = 0; v < DESERT_SCRUB_VARIANT_COUNT; v++) {
+        const bucket = scrubBuckets[v];
+        if (bucket.length === 0) continue;
+        const scrubChunks = partitionByGrid(bucket, (s) => s.x, (s) => s.z, mapHalfExtent, 2);
+        for (const chunk of scrubChunks) {
+          const mesh = new THREE.InstancedMesh(scrubGeos[v], scrubMat, chunk.length);
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          for (let i = 0; i < chunk.length; i++) {
+            const s = chunk[i];
+            dummy.position.set(s.x, s.y, s.z);
+            dummy.rotation.set(0, s.rotY, 0);
+            dummy.scale.setScalar(s.scale);
+            dummy.updateMatrix();
+            mesh.setMatrixAt(i, dummy.matrix);
+            tint.setHex(s.colorHex);
+            mesh.setColorAt(i, tint);
+          }
+          finalizeInstancedBounds(mesh, 0.2);
+          this.group.add(mesh);
         }
-        finalizeInstancedBounds(mesh, 0.2);
-        this.group.add(mesh);
       }
       dummy.quaternion.identity();
       dummy.rotation.set(0, 0, 0);
@@ -1871,6 +2090,22 @@ export class FloraRenderer {
     if (this.deciduousTreeAnchors.length > 0) {
       this.buildFallenLeafLitter(rng, dummy, tint, mapHalfExtent);
     }
+
+    // 10. Biome-Authentic Procedural Ground-Based Flora (10 distinct botanical species)
+    const groundFlora = buildProceduralGroundFlora(
+      world,
+      rng.fork(),
+      this.foliageUniforms,
+      grassMultiplier,
+      mapHalfExtent,
+    );
+    this.groundFloraBloomGroup = groundFlora.seasonalBloomGroup;
+    this.groundFloraSeasonalMats = groundFlora.seasonalMaterials;
+    this.groundFloraSpeciesCounts = groundFlora.speciesCounts;
+    this.group.add(groundFlora.group);
+    this.foliageMats.push(...groundFlora.seasonalMaterials.allFoliageMats);
+    this.disposables.push(...groundFlora.disposables);
+
     this.syncDeciduousPhenology(0, 0.25, undefined);
     this.syncMushrooms();
   }
@@ -1884,7 +2119,50 @@ export class FloraRenderer {
   }
 
   getRenderedMushroomCount(): number {
-    return this.mushroomCapMesh.visible ? this.mushroomCapMesh.count : 0;
+    return this.renderedMushroomCount;
+  }
+
+  getMushroomArchetypeCounts(): Readonly<Record<MushroomArchetypeId, number>> {
+    const counts = {} as Record<MushroomArchetypeId, number>;
+    for (const id of ALL_MUSHROOM_ARCHETYPES) {
+      counts[id] = 0;
+    }
+    for (const bucket of this.mushroomBuckets) {
+      counts[bucket.archetype] = bucket.capMesh.visible ? bucket.capMesh.count : 0;
+    }
+    return counts;
+  }
+
+  getProceduralOriginalFloraVariantCounts(): Readonly<{
+    ferns: number;
+    bushes: number;
+    wildflowers: number;
+    lilyPads: number;
+    lotusBlooms: number;
+    cattails: number;
+    grassTufts: number;
+    desertScrubs: number;
+    mushrooms: number;
+  }> {
+    return {
+      ferns: FERN_VARIANT_COUNT,
+      bushes: BUSH_VARIANT_COUNT,
+      wildflowers: WILDFLOWER_VARIANT_COUNT,
+      lilyPads: LILY_PAD_VARIANT_COUNT,
+      lotusBlooms: LOTUS_BLOOM_VARIANT_COUNT,
+      cattails: CATTAIL_VARIANT_COUNT,
+      grassTufts: GRASS_TUFT_VARIANT_COUNT,
+      desertScrubs: DESERT_SCRUB_VARIANT_COUNT,
+      mushrooms: this.mushroomBuckets.length,
+    };
+  }
+
+  getGroundFloraSpeciesCounts(): Readonly<Record<GroundFloraSpeciesId, number>> {
+    return this.groundFloraSpeciesCounts;
+  }
+
+  isGroundFloraBloomVisible(): boolean {
+    return this.groundFloraBloomGroup.visible;
   }
 
   private buildFallenLeafLitter(
@@ -2119,12 +2397,17 @@ export class FloraRenderer {
     const patches = this.world.mushrooms.patches;
     const count = Math.min(patches.length, this.world.mushrooms.maxPatches);
     this.lastMushroomRevision = this.world.mushrooms.revision;
+    const bucketCount = this.mushroomBuckets.length;
 
     if (count === 0) {
-      this.mushroomStemMesh.count = 0;
-      this.mushroomCapMesh.count = 0;
-      this.mushroomStemMesh.visible = false;
-      this.mushroomCapMesh.visible = false;
+      for (let v = 0; v < bucketCount; v++) {
+        const b = this.mushroomBuckets[v];
+        b.stemMesh.count = 0;
+        b.capMesh.count = 0;
+        b.stemMesh.visible = false;
+        b.capMesh.visible = false;
+      }
+      this.renderedMushroomCount = 0;
       return;
     }
 
@@ -2132,11 +2415,28 @@ export class FloraRenderer {
     const capColor = this.mushroomCapColor;
     const stemColor = this.mushroomStemColor;
     const rotColor = this.mushroomRotColor;
-    const freshCapPalette = [0xffffff, 0xf6e6d6, 0xf2dfc8, 0xf9eee2];
+    const cursors = new Int32Array(bucketCount);
+    let totalRendered = 0;
 
     dummy.rotation.order = 'YXZ';
     for (let i = 0; i < count; i++) {
       const m = patches[i];
+      let v = selectMushroomVariantIndex(m.id, bucketCount);
+      if (cursors[v] >= this.mushroomBuckets[v].capacity) {
+        // Fallback to any bucket with remaining capacity if an extreme synthetic distribution overflows
+        let found = -1;
+        for (let k = 1; k < bucketCount; k++) {
+          const alt = (v + k) % bucketCount;
+          if (cursors[alt] < this.mushroomBuckets[alt].capacity) {
+            found = alt;
+            break;
+          }
+        }
+        if (found < 0) continue;
+        v = found;
+      }
+      const bucket = this.mushroomBuckets[v];
+      const slot = cursors[v]++;
       const vis = evaluateMushroomVisualState(m.ageDays, m.lifespanDays);
       const baseScale = m.maxScale * 1.12;
 
@@ -2146,11 +2446,12 @@ export class FloraRenderer {
       dummy.rotation.set(tiltX, m.rotation, tiltZ);
       dummy.scale.set(baseScale * vis.scaleXZ, baseScale * vis.scaleY, baseScale * vis.scaleXZ);
       dummy.updateMatrix();
-      this.mushroomStemMesh.setMatrixAt(i, dummy.matrix);
-      this.mushroomCapMesh.setMatrixAt(i, dummy.matrix);
+      bucket.stemMesh.setMatrixAt(slot, dummy.matrix);
+      bucket.capMesh.setMatrixAt(slot, dummy.matrix);
 
-      capColor.setHex(freshCapPalette[m.id & 3]);
-      stemColor.setHex(vis.stage === 'sprouting' ? 0xf2ead9 : 0xe6dcc8);
+      capColor.setHex(bucket.capPalette[m.id % bucket.capPalette.length]);
+      const baseStemHex = bucket.stemPalette[m.id % bucket.stemPalette.length];
+      stemColor.setHex(vis.stage === 'sprouting' ? 0xf5efe0 : baseStemHex);
       if (vis.rotAmount > 0.001) {
         if (vis.rotAmount < 0.5) {
           const t = vis.rotAmount * 2;
@@ -2162,18 +2463,27 @@ export class FloraRenderer {
           stemColor.setHex(0x9e8c72).lerp(rotColor.setHex(0x41392e), t);
         }
       }
-      this.mushroomCapMesh.setColorAt(i, capColor);
-      this.mushroomStemMesh.setColorAt(i, stemColor);
+      bucket.capMesh.setColorAt(slot, capColor);
+      bucket.stemMesh.setColorAt(slot, stemColor);
+      totalRendered++;
     }
 
-    this.mushroomStemMesh.count = count;
-    this.mushroomCapMesh.count = count;
-    this.mushroomStemMesh.visible = true;
-    this.mushroomCapMesh.visible = true;
-    this.mushroomStemMesh.instanceMatrix.needsUpdate = true;
-    this.mushroomCapMesh.instanceMatrix.needsUpdate = true;
-    if (this.mushroomStemMesh.instanceColor) this.mushroomStemMesh.instanceColor.needsUpdate = true;
-    if (this.mushroomCapMesh.instanceColor) this.mushroomCapMesh.instanceColor.needsUpdate = true;
+    this.renderedMushroomCount = totalRendered;
+    for (let v = 0; v < bucketCount; v++) {
+      const b = this.mushroomBuckets[v];
+      const c = cursors[v];
+      b.stemMesh.count = c;
+      b.capMesh.count = c;
+      const vis = c > 0;
+      b.stemMesh.visible = vis;
+      b.capMesh.visible = vis;
+      if (vis) {
+        b.stemMesh.instanceMatrix.needsUpdate = true;
+        b.capMesh.instanceMatrix.needsUpdate = true;
+        if (b.stemMesh.instanceColor) b.stemMesh.instanceColor.needsUpdate = true;
+        if (b.capMesh.instanceColor) b.capMesh.instanceColor.needsUpdate = true;
+      }
+    }
   }
 
   private syncDeciduousPhenology(
@@ -2394,6 +2704,8 @@ export class FloraRenderer {
   ): void {
     this.lastSeason = season;
     this.wildflowerGroup.visible = season !== 'winter' && freeze < 0.55;
+    this.groundFloraBloomGroup.visible = season !== 'winter' && freeze < 0.55;
+    applyGroundFloraSeasonPalette(this.groundFloraSeasonalMats, season);
 
     // Calibrated naturalistic chlorophyll & seasonal pigments (photographic, non-neon)
     if (season === 'spring') {
@@ -2413,6 +2725,7 @@ export class FloraRenderer {
       this.grassMat.color.setHex(0xa8c27e);
       this.fernMat.color.setHex(0xf2f5ee);
       this.bushMat.color.setHex(0x486e36);
+      this.reedMat.color.setHex(0xf4f9e8);
     } else if (season === 'summer') {
       this.oakFoliageMat.color.setHex(0x3e6631);
       this.pineFoliageMat.color.setHex(0x254c34);
@@ -2422,6 +2735,7 @@ export class FloraRenderer {
       this.grassMat.color.setHex(0x96b36e);
       this.fernMat.color.setHex(0xe2ebd9);
       this.bushMat.color.setHex(0x3c5f2f);
+      this.reedMat.color.setHex(0xe4edd8);
     } else if (season === 'autumn') {
       // Progressive deciduous autumn senescence: late-summer green -> russet/amber -> withered earthy brown
       const b = phenology.brownAmount;
@@ -2447,6 +2761,7 @@ export class FloraRenderer {
       this.grassMat.color.setHex(0xbda068);
       this.fernMat.color.setHex(0xb8965d);
       this.bushMat.color.setHex(0x9e6e42);
+      this.reedMat.color.setHex(0xc8a466);
     } else {
       // Winter: deciduous canopies are completely bare (crowns.visible = false); keep dry brown base pigment
       this.oakFoliageMat.color.setHex(0x6b4323);
@@ -2457,6 +2772,7 @@ export class FloraRenderer {
       this.grassMat.color.setHex(0xc2ccd2);
       this.fernMat.color.setHex(0x8b9ea6);
       this.bushMat.color.setHex(0x98a8b2);
+      this.reedMat.color.setHex(0x9caab2);
     }
 
     // Modulate living canopy pigments under ecological extremes (drought parching, polar frost, ashen pall)
