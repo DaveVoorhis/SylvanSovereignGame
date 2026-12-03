@@ -3060,7 +3060,10 @@ describe('High-Resolution Whimsical Procedural Models', () => {
       const skyMat = skyMesh!.material as THREE.ShaderMaterial;
       expect(skyMat.uniforms.uMoonDirection).toBeDefined();
       expect(skyMat.uniforms.uMoonIntensity).toBeDefined();
+      expect(skyMat.uniforms.uMoonMap?.value).toBeInstanceOf(THREE.Texture);
+      expect(skyMat.uniforms.uHasMoonMap?.value).toBe(0);
       expect(skyMat.fragmentShader).toContain('uMoonDirection');
+      expect(skyMat.fragmentShader).toContain('texture2D(uMoonMap, moonUv)');
 
       // Midday: bright sunlight, moon hidden
       world.timeOfDay = 0.5;
@@ -3085,6 +3088,68 @@ describe('High-Resolution Whimsical Procedural Models', () => {
 
       atmo.dispose();
     } finally {
+      pmremSpy.mockRestore();
+      dummyEnvTex.dispose();
+    }
+  });
+
+  it('loads the bundled real lunar photograph onto the sky moon sampler and disposes it cleanly', () => {
+    const atmoScene = new THREE.Scene();
+    const dummyRenderer = {
+      capabilities: { isWebGL2: true, getMaxAnisotropy: () => 8 },
+      compile: () => {},
+      getRenderTarget: () => null,
+      setRenderTarget: () => {},
+    } as unknown as THREE.WebGLRenderer;
+    const dummyEnvTex = new THREE.DataTexture(new Uint8Array([128, 128, 128, 255]), 1, 1);
+    const pmremSpy = vi
+      .spyOn(THREE.PMREMGenerator.prototype, 'fromScene')
+      .mockReturnValue({ texture: dummyEnvTex, dispose: () => {} } as unknown as THREE.WebGLRenderTarget);
+
+    const prevImage = (globalThis as { Image?: unknown }).Image;
+    const loadedImages: Array<{ src: string; onload: (() => void) | null }> = [];
+    class FakeImage {
+      decoding = '';
+      onload: (() => void) | null = null;
+      private _src = '';
+      get src(): string {
+        return this._src;
+      }
+      set src(value: string) {
+        this._src = value;
+        loadedImages.push(this);
+      }
+    }
+    (globalThis as { Image?: unknown }).Image = FakeImage;
+
+    try {
+      const atmo = new AtmosphereSystem(atmoScene, dummyRenderer, 512);
+      const skyMesh = atmoScene.children.find(
+        (obj): obj is THREE.Mesh => obj instanceof THREE.Mesh && obj.material instanceof THREE.ShaderMaterial,
+      )!;
+      const skyMat = skyMesh.material as THREE.ShaderMaterial;
+      const initialFallback = skyMat.uniforms.uMoonMap.value as THREE.Texture;
+      expect(loadedImages.length).toBe(1);
+      expect(loadedImages[0].src.length).toBeGreaterThan(0);
+      expect(skyMat.uniforms.uHasMoonMap.value).toBe(0);
+
+      // Simulate browser finishing decode of the bundled moon image
+      loadedImages[0].onload?.();
+      const photoTex = skyMat.uniforms.uMoonMap.value as THREE.Texture;
+      expect(photoTex).toBeInstanceOf(THREE.Texture);
+      expect(photoTex).not.toBe(initialFallback);
+      expect(photoTex.anisotropy).toBe(4);
+      expect(skyMat.uniforms.uHasMoonMap.value).toBe(1);
+
+      const disposeSpy = vi.spyOn(photoTex, 'dispose');
+      atmo.dispose();
+      expect(disposeSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      if (prevImage !== undefined) {
+        (globalThis as { Image?: unknown }).Image = prevImage;
+      } else {
+        delete (globalThis as { Image?: unknown }).Image;
+      }
       pmremSpy.mockRestore();
       dummyEnvTex.dispose();
     }

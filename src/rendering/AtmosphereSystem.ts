@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import type { DivineEffectVisual } from '@core/Types';
 import type { WorldState } from '@simulation/WorldState';
 import type { SkyLightingState } from './WaterShader';
+// Public-domain NASA Lunar Reconnaissance Orbiter (LRO) nearside mosaic (NASA/GSFC/ASU)
+import moonPhotoUrl from './assets/moon_lro.jpg';
 
 export const DIVINE_BEAM_HEIGHT = 2200;
 
@@ -844,6 +846,8 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uMoonDirection;
   uniform vec3 uMoonColor;
   uniform float uMoonIntensity;
+  uniform sampler2D uMoonMap;
+  uniform float uHasMoonMap;
   uniform float uStarIntensity;
   uniform float uCloudTime;
   uniform float uCloudCoverage;
@@ -917,35 +921,56 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     float sunElev = clamp(sunDir.y * 2.2 + 0.2, 0.0, 1.0);
     float mieWide = pow(sunDot, 5.0) * 0.20 * (0.4 + 0.6 * (1.0 - h));
     float mieTight = pow(sunDot, 36.0) * 0.32;
-    float sunDisc = smoothstep(0.99945, 0.99982, sunCos) * 2.6 * smoothstep(-0.04, 0.06, sunDir.y);
+    // Sun and Moon share the same apparent angular diameter (~0.032 rad radius), matching real skies
+    float sunDisc = smoothstep(0.99946, 0.99968, sunCos) * 2.6 * smoothstep(-0.04, 0.06, sunDir.y);
     float sunAtten = mix(1.0, 0.22, smoothstep(0.55, 0.92, uCloudCoverage));
     float horizonClear = smoothstep(0.0, 0.035, h);
     sky += uSunColor * (mieWide + mieTight) * sunElev * sunAtten * horizonClear;
     sky += uSunColor * sunDisc * sunAtten * smoothstep(0.0, 0.012, h);
 
-    // 2b. Luminous full moon disc with subtle lunar maria, limb darkening & cool atmospheric halo
+    // 2b. Photographic full moon disc (NASA LRO nearside mosaic) with limb darkening,
+    // twilight foreground sky veiling, harvest horizon warmth & cool atmospheric halo
     float moonCos = dot(dir, uMoonDirection);
     float moonDot = max(moonCos, 0.0);
     float moonAtten = mix(1.0, 0.30, smoothstep(0.55, 0.92, uCloudCoverage));
     float moonVis = uMoonIntensity * smoothstep(-0.04, 0.08, uMoonDirection.y) * smoothstep(0.0, 0.015, h);
-    float moonDiscMask = smoothstep(0.99865, 0.99902, moonCos);
+    float moonDiscMask = smoothstep(0.99948, 0.99955, moonCos);
     if (moonVis > 0.002) {
-      float moonHaloWide = pow(moonDot, 5.5) * 0.16 * (0.45 + 0.55 * (1.0 - h));
-      float moonHaloTight = pow(moonDot, 40.0) * 0.28;
-      sky += uMoonColor * (moonHaloWide + moonHaloTight) * moonVis * moonAtten * horizonClear;
+      float lowMoonWarmth = 1.0 - smoothstep(0.02, 0.30, uMoonDirection.y);
+      vec3 moonTint = mix(uMoonColor, vec3(1.0, 0.86, 0.66), lowMoonWarmth * 0.72);
+      float moonHaloWide = pow(moonDot, 5.5) * 0.15 * (0.45 + 0.55 * (1.0 - h));
+      float moonHaloTight = pow(moonDot, 42.0) * 0.26;
+      sky += moonTint * (moonHaloWide + moonHaloTight) * moonVis * moonAtten * horizonClear;
 
-      if (moonDiscMask > 0.001) {
+      // Guard wider than moonDiscMask so 2x2 screen-space mip derivatives stay smooth across the rim
+      if (moonCos > 0.99925) {
         vec3 moonUp = abs(uMoonDirection.y) < 0.96 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-        vec3 moonRight = normalize(cross(moonUp, uMoonDirection));
-        vec3 moonOrthoUp = cross(uMoonDirection, moonRight);
-        vec2 discUv = vec2(dot(dir, moonRight), dot(dir, moonOrthoUp)) / 0.052;
-        float mariaA = noise2(discUv * 2.6 + vec2(3.4, 1.9));
-        float mariaB = noise2(discUv * 5.8 - vec2(1.7, 4.2));
-        float maria = smoothstep(0.32, 0.78, mariaA * 0.65 + mariaB * 0.35);
-        float limb = smoothstep(0.99865, 0.99945, moonCos);
-        vec3 lunarSurface = mix(uMoonColor * 0.72, vec3(0.98, 0.99, 1.0), 0.38 + 0.62 * (1.0 - maria * 0.42));
-        lunarSurface *= (0.76 + 0.24 * limb);
-        sky = mix(sky, lunarSurface * (1.15 + 0.45 * moonAtten), moonDiscMask * clamp(moonVis * 1.35, 0.0, 1.0));
+        vec3 moonRight = normalize(cross(uMoonDirection, moonUp));
+        vec3 moonOrthoUp = cross(moonRight, uMoonDirection);
+        vec2 discCoord = vec2(dot(dir, moonRight), dot(dir, moonOrthoUp)) / 0.0320;
+        float discR = length(discCoord);
+        // Natural mid-latitude lunar inclination (~14 deg)
+        vec2 discRot = mat2(0.9713, -0.2377, 0.2377, 0.9713) * discCoord;
+        vec2 moonUv = clamp(discRot * 0.491 + 0.5, vec2(0.002), vec2(0.998));
+
+        float mariaA = noise2(discCoord * 2.6 + vec2(3.4, 1.9));
+        float mariaB = noise2(discCoord * 5.8 - vec2(1.7, 4.2));
+        float procAlbedo = 1.0 - smoothstep(0.32, 0.78, mariaA * 0.65 + mariaB * 0.35) * 0.52;
+        vec3 moonSample = texture2D(uMoonMap, moonUv).rgb;
+        float photoLuma = dot(moonSample, vec3(0.299, 0.587, 0.114));
+        float photoAlbedo = pow(clamp((photoLuma - 0.08) / 0.84, 0.0, 1.0), 1.38);
+        float albedo = mix(procAlbedo, photoAlbedo, uHasMoonMap);
+
+        float sphereZ = sqrt(max(0.0, 1.0 - min(discR * discR, 1.0)));
+        float limbDark = 0.78 + 0.22 * pow(sphereZ, 0.42);
+        vec3 lunarColor = mix(moonTint * 0.88, vec3(1.0, 0.99, 0.96), 0.35 + 0.30 * albedo);
+        vec3 lunarSurface = lunarColor * (0.24 + 0.96 * albedo) * limbDark * (0.78 + 0.32 * moonAtten);
+
+        float visStrength = clamp(moonVis * 1.25, 0.0, 1.0);
+        // Earth's foreground atmosphere softly veils the dark lunar maria at twilight while
+        // letting bright cratered highlands and rays stay crisp at midnight.
+        vec3 veiledMoon = sky * mix(1.0, 0.32, visStrength) + lunarSurface * visStrength;
+        sky = mix(sky, veiledMoon, moonDiscMask);
       }
     }
 
@@ -1076,7 +1101,7 @@ const ENV_SKY_FRAGMENT_SHADER = /* glsl */ `
     float sunElev = clamp(sunDir.y * 2.2 + 0.2, 0.0, 1.0);
     float mieWide = pow(sunDot, 5.0) * 0.20 * (0.4 + 0.6 * (1.0 - h));
     float mieTight = pow(sunDot, 36.0) * 0.32;
-    float sunDisc = smoothstep(0.99945, 0.99982, sunCos) * 2.6 * smoothstep(-0.04, 0.06, sunDir.y);
+    float sunDisc = smoothstep(0.99946, 0.99968, sunCos) * 2.6 * smoothstep(-0.04, 0.06, sunDir.y);
     float sunAtten = mix(1.0, 0.22, smoothstep(0.55, 0.92, uCloudCoverage));
     sky += uSunColor * (mieWide + mieTight) * sunElev * sunAtten * smoothstep(0.0, 0.035, h);
     sky += uSunColor * sunDisc * sunAtten * smoothstep(0.0, 0.012, h);
@@ -1086,7 +1111,7 @@ const ENV_SKY_FRAGMENT_SHADER = /* glsl */ `
     float moonAtten = mix(1.0, 0.30, smoothstep(0.55, 0.92, uCloudCoverage));
     float moonVis = uMoonIntensity * smoothstep(-0.04, 0.08, uMoonDirection.y) * smoothstep(0.0, 0.015, h);
     if (moonVis > 0.002) {
-      float moonGlow = pow(moonDot, 5.5) * 0.18 + pow(moonDot, 36.0) * 0.32 + smoothstep(0.9986, 0.9991, moonCos) * 1.1;
+      float moonGlow = pow(moonDot, 5.5) * 0.18 + pow(moonDot, 36.0) * 0.32 + smoothstep(0.99946, 0.99968, moonCos) * 1.1;
       sky += uMoonColor * moonGlow * moonVis * moonAtten;
     }
 
@@ -1130,12 +1155,17 @@ export class AtmosphereSystem {
     uMoonDirection: { value: THREE.Vector3 };
     uMoonColor: { value: THREE.Color };
     uMoonIntensity: { value: number };
+    uMoonMap: { value: THREE.Texture };
+    uHasMoonMap: { value: number };
     uStarIntensity: { value: number };
     uCloudTime: { value: number };
     uCloudCoverage: { value: number };
     uDaylight: { value: number };
     uGroundHemisphere: { value: number };
   };
+  private readonly moonFallbackTexture: THREE.DataTexture;
+  private moonPhotoTexture: THREE.Texture | null = null;
+  private disposed = false;
 
   private readonly weatherPoints: THREE.Points;
   private readonly weatherWorldPositions: Float32Array;
@@ -1249,6 +1279,10 @@ export class AtmosphereSystem {
     this.fog = new THREE.FogExp2(0xc4d3cc, 0.00062);
     this.scene.fog = this.fog;
 
+    // 1x1 fallback sampler until the bundled real NASA LRO full-moon photo finishes decoding
+    this.moonFallbackTexture = new THREE.DataTexture(new Uint8Array([186, 192, 200, 255]), 1, 1);
+    this.moonFallbackTexture.needsUpdate = true;
+
     // Infinite-horizon Procedural Sky Dome with drifting clouds & ground bounce
     this.skyUniforms = {
       uTopColor: { value: new THREE.Color(0x285a94) },
@@ -1259,12 +1293,36 @@ export class AtmosphereSystem {
       uMoonDirection: { value: new THREE.Vector3(-0.5, -0.5, 0.54).normalize() },
       uMoonColor: { value: new THREE.Color(0xdbeaff) },
       uMoonIntensity: { value: 0 },
+      uMoonMap: { value: this.moonFallbackTexture },
+      uHasMoonMap: { value: 0.0 },
       uStarIntensity: { value: 0 },
       uCloudTime: { value: 0 },
       uCloudCoverage: { value: 0.38 },
       uDaylight: { value: 1.0 },
       uGroundHemisphere: { value: 0.0 },
     };
+
+    // Load real lunar photography (bundled/inlined by Vite) cleanly in browser environments
+    if (typeof Image !== 'undefined' && typeof moonPhotoUrl === 'string' && moonPhotoUrl.length > 0) {
+      const moonImg = new Image();
+      moonImg.decoding = 'async';
+      moonImg.onload = () => {
+        if (this.disposed) return;
+        const tex = new THREE.Texture(moonImg);
+        tex.colorSpace = THREE.NoColorSpace;
+        tex.wrapS = THREE.ClampToEdgeWrapping;
+        tex.wrapT = THREE.ClampToEdgeWrapping;
+        tex.minFilter = THREE.LinearMipmapLinearFilter;
+        tex.magFilter = THREE.LinearFilter;
+        tex.generateMipmaps = true;
+        tex.anisotropy = Math.min(4, renderer.capabilities?.getMaxAnisotropy?.() ?? 1);
+        tex.needsUpdate = true;
+        this.moonPhotoTexture = tex;
+        this.skyUniforms.uMoonMap.value = tex;
+        this.skyUniforms.uHasMoonMap.value = 1.0;
+      };
+      moonImg.src = moonPhotoUrl;
+    }
 
     const skyGeo = new THREE.SphereGeometry(12500, 36, 22);
     const skyMat = new THREE.ShaderMaterial({
@@ -1983,8 +2041,12 @@ export class AtmosphereSystem {
   }
 
   dispose(): void {
+    this.disposed = true;
     this.skyMesh.geometry.dispose();
     (this.skyMesh.material as THREE.Material).dispose();
+    this.moonFallbackTexture.dispose();
+    this.moonPhotoTexture?.dispose();
+    this.moonPhotoTexture = null;
     this.envDomeGeo.dispose();
     this.envSkyMat.dispose();
     this.weatherPoints.geometry.dispose();
