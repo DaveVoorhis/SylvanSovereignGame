@@ -3064,6 +3064,9 @@ describe('High-Resolution Whimsical Procedural Models', () => {
       expect(skyMat.uniforms.uHasMoonMap?.value).toBe(0);
       expect(skyMat.fragmentShader).toContain('uMoonDirection');
       expect(skyMat.fragmentShader).toContain('texture2D(uMoonMap, moonUv)');
+      expect(skyMat.fragmentShader).toContain('celestialTrans');
+      expect(skyMat.fragmentShader).toContain('sunDisc * sunAtten * celestialTrans');
+      expect(skyMat.fragmentShader).toContain('clamp(moonVis * 1.25, 0.0, 1.0) * celestialTrans');
 
       // Midday: bright sunlight, moon hidden
       world.timeOfDay = 0.5;
