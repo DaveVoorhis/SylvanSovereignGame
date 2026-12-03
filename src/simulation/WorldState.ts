@@ -40,6 +40,7 @@ import {
 } from './settlements/Settlement';
 import { SettlementManager, type SettlementManagerSnapshot } from './settlements/SettlementManager';
 import { Chronicle, type ChronicleSnapshot } from './society/Chronicle';
+import { CommunicationSystem, type CommunicationSnapshot } from './society/CommunicationSystem';
 import { DiplomacySystem, type DiplomacySnapshot } from './society/DiplomacySystem';
 import { EconomySystem } from './society/EconomySystem';
 import { FestivalSystem, type FestivalSnapshot } from './society/FestivalSystem';
@@ -116,6 +117,7 @@ export interface WorldSnapshot {
   readonly festivals: FestivalSnapshot;
   readonly sports?: SportsSnapshot;
   readonly wars?: WarSnapshot;
+  readonly communications?: CommunicationSnapshot;
   readonly settlementManager: SettlementManagerSnapshot;
   readonly depletedResources: readonly [string, number][];
   readonly mushrooms?: MushroomSystemSnapshot;
@@ -152,6 +154,7 @@ export class WorldState {
   readonly festivals: FestivalSystem;
   readonly sports: SportsSystem;
   readonly wars: WarSystem;
+  readonly communications: CommunicationSystem;
 
   readonly settlements: Settlement[] = [];
   readonly bridges: BridgeInstance[] = [];
@@ -213,6 +216,7 @@ export class WorldState {
     this.festivals = new FestivalSystem();
     this.sports = new SportsSystem();
     this.wars = new WarSystem();
+    this.communications = new CommunicationSystem(this.config.seed);
 
     if (!options?.skipInitialPopulation) {
       this.settlementManager.createInitialSettlements(this);
@@ -627,6 +631,11 @@ export class WorldState {
   /** Marks a living creature as dead and keeps O(1) settlement population counts synchronized. */
   markCreatureDead(creature: Creature): void {
     if (!creature.alive) return;
+    this.communications.endConversationForCreature(creature, this, false);
+    creature.activeSpeechText = null;
+    creature.activeSpeechIcon = null;
+    creature.activeSpeechTone = null;
+    creature.activeSpeechTimer = 0;
     creature.alive = false;
     creature.insideBuildingId = null;
     creature.homeBuildingId = null;
@@ -641,6 +650,7 @@ export class WorldState {
   /** Transfers a living creature to a new settlement while keeping O(1) population counts synchronized. */
   transferCreatureSettlement(creature: Creature, nextSettlementId: string): void {
     if (creature.settlementId === nextSettlementId) return;
+    this.communications.endConversationForCreature(creature, this, false);
     creature.homeBuildingId = null;
     creature.insideBuildingId = null;
     creature.sleepPhase = 'awake';
@@ -1029,6 +1039,7 @@ export class WorldState {
         }
       }
       this.creatureAI.resolveCreatureCollisions(this);
+      this.communications.tick(this, dt);
     } finally {
       this.aliveCacheSyncedDuringStep = false;
     }
@@ -1138,6 +1149,7 @@ export class WorldState {
       festivals: this.festivals.exportSnapshot(),
       sports: this.sports.exportSnapshot(),
       wars: this.wars.exportSnapshot(),
+      communications: this.communications.exportSnapshot(),
       settlementManager: this.settlementManager.exportSnapshot(),
       depletedResources,
       mushrooms: this.mushrooms.exportSnapshot(),
@@ -1203,6 +1215,7 @@ export class WorldState {
     world.festivals.importSnapshot(snapshot.festivals);
     world.sports.importSnapshot(snapshot.sports);
     world.wars.importSnapshot(snapshot.wars);
+    world.communications.importSnapshot(snapshot.communications);
     world.settlementManager.importSnapshot(snapshot.settlementManager);
 
     for (const [nodeId, amount] of snapshot.depletedResources) {

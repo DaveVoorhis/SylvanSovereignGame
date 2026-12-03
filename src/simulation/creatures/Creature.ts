@@ -2,8 +2,12 @@ import {
   createEmptyResources,
   type ConstructionStage,
   type CreatureActivity,
+  type CreatureConversationMemory,
   type CreatureGait,
+  type CreatureKnowledgeItem,
   type CreatureRole,
+  type DialogueTone,
+  type KnowledgeKind,
   type LifeStage,
   type ResourceBundle,
   type ResourceType,
@@ -103,6 +107,17 @@ export interface CreatureSnapshot {
   readonly sleepResumeTargetX?: number | null;
   readonly sleepResumeTargetZ?: number | null;
   readonly sleepDebt?: number;
+  readonly activeConversationId?: string | null;
+  readonly conversationCooldown?: number;
+  readonly conversationResumeActivity?: CreatureActivity | null;
+  readonly conversationResumeTargetX?: number | null;
+  readonly conversationResumeTargetZ?: number | null;
+  readonly activeSpeechText?: string | null;
+  readonly activeSpeechIcon?: string | null;
+  readonly activeSpeechTone?: DialogueTone | null;
+  readonly activeSpeechTimer?: number;
+  readonly knowledge?: readonly CreatureKnowledgeItem[];
+  readonly recentConversations?: readonly CreatureConversationMemory[];
   readonly inventory: ResourceBundle;
   readonly relationships: readonly [string, number][];
 }
@@ -236,6 +251,20 @@ export class Creature {
   sleepResumeTargetZ: number | null = null;
   sleepDebt = 10; // 0..100 homeostatic sleep pressure
   sleepCheckTimer = 0;
+
+  /** Live interpersonal communication, active spoken utterance, and shared woodland knowledge. */
+  activeConversationId: string | null = null;
+  conversationCooldown = 0;
+  conversationResumeActivity: CreatureActivity | null = null;
+  conversationResumeTargetX: number | null = null;
+  conversationResumeTargetZ: number | null = null;
+  activeSpeechText: string | null = null;
+  activeSpeechIcon: string | null = null;
+  activeSpeechTone: DialogueTone | null = null;
+  activeSpeechTimer = 0;
+  readonly knowledge: CreatureKnowledgeItem[] = [];
+  readonly recentConversations: CreatureConversationMemory[] = [];
+
   combatStrikeTimer = 0;
   combatStrikeDuration = 0.44;
   combatHitTimer = 0;
@@ -361,6 +390,50 @@ export class Creature {
       other.parentIds.length > 0 &&
       this.parentIds.some((pid) => other.parentIds.includes(pid))
     );
+  }
+
+  /** Stores or refreshes a piece of actionable woodland knowledge (capped at 6 freshest items). */
+  addKnowledge(item: CreatureKnowledgeItem): boolean {
+    const existingIdx = this.knowledge.findIndex((k) => k.id === item.id);
+    if (existingIdx !== -1) {
+      if (this.knowledge[existingIdx].learnedAt >= item.learnedAt - 2) {
+        return false;
+      }
+      this.knowledge.splice(existingIdx, 1);
+    }
+    this.knowledge.unshift(item);
+    if (this.knowledge.length > 6) {
+      this.knowledge.length = 6;
+    }
+    return true;
+  }
+
+  /** Removes expired knowledge entries so creatures act only on timely information. */
+  pruneExpiredKnowledge(elapsedSeconds: number): void {
+    for (let i = this.knowledge.length - 1; i >= 0; i--) {
+      if (this.knowledge[i].expiresAt <= elapsedSeconds) {
+        this.knowledge.splice(i, 1);
+      }
+    }
+  }
+
+  /** Returns the freshest unexpired knowledge item of the given kind, if any. */
+  getFreshKnowledge(kind: KnowledgeKind, elapsedSeconds: number): CreatureKnowledgeItem | undefined {
+    for (let i = 0; i < this.knowledge.length; i++) {
+      const k = this.knowledge[i];
+      if (k.kind === kind && k.expiresAt > elapsedSeconds) {
+        return k;
+      }
+    }
+    return undefined;
+  }
+
+  /** Records a completed conversation in the creature's recent social memory (max 4 entries). */
+  recordConversationMemory(entry: CreatureConversationMemory): void {
+    this.recentConversations.unshift(entry);
+    if (this.recentConversations.length > 4) {
+      this.recentConversations.length = 4;
+    }
   }
 
   /** Resets loop-detection anchor and committed detour when starting a fresh route. */
@@ -493,6 +566,17 @@ export class Creature {
       sleepResumeTargetX: this.sleepResumeTargetX,
       sleepResumeTargetZ: this.sleepResumeTargetZ,
       sleepDebt: this.sleepDebt,
+      activeConversationId: this.activeConversationId,
+      conversationCooldown: this.conversationCooldown,
+      conversationResumeActivity: this.conversationResumeActivity,
+      conversationResumeTargetX: this.conversationResumeTargetX,
+      conversationResumeTargetZ: this.conversationResumeTargetZ,
+      activeSpeechText: this.activeSpeechText,
+      activeSpeechIcon: this.activeSpeechIcon,
+      activeSpeechTone: this.activeSpeechTone,
+      activeSpeechTimer: this.activeSpeechTimer,
+      knowledge: this.knowledge.map((k) => ({ ...k })),
+      recentConversations: this.recentConversations.map((m) => ({ ...m })),
       inventory: { ...this.inventory },
       relationships: Array.from(this.relationships.entries()),
     };
@@ -569,6 +653,27 @@ export class Creature {
     c.sleepResumeTargetX = snapshot.sleepResumeTargetX ?? null;
     c.sleepResumeTargetZ = snapshot.sleepResumeTargetZ ?? null;
     c.sleepDebt = snapshot.sleepDebt ?? 10;
+    c.activeConversationId = snapshot.activeConversationId ?? null;
+    c.conversationCooldown = snapshot.conversationCooldown ?? 0;
+    c.conversationResumeActivity = snapshot.conversationResumeActivity ?? null;
+    c.conversationResumeTargetX = snapshot.conversationResumeTargetX ?? null;
+    c.conversationResumeTargetZ = snapshot.conversationResumeTargetZ ?? null;
+    c.activeSpeechText = snapshot.activeSpeechText ?? null;
+    c.activeSpeechIcon = snapshot.activeSpeechIcon ?? null;
+    c.activeSpeechTone = snapshot.activeSpeechTone ?? null;
+    c.activeSpeechTimer = snapshot.activeSpeechTimer ?? 0;
+    c.knowledge.length = 0;
+    if (snapshot.knowledge) {
+      for (const k of snapshot.knowledge) {
+        c.knowledge.push({ ...k });
+      }
+    }
+    c.recentConversations.length = 0;
+    if (snapshot.recentConversations) {
+      for (const m of snapshot.recentConversations) {
+        c.recentConversations.push({ ...m });
+      }
+    }
     Object.assign(c.inventory, snapshot.inventory);
     c.relationships.clear();
     for (const [otherId, score] of snapshot.relationships) {

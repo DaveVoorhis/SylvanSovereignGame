@@ -1374,6 +1374,7 @@ export class SettlementManager {
           mate.activity === 'emigrating' ||
           mate.activity === 'fighting' ||
           mate.activity === 'marching' ||
+          mate.activity === 'conversing' ||
           mate.activity === 'fleeing' ||
           mate.activity === 'trading' ||
           adult.activeWarId !== null ||

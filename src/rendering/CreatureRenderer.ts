@@ -1918,6 +1918,9 @@ export class CreatureRenderer {
       let headYaw = 0;
       let targetHeadY = rig.baseHeadY;
       let targetHeadZ = rig.baseHeadZ;
+      let convEyeScale = 1.0;
+      let convEarTilt = 0;
+      let convTailMode: 'none' | 'happy_wag' | 'angry_lash' | 'lively' | 'focused' = 'none';
 
       const effectiveScale = c.getSizeScale();
       const preScaleXZ = effectiveScale / Math.sqrt(Math.max(0.5, rig.squashY));
@@ -2395,6 +2398,248 @@ export class CreatureRenderer {
         if (!hasWings && rig.leftArm) {
           leftArmX = -0.5 + Math.sin(t * 3.6 + seed) * 0.2;
         }
+      } else if (c.activity === 'conversing') {
+        const conv = c.activeConversationId
+          ? this.world.communications.getConversationById(c.activeConversationId)
+          : undefined;
+        const currentTurn = conv ? conv.turns[conv.turnIndex] : undefined;
+        const isSpeaking = currentTurn
+          ? currentTurn.speakerId === c.id
+          : c.activeSpeechTimer > 0 && c.activeSpeechText !== null;
+        const convKind =
+          conv?.kind ??
+          (c.activeSpeechTone === 'angry' || c.activeSpeechTone === 'stern'
+            ? 'argument'
+            : c.activeSpeechTone === 'helpful'
+              ? 'info_exchange'
+              : 'discussion');
+
+        if (convKind === 'argument') {
+          if (isSpeaking) {
+            // Unmistakable heated argument: aggressive forward lean, pinned ears, squinted eyes,
+            // rapid head-shakes, indignant stomp-hops, double-paw jabs / wide threat wing-flares
+            const stomp = Math.pow(Math.max(0, Math.sin(t * 7.2 + seed)), 3);
+            tiltX = 0.21 + Math.sin(t * 9.5 + seed) * 0.045;
+            bodyYaw = Math.sin(t * 7.6 + seed) * 0.24;
+            targetHeadZ = rig.baseHeadZ + 0.085;
+            headYaw = Math.sin(t * 12.6 + seed) * 0.34;
+            headPitch = -0.08 + Math.sin(t * 8.4 + seed) * 0.13;
+            headRoll = Math.sin(t * 10.2 + seed) * 0.14;
+            bobY += stomp * 0.068 * effectiveScale;
+            squashY = 1.0 - stomp * 0.09;
+            convEyeScale = 0.72;
+            convEarTilt = 0.44;
+            convTailMode = 'angry_lash';
+            if (!hasWings && !isSnake && !isFish && rig.leftArm && rig.rightArm) {
+              const jab = Math.sin(t * 11.4 + seed);
+              leftArmX = -1.48 + jab * 0.56;
+              rightArmX = -1.52 - jab * 0.56;
+              leftArmZ = 0.34 + Math.sin(t * 8.2 + seed) * 0.22;
+              rightArmZ = -0.34 - Math.sin(t * 8.2 + seed) * 0.22;
+              leftArmY = -0.18 + jab * 0.16;
+              rightArmY = 0.18 + jab * 0.16;
+            } else if (hasWings && rig.leftArm && rig.rightArm) {
+              const flare = 0.94 + Math.sin(t * 11.5 + seed) * 0.36;
+              leftArmZ = flare;
+              rightArmZ = -flare;
+              leftArmX = -0.25 + Math.sin(t * 9.0 + seed) * 0.18;
+              rightArmX = -0.25 - Math.sin(t * 9.0 + seed) * 0.18;
+            } else if (isSnake) {
+              targetHeadY = rig.baseHeadY + 0.16;
+              bodyYaw = Math.sin(t * 10.5 + seed) * 0.34;
+            } else if (isFish) {
+              bodyYaw = Math.sin(t * 11.8 + seed) * 0.32;
+            }
+          } else {
+            // Defensive / bristling listener: leaning back away from the tirade, shaking head in disagreement
+            tiltX = -0.16 + Math.sin(t * 5.2 + seed) * 0.03;
+            bodyYaw = Math.sin(t * 4.4 + seed) * 0.14;
+            headYaw = Math.sin(t * 7.2 + seed) * 0.28;
+            headRoll = Math.sin(t * 4.8 + seed) * 0.14;
+            headPitch = -0.05;
+            convEyeScale = 0.78;
+            convEarTilt = 0.32;
+            convTailMode = 'angry_lash';
+            if (!hasWings && !isSnake && !isFish && rig.leftArm && rig.rightArm) {
+              leftArmX = -0.82 + Math.sin(t * 5.4 + seed) * 0.14;
+              rightArmX = -0.82 - Math.sin(t * 5.4 + seed) * 0.14;
+              leftArmZ = 0.34;
+              rightArmZ = -0.34;
+            } else if (hasWings && rig.leftArm && rig.rightArm) {
+              const guard = 0.52 + Math.sin(t * 6.8 + seed) * 0.16;
+              leftArmZ = guard;
+              rightArmZ = -guard;
+            } else if (isSnake) {
+              targetHeadY = rig.baseHeadY + 0.08;
+              bodyYaw = Math.sin(t * 6.4 + seed) * 0.22;
+            } else if (isFish) {
+              bodyYaw = Math.sin(t * 7.2 + seed) * 0.2;
+            }
+          }
+        } else if (convKind === 'greeting') {
+          if (isSpeaking) {
+            // Warm friendly meet-and-greet: high overhead paw/wing wave, cheerful bounce, welcoming bow, happy wag
+            const hop = Math.pow(Math.max(0, Math.sin(t * 5.6 + seed)), 2);
+            tiltX = 0.09 + Math.max(0, Math.sin(t * 5.4 + seed)) * 0.06;
+            bodyYaw = Math.sin(t * 3.0 + seed) * 0.12;
+            headPitch = 0.08 + Math.max(0, Math.sin(t * 4.6 + seed)) * 0.22;
+            headRoll = Math.sin(t * 3.2 + seed) * 0.16;
+            bobY += hop * 0.048 * effectiveScale;
+            squashY = 1.0 + hop * 0.06;
+            convEyeScale = 1.06;
+            convEarTilt = -0.22;
+            convTailMode = 'happy_wag';
+            if (!hasWings && !isSnake && !isFish && rig.leftArm && rig.rightArm) {
+              rightArmX = -2.18 + Math.sin(t * 5.2 + seed) * 0.14;
+              rightArmZ = -0.34 + Math.sin(t * 10.6 + seed) * 0.36;
+              rightArmY = 0.18;
+              leftArmX = -0.42 + Math.sin(t * 4.0 + seed) * 0.12;
+              leftArmZ = 0.24;
+            } else if (hasWings && rig.leftArm && rig.rightArm) {
+              rightArmZ = -0.82 - Math.sin(t * 10.2 + seed) * 0.34;
+              leftArmZ = 0.32 + Math.sin(t * 6.0 + seed) * 0.14;
+            } else if (isSnake) {
+              targetHeadY = rig.baseHeadY + 0.1;
+              headPitch = 0.14 + Math.sin(t * 4.8 + seed) * 0.16;
+            } else if (isFish) {
+              bobY += Math.sin(t * 6.2 + seed) * 0.05;
+              tiltX = Math.sin(t * 4.8 + seed) * 0.14;
+            }
+          } else {
+            // Listener returns a cheerful smaller wave, warm nods, and happy wagging
+            tiltX = 0.06;
+            headPitch = Math.max(0, Math.sin(t * 4.2 + seed + 1.1)) * 0.22;
+            headRoll = Math.sin(t * 2.6 + seed) * 0.16;
+            bobY += Math.max(0, Math.sin(t * 4.4 + seed + 0.7)) * 0.028 * effectiveScale;
+            convEyeScale = 1.04;
+            convEarTilt = -0.18;
+            convTailMode = 'happy_wag';
+            if (!hasWings && !isSnake && !isFish && rig.leftArm && rig.rightArm) {
+              leftArmX = -1.72 + Math.sin(t * 4.8 + seed) * 0.12;
+              leftArmZ = 0.28 + Math.sin(t * 9.2 + seed) * 0.28;
+              rightArmX = -0.25;
+              rightArmZ = -0.14;
+            } else if (hasWings && rig.leftArm && rig.rightArm) {
+              leftArmZ = 0.56 + Math.sin(t * 8.6 + seed) * 0.24;
+              rightArmZ = -0.24;
+            }
+          }
+        } else if (convKind === 'info_exchange') {
+          // Compute real world direction toward the shared landmark/tip so pointing feels genuinely purposeful
+          let relDir = seed > Math.PI ? 0.72 : -0.72;
+          if (conv?.sharedKnowledge) {
+            const kdx = conv.sharedKnowledge.x - c.x;
+            const kdz = conv.sharedKnowledge.z - c.z;
+            if (kdx * kdx + kdz * kdz > 0.25) {
+              relDir = Math.atan2(kdx, kdz) - c.heading;
+              while (relDir > Math.PI) relDir -= Math.PI * 2;
+              while (relDir < -Math.PI) relDir += Math.PI * 2;
+            }
+          }
+          const pointSide = relDir >= 0 ? 1 : -1;
+          const pointYaw = THREE.MathUtils.clamp(relDir, -1.15, 1.15);
+          convEyeScale = 1.05;
+          convEarTilt = -0.14;
+          convTailMode = 'focused';
+
+          if (isSpeaking) {
+            // Conspiratorial lean-in while gesturing & pointing out a real direction in the world
+            const glanceCycle = Math.pow(Math.max(0, Math.sin(t * 2.3 + seed)), 1.6);
+            tiltX = 0.15 + Math.sin(t * 3.0 + seed) * 0.03;
+            targetHeadZ = rig.baseHeadZ + 0.055;
+            bodyYaw = pointYaw * 0.28 * glanceCycle;
+            headYaw = pointYaw * 0.58 * glanceCycle;
+            headPitch = 0.06 + Math.sin(t * 4.4 + seed) * 0.09;
+            headRoll = Math.sin(t * 2.4 + seed) * 0.08;
+            if (!hasWings && !isSnake && !isFish && rig.leftArm && rig.rightArm) {
+              const pointLift = -1.46 + Math.sin(t * 4.2 + seed) * 0.14;
+              const pointSpread = pointSide * (-0.34 - Math.min(0.42, Math.abs(pointYaw) * 0.35));
+              if (pointSide > 0) {
+                rightArmX = pointLift;
+                rightArmZ = pointSpread;
+                rightArmY = pointYaw * 0.45;
+                leftArmX = -0.52 + Math.sin(t * 3.6 + seed) * 0.12;
+                leftArmZ = 0.18;
+              } else {
+                leftArmX = pointLift;
+                leftArmZ = pointSpread;
+                leftArmY = pointYaw * 0.45;
+                rightArmX = -0.52 + Math.sin(t * 3.6 + seed) * 0.12;
+                rightArmZ = -0.18;
+              }
+            } else if (hasWings && rig.leftArm && rig.rightArm) {
+              if (pointSide > 0) {
+                rightArmZ = -0.78 - Math.sin(t * 4.8 + seed) * 0.18;
+                leftArmZ = 0.18;
+              } else {
+                leftArmZ = 0.78 + Math.sin(t * 4.8 + seed) * 0.18;
+                rightArmZ = -0.18;
+              }
+            } else if (isSnake) {
+              targetHeadY = rig.baseHeadY + 0.1;
+            }
+          } else {
+            // Attentive listener leans in, glances where pointed, and gives emphatic "aha!" nods
+            const glance = Math.pow(Math.max(0, Math.sin(t * 2.1 + seed + 1.4)), 2.2);
+            tiltX = 0.12;
+            targetHeadZ = rig.baseHeadZ + 0.04;
+            headYaw = THREE.MathUtils.clamp(relDir, -0.9, 0.9) * 0.36 * glance;
+            headRoll = 0.15 + Math.sin(t * 2.2 + seed) * 0.08;
+            headPitch = Math.pow(Math.max(0, Math.sin(t * 3.8 + seed)), 2) * 0.28;
+            if (!hasWings && !isSnake && !isFish && rig.leftArm && rig.rightArm) {
+              leftArmX = -0.52;
+              leftArmZ = 0.14;
+              rightArmX = -0.38;
+              rightArmZ = -0.14;
+            } else if (hasWings && rig.leftArm && rig.rightArm) {
+              leftArmZ = 0.2;
+              rightArmZ = -0.2;
+            }
+          }
+        } else {
+          // Lively discussion: animated alternating conversational gestures, curious head tilts & nods
+          convTailMode = 'lively';
+          if (isSpeaking) {
+            const cadence = 0.65 + 0.35 * Math.sin(t * 1.9 + seed);
+            const beat = Math.sin(t * 5.2 + seed);
+            tiltX = 0.06 + Math.sin(t * 2.8 + seed) * 0.035;
+            bodyYaw = Math.sin(t * 2.6 + seed) * 0.15;
+            headPitch = Math.sin(t * 4.8 + seed) * 0.14;
+            headRoll = Math.sin(t * 2.7 + seed) * 0.18;
+            headYaw = Math.sin(t * 2.1 + seed) * 0.1;
+            bobY += Math.max(0, beat) * 0.022 * cadence * effectiveScale;
+            convEarTilt = -0.08;
+            if (!hasWings && !isSnake && !isFish && rig.leftArm && rig.rightArm) {
+              leftArmX = -0.96 + beat * 0.42 * cadence;
+              rightArmX = -0.84 - Math.sin(t * 4.6 + seed + 0.8) * 0.38 * cadence;
+              leftArmZ = 0.22 + Math.max(0, beat) * 0.18;
+              rightArmZ = -0.22 - Math.max(0, -beat) * 0.18;
+            } else if (hasWings && rig.leftArm && rig.rightArm) {
+              leftArmZ = 0.38 + Math.max(0, beat) * 0.28 * cadence;
+              rightArmZ = -(0.38 + Math.max(0, -beat) * 0.28 * cadence);
+            } else if (isSnake) {
+              targetHeadY = rig.baseHeadY + 0.08;
+              bodyYaw = Math.sin(t * 3.4 + seed) * 0.18;
+            }
+          } else {
+            // Engaged listener: thoughtful head cock, affirmative nods, chin-rest paw pose
+            tiltX = 0.04;
+            bodyYaw = Math.sin(t * 1.7 + seed) * 0.08;
+            headRoll = 0.13 + Math.sin(t * 1.8 + seed) * 0.12;
+            headPitch = Math.pow(Math.max(0, Math.sin(t * 3.1 + seed)), 2) * 0.22;
+            convEarTilt = -0.06;
+            if (!hasWings && !isSnake && !isFish && rig.leftArm && rig.rightArm) {
+              rightArmX = -1.08 + Math.sin(t * 2.0 + seed) * 0.08;
+              rightArmZ = 0.14;
+              leftArmX = -0.28;
+              leftArmZ = 0.14;
+            } else if (hasWings && rig.leftArm && rig.rightArm) {
+              const ruffle = 0.18 + Math.sin(t * 2.8 + seed) * 0.06;
+              leftArmZ = ruffle;
+              rightArmZ = -ruffle;
+            }
+          }
+        }
       } else if (c.activity === 'praying') {
         headPitch = 0.26 + Math.sin(t * 1.9 + seed) * 0.06;
         if (!hasWings && rig.leftArm && rig.rightArm) {
@@ -2573,7 +2818,9 @@ export class CreatureRenderer {
         const strideWeight = settleT * settleT * (3 - 2 * settleT);
         // Keep joyful dance/play jumps able to lift feet off the floor while locking walking bob to the ground
         const isJumpingEmote =
-          c.activity === 'playing' || (c.activity === 'celebrating' && c.isDancingAtCelebration);
+          c.activity === 'playing' ||
+          c.activity === 'conversing' ||
+          (c.activity === 'celebrating' && c.isDancingAtCelebration);
         const compBobY =
           isJumpingEmote && !hopSample
             ? Math.min(rig.bobY, 0.075 * effectiveScale)
@@ -2728,7 +2975,7 @@ export class CreatureRenderer {
       rig.headGroup.position.y += (targetHeadY - rig.headGroup.position.y) * poseLerp;
       rig.headGroup.position.z += (targetHeadZ - rig.headGroup.position.z) * poseLerp;
       // Gently close eyelids during natural sleep (fish have no eyelids and keep calm open eyes)
-      const eyeOpenFactor = isFish ? 1 : THREE.MathUtils.lerp(1, 0.14, sleep);
+      const eyeOpenFactor = isFish ? 1 : THREE.MathUtils.lerp(convEyeScale, 0.14, sleep);
       for (let e = 0; e < rig.eyes.length; e++) {
         const eye = rig.eyes[e];
         eye.obj.scale.y = eye.baseScale * eyeOpenFactor;
@@ -2751,32 +2998,70 @@ export class CreatureRenderer {
         const twitch = Math.pow(Math.max(0, Math.sin(t * 2.0 + seed * 5.3)), 10) * 0.22 * awakeEar;
         const bounce = c.def.locomotion === 'hop' ? Math.sin(phase) * 0.11 * move : 0;
         const droop = sleep * 0.2;
-        rig.leftEar.rotation.z = rig.baseLeftEarZ + twitch + bounce + droop;
-        rig.rightEar.rotation.z = rig.baseRightEarZ - twitch * 0.5 - bounce - droop;
+        const exprTilt = convEarTilt * awakeEar;
+        rig.leftEar.rotation.z = rig.baseLeftEarZ + twitch + bounce + droop + exprTilt;
+        rig.rightEar.rotation.z = rig.baseRightEarZ - twitch * 0.5 - bounce - droop - exprTilt;
       }
 
       // Expressive wagging / bobbing / swimming tails
       if (rig.tail) {
         if (isFish) {
-          const tailAmp = 0.35 + 0.65 * move;
-          rig.tail.rotation.y = Math.sin(phase * 2.5 + t * 1.2 + seed) * 0.44 * tailAmp;
+          const tailAmp =
+            convTailMode === 'angry_lash'
+              ? 1.15
+              : convTailMode === 'happy_wag'
+                ? 0.85
+                : 0.35 + 0.65 * move;
+          const tailFreq = convTailMode === 'angry_lash' ? 11.0 : 1.2;
+          rig.tail.rotation.y = Math.sin(phase * 2.5 + t * tailFreq + seed) * 0.44 * tailAmp;
           rig.tail.rotation.x = Math.sin(phase * 1.4 + seed) * 0.05 * tailAmp;
         } else if (isSwimmingInWater) {
           const tailAmp = 0.3 + 0.7 * move;
           rig.tail.rotation.y = Math.sin(phase * 1.9 + t + seed) * 0.36 * tailAmp;
           rig.tail.rotation.x = rig.baseTailX + Math.sin(phase * 1.9 + seed) * 0.1 * tailAmp;
         } else if (isSnake) {
-          rig.tail.rotation.y = Math.sin(phase * 1.7 + seed) * 0.38 * (0.2 + 0.8 * move);
+          const snakeAmp =
+            convTailMode === 'angry_lash' ? 0.65 : convTailMode === 'happy_wag' ? 0.45 : 0.2 + 0.8 * move;
+          const snakeFreq = convTailMode === 'angry_lash' ? 10.5 : 0;
+          rig.tail.rotation.y = Math.sin(phase * 1.7 + t * snakeFreq + seed) * 0.38 * snakeAmp;
           rig.tail.rotation.x = rig.baseTailX;
         } else if (c.species === 'cat') {
-          const awakeTailY = Math.sin(t * 1.8 + phase * 0.5 + seed) * 0.32;
-          const awakeTailX = rig.baseTailX + Math.sin(t * 1.3 + seed) * 0.06;
+          const awakeTailY =
+            convTailMode === 'angry_lash'
+              ? Math.sin(t * 13.0 + seed) * 0.68
+              : convTailMode === 'happy_wag'
+                ? Math.sin(t * 8.6 + seed) * 0.52
+                : convTailMode === 'lively'
+                  ? Math.sin(t * 4.2 + seed) * 0.38
+                  : Math.sin(t * 1.8 + phase * 0.5 + seed) * 0.32;
+          const awakeTailX =
+            convTailMode === 'angry_lash'
+              ? rig.baseTailX + 0.28
+              : convTailMode === 'happy_wag'
+                ? rig.baseTailX + 0.18
+                : rig.baseTailX + Math.sin(t * 1.3 + seed) * 0.06;
           const curlSide = seed > Math.PI ? 1 : -1;
           rig.tail.rotation.y = THREE.MathUtils.lerp(awakeTailY, curlSide * 0.92, sleep);
           rig.tail.rotation.x = THREE.MathUtils.lerp(awakeTailX, rig.baseTailX - 0.18, sleep);
         } else {
-          const awakeTailY = Math.sin(phase * 1.05 + t * 0.9 + seed) * (0.14 + 0.16 * move);
-          const awakeTailX = rig.baseTailX + Math.sin(phase * 1.6 + seed) * 0.09 * move;
+          const awakeTailY =
+            convTailMode === 'happy_wag'
+              ? Math.sin(t * 9.5 + seed) * 0.58
+              : convTailMode === 'angry_lash'
+                ? Math.sin(t * 13.0 + seed) * 0.66
+                : convTailMode === 'lively'
+                  ? Math.sin(t * 4.4 + seed) * 0.36
+                  : convTailMode === 'focused'
+                    ? Math.sin(t * 2.6 + seed) * 0.2
+                    : Math.sin(phase * 1.05 + t * 0.9 + seed) * (0.14 + 0.16 * move);
+          const awakeTailX =
+            convTailMode === 'angry_lash'
+              ? rig.baseTailX + 0.26
+              : convTailMode === 'happy_wag'
+                ? rig.baseTailX + 0.18
+                : convTailMode === 'focused'
+                  ? rig.baseTailX + 0.12
+                  : rig.baseTailX + Math.sin(phase * 1.6 + seed) * 0.09 * move;
           const curlSide = seed > Math.PI ? 1 : -1;
           rig.tail.rotation.y = THREE.MathUtils.lerp(awakeTailY, curlSide * 0.82, sleep);
           rig.tail.rotation.x = THREE.MathUtils.lerp(awakeTailX, rig.baseTailX - 0.16, sleep);

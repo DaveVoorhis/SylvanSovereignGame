@@ -1,4 +1,9 @@
 import { BUILDING_CATALOG } from '@simulation/settlements/BuildingCatalog';
+import {
+  firstName,
+  getConversationKindIcon,
+  getConversationKindLabel,
+} from '@simulation/society/DialogueCatalog';
 import type { WorldState } from '@simulation/WorldState';
 
 export interface CreaturePovBarCallbacks {
@@ -146,9 +151,35 @@ export class CreaturePovBar {
       ? ` · Sleeping inside ${BUILDING_CATALOG[insideBuilding.type].displayName}`
       : '';
 
+    // Live interaction style cue when the POV creature is conversing (keeps exact words mysterious)
+    let speechHtml = '';
+    const activeConv = world.communications.getConversationForCreature(c.id);
+    if (activeConv) {
+      const turn = activeConv.turns[activeConv.turnIndex];
+      const partnerId =
+        activeConv.participantAId === c.id ? activeConv.participantBId : activeConv.participantAId;
+      const partner = world.getCreature(partnerId);
+      const partnerName = partner ? firstName(partner.name) : 'a neighbor';
+      const kindIcon = getConversationKindIcon(activeConv.kind);
+      const kindLabel = getConversationKindLabel(activeConv.kind);
+      if (turn) {
+        const isSelf = turn.speakerId === c.id;
+        const actionCue =
+          activeConv.kind === 'greeting'
+            ? isSelf ? 'waving warmly' : 'smiling at their wave'
+            : activeConv.kind === 'argument'
+              ? isSelf ? 'arguing heatedly' : 'bristling in disagreement'
+              : activeConv.kind === 'info_exchange'
+                ? isSelf ? 'sharing quiet word' : 'listening closely'
+                : isSelf ? 'gesturing animatedly' : 'nodding along';
+        speechHtml = `<div class="pov-speech tone-${turn.tone}">${kindIcon} <strong>${kindLabel}</strong> with ${partnerName} · ${actionCue}</div>`;
+      }
+    }
+
     const nextHtml = `
       <div class="pov-name">${c.name} <small>(${idx + 1}/${aliveCount})</small></div>
       <div class="pov-meta">${c.def.displayName} ${c.role} · ${home?.name ?? 'Wanderer'}${shelterNote} · <em>“${c.thought}”</em></div>
+      ${speechHtml}
     `;
     if (nextHtml !== this.lastInfoHtml) {
       this.lastInfoHtml = nextHtml;

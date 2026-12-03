@@ -24,6 +24,7 @@ import {
   type SolidObstacle,
 } from '@simulation/terrain/ObstacleMap';
 import { getWeaponStats } from '@simulation/society/WarSystem';
+import { firstName } from '@simulation/society/DialogueCatalog';
 import type { WorldState } from '@simulation/WorldState';
 import { resolveLifeStage, type Creature } from './Creature';
 import { isInSpeciesSleepWindow } from './SpeciesCatalog';
@@ -213,6 +214,16 @@ export class CreatureAI {
   prepareStep(world: WorldState): void {
     this.rebuildCreatureGrid(world);
     this.creatureGridStep = world.elapsedSeconds;
+  }
+
+  /** Public wrapper over the step spatial hash for subsystems (e.g. CommunicationSystem). */
+  queryNearbyOutdoorCreatures(
+    self: Creature,
+    searchRadius: number,
+    world: WorldState,
+    out: Creature[],
+  ): void {
+    this.queryNearbyCreatures(self, self.x, self.z, searchRadius, world, out);
   }
 
   private rebuildCreatureGrid(world: WorldState): void {
@@ -531,6 +542,8 @@ export class CreatureAI {
       this.handleGathering(creature, world, dt);
     } else if (creature.activity === 'socialising') {
       this.handleSocialising(creature, world, dt);
+    } else if (creature.activity === 'conversing') {
+      this.handleConversing(creature, world, dt);
     } else if (creature.activity === 'praying') {
       this.handlePraying(creature, world, dt);
     } else if (creature.activity === 'resting') {
@@ -645,6 +658,15 @@ export class CreatureAI {
             if (creature.sleepPhase !== 'awake') {
               world.wakeCreatureFromShelter(creature, true, true);
             }
+            world.communications.endConversationForCreature(creature, world, false);
+            world.communications.noteThreatWarning(
+              creature,
+              other.x,
+              other.z,
+              sameSettlement ? 'village skirmish' : `hostile ${other.def.displayName}`,
+              world,
+              other.id,
+            );
             creature.activity = 'fighting';
             creature.targetCreatureId = other.id;
             creature.thought = sameSettlement
@@ -657,6 +679,15 @@ export class CreatureAI {
             if (creature.sleepPhase !== 'awake') {
               world.wakeCreatureFromShelter(creature, true, true);
             }
+            world.communications.endConversationForCreature(creature, world, false);
+            world.communications.noteThreatWarning(
+              creature,
+              other.x,
+              other.z,
+              sameSettlement ? 'village skirmish' : `hostile ${other.def.displayName}`,
+              world,
+              other.id,
+            );
             creature.activity = 'fleeing';
             creature.targetCreatureId = other.id;
             creature.thought = `Fleeing from ${other.name}!`;
@@ -789,7 +820,8 @@ export class CreatureAI {
     if (
       creature.activity === 'building' ||
       creature.activity === 'courting' ||
-      creature.activity === 'nesting'
+      creature.activity === 'nesting' ||
+      creature.activity === 'conversing'
     ) {
       return;
     }
@@ -1241,21 +1273,29 @@ export class CreatureAI {
         (!b.completed || b.disassembling) &&
         (creature.avoidTargetTimer <= 0 || b.id !== creature.avoidTargetId),
     );
+    const buildCallTip = creature.getFreshKnowledge('build_call', world.elapsedSeconds);
+    const tippedBuildSite =
+      buildCallTip?.buildingId
+        ? unfinishedList.find((b) => b.id === buildCallTip.buildingId)
+        : undefined;
     if (
       unfinishedList.length > 0 &&
-      (creature.role === 'builder' ||
+      (Boolean(tippedBuildSite) ||
+        creature.role === 'builder' ||
         (creature.role === 'artisan' && world.rng.chance(0.55)) ||
         world.rng.chance(0.42 * creature.def.buildSkill))
     ) {
       // Pick the nearest unfinished construction site so builders spread across active projects
-      let chosenSite = unfinishedList[0];
-      let bestScore = Infinity;
-      for (const site of unfinishedList) {
-        const d = Math.hypot(site.position.x - creature.x, site.position.z - creature.z);
-        const score = d - (site.disassembling ? 4.5 : 0);
-        if (score < bestScore) {
-          bestScore = score;
-          chosenSite = site;
+      let chosenSite = tippedBuildSite ?? unfinishedList[0];
+      if (!tippedBuildSite) {
+        let bestScore = Infinity;
+        for (const site of unfinishedList) {
+          const d = Math.hypot(site.position.x - creature.x, site.position.z - creature.z);
+          const score = d - (site.disassembling ? 4.5 : 0);
+          if (score < bestScore) {
+            bestScore = score;
+            chosenSite = site;
+          }
         }
       }
       creature.activity = 'building';
@@ -1284,13 +1324,24 @@ export class CreatureAI {
     }
 
     // 4. Trade caravan if merchant or trade-inclined and peaceful neighbor exists
+    const tradeTip = creature.getFreshKnowledge('trade_tip', world.elapsedSeconds);
+    const tradeChance = (tradeTip ? 0.3 : 0.18) * creature.def.tradeAffinity;
     if (
       creature.isAdult() &&
       !creature.def.strictlyAquatic &&
-      (creature.role === 'merchant' || world.rng.chance(0.18 * creature.def.tradeAffinity)) &&
+      (creature.role === 'merchant' ||
+        world.rng.chance(tradeChance)) &&
       world.settlements.length > 1
     ) {
-      const partner = world.economy.pickTradeDestination(home, world);
+      const tippedDest =
+        tradeTip?.settlementId && tradeTip.settlementId !== home.id
+          ? world.getSettlement(tradeTip.settlementId)
+          : undefined;
+      const validTippedDest =
+        tippedDest && world.diplomacy.getStance(home.id, tippedDest.id) !== 'war'
+          ? tippedDest
+          : null;
+      const partner = validTippedDest ?? world.economy.pickTradeDestination(home, world);
       if (partner) {
         const good = world.economy.pickExportGood(home);
         if (good) {
@@ -1490,15 +1541,33 @@ export class CreatureAI {
     }
 
     const avoidedResId = creature.avoidTargetTimer > 0 ? creature.avoidTargetId : null;
-    let node = creature.def.strictlyAquatic
-      ? undefined
-      : world.terrain.findNearestResourceAt(
+    // Prefer a rich resource grove shared by a fellow creature if still abundant and relevant
+    let node: ReturnType<typeof world.terrain.getResourceNode> | null = null;
+    let sharedResourceSource: string | undefined;
+    if (!creature.def.strictlyAquatic) {
+      const resTip = creature.getFreshKnowledge('rich_resource', world.elapsedSeconds);
+      if (resTip?.resourceId && resTip.resourceId !== avoidedResId) {
+        const tipNode = world.terrain.getResourceNode(resTip.resourceId);
+        if (
+          tipNode &&
+          tipNode.amount >= 2.0 &&
+          (desiredTypes.includes(tipNode.type) || creature.hunger < 65) &&
+          !this.isPointInAvoidZone(creature, tipNode.position.x, tipNode.position.z, 6.5)
+        ) {
+          node = tipNode;
+          sharedResourceSource = resTip.sourceCreatureName;
+        }
+      }
+      if (!node) {
+        node = world.terrain.findNearestResourceAt(
           creature.x,
           creature.z,
           desiredTypes,
           1.2,
           avoidedResId,
         );
+      }
+    }
     if (node && this.isPointInAvoidZone(creature, node.position.x, node.position.z, 6.5)) {
       node = world.terrain.findNearestResourceAt(creature.x, creature.z, desiredTypes, 1.2, node.id);
     }
@@ -1527,7 +1596,9 @@ export class CreatureAI {
       creature.targetX = node.position.x + world.rng.range(-1.4, 1.4);
       creature.targetZ = node.position.z + world.rng.range(-1.4, 1.4);
       creature.actionTimer = 18;
-      creature.thought = `Gathering ${node.type} for ${home.name}`;
+      creature.thought = sharedResourceSource
+        ? `Heading to the ${node.type} spot ${firstName(sharedResourceSource)} told me about`
+        : `Gathering ${node.type} for ${home.name}`;
       return;
     }
 
@@ -1616,6 +1687,9 @@ export class CreatureAI {
       const taken = Math.min(node.amount, rate);
       node.amount -= taken;
       creature.inventory[node.type] += taken;
+      if (node.amount >= 6.0) {
+        world.communications.noteRichResource(creature, node, world);
+      }
       if (creature.getTotalInventory() >= 5.5) {
         creature.activity = 'idle';
         creature.targetResourceId = null;
@@ -1710,6 +1784,16 @@ export class CreatureAI {
         }
       } else {
         creature.thought = `${getConstructionStageLabel(stage, bp.frameStyle)} for ${bp.displayName}`;
+        if (bld.progress < 72 && !creature.knowledge.some((k) => k.id === `build:${bld.id}`)) {
+          world.communications.noteBuildCall(
+            creature,
+            bld.id,
+            bp.displayName,
+            bld.position.x,
+            bld.position.z,
+            world,
+          );
+        }
         bld.progress = Math.min(100, bld.progress + work);
         if (bld.progress >= 100 && !bld.completed) {
           bld.completed = true;
@@ -1792,7 +1876,11 @@ export class CreatureAI {
 
     const dist = Math.hypot(dest.center.x - creature.x, dest.center.z - creature.z);
     if (dist < dest.radius + 2.5) {
+      const tradedGood = creature.tradeCarrying;
       world.economy.completeCaravanTrade(creature, home, dest, world);
+      if (tradedGood) {
+        world.communications.noteTradeTip(creature, dest, tradedGood, world);
+      }
       creature.activity = 'idle';
       creature.tradeDestinationSettlementId = null;
       creature.tradeCarrying = null;
@@ -1805,112 +1893,9 @@ export class CreatureAI {
     if (dist < 3.5) {
       creature.mood = Math.min(100, creature.mood + dt * 3.8);
 
-      // Interact with nearby creature
-      if (world.rng.chance(dt * 0.42)) {
-        this.queryNearbyCreatures(creature, creature.x, creature.z, 5.5, world, this.nearbyCreatures);
-        let nearby: Creature | undefined;
-        for (let i = 0; i < this.nearbyCreatures.length; i++) {
-          const other = this.nearbyCreatures[i];
-          const dx = other.x - creature.x;
-          const dz = other.z - creature.z;
-          if (dx * dx + dz * dz < 5.5 * 5.5) {
-            nearby = other;
-            break;
-          }
-        }
-        if (nearby) {
-          const sameFaction = nearby.settlementId === creature.settlementId;
-          const moralAlign = world.deity.getMoralAlignment(world);
-          const ecoStress = Math.min(
-            1.2,
-            world.climateHeat + world.miasmaIntensity + world.habitatScars.length * 0.25,
-          );
-          const compat = Math.max(
-            0.12,
-            Math.min(
-              0.96,
-              (creature.personality.friendliness + nearby.personality.friendliness) * 0.5 +
-                (sameFaction ? 0.2 : -0.05) +
-                moralAlign * 0.36 -
-                ecoStress * 0.16,
-            ),
-          );
-
-          if (world.rng.chance(compat)) {
-            const gain = moralAlign > 0.25 ? 14 : 10;
-            const score = creature.adjustRelationship(nearby.id, gain);
-            nearby.adjustRelationship(creature.id, gain);
-            if (moralAlign > 0.25 && nearby.hunger > 45) {
-              nearby.hunger = Math.max(10, nearby.hunger - 22);
-              nearby.mood = Math.min(100, nearby.mood + 10);
-              creature.mood = Math.min(100, creature.mood + 8);
-              creature.thought = `Sharing warm berries in fellowship with ${nearby.name}`;
-              nearby.thought = `Grateful for ${creature.name}'s shared harvest`;
-            } else {
-              creature.thought =
-                moralAlign > 0.3
-                  ? `Cooperating joyfully with ${nearby.name}`
-                  : `Laughing with ${nearby.name}`;
-            }
-            world.emitCreatureInteraction({
-              kind: 'greet',
-              species: creature.species,
-              partnerSpecies: nearby.species,
-              position: { x: creature.x, y: creature.y, z: creature.z },
-              lifeStage: creature.lifeStage,
-              intensity: 0.8,
-            });
-            // Same-species unbonded adults who grow fond of one another can pair off naturally!
-            if (
-              sameFaction &&
-              score >= 22 &&
-              creature.lifeStage === 'adult' &&
-              nearby.lifeStage === 'adult' &&
-              creature.species === nearby.species &&
-              !creature.isCloseKinOf(nearby) &&
-              world.rng.chance(0.45)
-            ) {
-              const home = world.getSettlement(creature.settlementId);
-              world.pairCreatures(creature, nearby, home?.name);
-            }
-            if (score >= 45 && score - gain < 45) {
-              world.chronicle.record(
-                world.day,
-                world.season,
-                'social',
-                'Woodland Friendship',
-                `${creature.name} (${creature.def.displayName}) and ${nearby.name} (${nearby.def.displayName}) became fast friends.`,
-                creature.position2D,
-              );
-            }
-          } else {
-            const drop = moralAlign < -0.25 ? 20 : 14;
-            const score = creature.adjustRelationship(nearby.id, -drop);
-            nearby.adjustRelationship(creature.id, -drop);
-            creature.thought =
-              moralAlign < -0.25
-                ? `Feuding with ${nearby.name} over scarce woodland stores`
-                : `Arguing with ${nearby.name} over acorns`;
-            world.emitCreatureInteraction({
-              kind: 'argue',
-              species: creature.species,
-              partnerSpecies: nearby.species,
-              position: { x: creature.x, y: creature.y, z: creature.z },
-              lifeStage: creature.lifeStage,
-              intensity: 0.85,
-            });
-            if (score <= -45 && score + drop > -45) {
-              world.chronicle.record(
-                world.day,
-                world.season,
-                'social',
-                'Bitter Rivalry',
-                `A heated quarrel sparked a rivalry between ${creature.name} and ${nearby.name}.`,
-                creature.position2D,
-              );
-            }
-          }
-        }
+      // Once settled near the hangout spot, strike up a real multi-turn conversation with a nearby creature
+      if (dist < 1.2 && world.communications.trySocialisingChat(creature, world, dt)) {
+        return;
       }
     }
 
@@ -1919,6 +1904,59 @@ export class CreatureAI {
     }
   }
 
+  private handleConversing(creature: Creature, world: WorldState, dt: number): void {
+    const conv = world.communications.getConversationById(creature.activeConversationId);
+    if (!conv) {
+      world.communications.endConversationForCreature(creature, world, true);
+      return;
+    }
+    const partnerId =
+      conv.participantAId === creature.id ? conv.participantBId : conv.participantAId;
+    const partner = world.getCreature(partnerId);
+    if (!partner || !partner.alive || partner.insideBuildingId !== null) {
+      world.communications.endConversationForCreature(creature, world, true);
+      return;
+    }
+
+    const dx = partner.x - creature.x;
+    const dz = partner.z - creature.z;
+    const dist = Math.hypot(dx, dz);
+    const baseComfortMin = Math.max(
+      1.05,
+      getCreaturePersonalRadius(creature) + getCreaturePersonalRadius(partner) + 0.38,
+    );
+    const comfortMin = conv.kind === 'argument' ? baseComfortMin * 0.9 : baseComfortMin;
+    const comfortMax = comfortMin + 0.85;
+
+    if (dist > comfortMax && dist > 0.05) {
+      const standDist = comfortMin + 0.25;
+      const desiredX = partner.x - (dx / dist) * standDist;
+      const desiredZ = partner.z - (dz / dist) * standDist;
+      if (
+        creature.def.strictlyAquatic &&
+        (!world.terrain.isSwimmable(desiredX, desiredZ) ||
+          world.terrain.getHeightAt(desiredX, desiredZ) >= world.terrain.waterLevel - 0.42)
+      ) {
+        creature.targetX = creature.x;
+        creature.targetZ = creature.z;
+      } else {
+        creature.targetX = desiredX;
+        creature.targetZ = desiredZ;
+      }
+    } else {
+      // Stand face-to-face at comfortable speaking distance and smoothly orient toward partner
+      creature.targetX = creature.x;
+      creature.targetZ = creature.z;
+      if (dist > 0.05) {
+        const faceAngle = Math.atan2(dx, dz);
+        this.turnCreatureToward(creature, faceAngle, dt, 1.05);
+      }
+    }
+
+    if (conv.kind === 'greeting' || conv.kind === 'discussion' || conv.kind === 'info_exchange') {
+      creature.mood = Math.min(100, creature.mood + dt * 1.4);
+    }
+  }
   /** Chooses safe, lively village play & parent-following behaviors for litters of young & juveniles. */
   private chooseYoungActivity(
     creature: Creature,
@@ -2320,7 +2358,11 @@ export class CreatureAI {
         creature.sleepPhase = 'sleeping_indoors';
         creature.x = found.building.position.x;
         creature.z = found.building.position.z;
-        creature.y = getBuildingDoorFloorY(found.building, found.settlement.adaptation);
+        if (creature.def.strictlyAquatic) {
+          this.updateCreatureElevation(creature, world);
+        } else {
+          creature.y = getBuildingDoorFloorY(found.building, found.settlement.adaptation);
+        }
         creature.flightAltitude = 0;
         creature.currentSpeed = 0;
         creature.moveIntensity = 0;
@@ -3252,7 +3294,8 @@ export class CreatureAI {
       creature.activity === 'playing_sport' ||
       creature.activity === 'playing' ||
       creature.activity === 'nesting' ||
-      creature.activity === 'courting'
+      creature.activity === 'courting' ||
+      creature.activity === 'conversing'
     ) {
       creature.resetLoopTrail();
       return false;
@@ -3935,6 +3978,7 @@ export class CreatureAI {
         speedMult = 0.62;
       } else if (
         creature.activity === 'socialising' ||
+        creature.activity === 'conversing' ||
         creature.activity === 'praying' ||
         creature.activity === 'courting' ||
         creature.activity === 'nesting'
@@ -4206,6 +4250,7 @@ export class CreatureAI {
 
         const creatureLookahead = Math.min(lookahead, 3.0);
         let activeCrCount = 0;
+        let hasOncomingCreature = false;
         for (let i = 0; i < this.nearbyCreatures.length; i++) {
           const other = this.nearbyCreatures[i];
           if (creature.activity === 'fighting' && other.id === creature.targetCreatureId) continue;
@@ -4215,6 +4260,14 @@ export class CreatureAI {
           const dSq = toOtherX * toOtherX + toOtherZ * toOtherZ;
           const maxReach = creatureLookahead + pairR + 0.6;
           if (dSq > maxReach * maxReach) continue;
+          if (
+            !hasOncomingCreature &&
+            other.currentSpeed > 0.2 &&
+            toOtherX * baseDirX + toOtherZ * baseDirZ > 0 &&
+            Math.sin(other.heading) * baseDirX + Math.cos(other.heading) * baseDirZ < -0.35
+          ) {
+            hasOncomingCreature = true;
+          }
           this.activeCrX[activeCrCount] = other.x;
           this.activeCrZ[activeCrCount] = other.z;
           this.activeCrToX[activeCrCount] = toOtherX;
@@ -4249,10 +4302,11 @@ export class CreatureAI {
           const nearProbeZ = creature.z + cz * probeStep;
 
           // Goal progress + heading momentum + committed wall-following consistency
+          const rightHandBias = hasOncomingCreature && offset > 0.15 ? 0.32 : offset > 0 ? 0.04 : 0;
           let score =
             (cx * baseDirX + cz * baseDirZ) * 1.12 +
             (cx * prevDirX + cz * prevDirZ) * 0.82 +
-            (offset > 0 ? 0.04 : 0);
+            rightHandBias;
 
           if (creature.detourSign !== 0 && creature.detourTimer > 0) {
             if (offset * creature.detourSign > 0) {

@@ -706,6 +706,9 @@ export class FestivalSystem {
     if (creature.insideBuildingId !== null || creature.sleepPhase !== 'awake') {
       world.wakeCreatureFromShelter(creature, true, false);
     }
+    if (creature.activeConversationId) {
+      world.communications.endConversationForCreature(creature, world, false);
+    }
     creature.activity = 'celebrating';
     creature.activeCelebrationId = celebration.id;
     creature.celebrationHostSettlementId = venueSettlement.id;

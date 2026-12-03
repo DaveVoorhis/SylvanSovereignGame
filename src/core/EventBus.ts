@@ -2,6 +2,7 @@ import type {
   ChronicleEntry,
   CombatSparkVisual,
   CreatureInteractionEvent,
+  CreatureSpeechEvent,
   DivineEffectVisual,
   SelectionTarget,
 } from './Types';
@@ -11,6 +12,7 @@ export interface EngineEventMap {
   'divine:effect': DivineEffectVisual;
   'combat:spark': CombatSparkVisual;
   'creature:interaction': CreatureInteractionEvent;
+  'creature:speech': CreatureSpeechEvent;
   'selection:changed': SelectionTarget;
   'world:reset': { seed: number };
 }

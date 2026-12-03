@@ -2413,4 +2413,201 @@ describe('RealmOverviewLogic', () => {
       }
     }
   });
+
+  it('renders mysterious style-based conversation state, Whispered Tips, and partner links in InspectorPanel & CreaturePovBar without leaking verbatim dialogue', () => {
+    type FakeDomNode = {
+      tagName: string;
+      type: string;
+      title: string;
+      textContent: string;
+      innerHTML: string;
+      className: string;
+      dataset: Record<string, string>;
+      style: Record<string, string>;
+      children: FakeDomNode[];
+      classList: {
+        add: (...tokens: string[]) => void;
+        remove: (...tokens: string[]) => void;
+        toggle: (token: string, force?: boolean) => boolean;
+        contains: (token: string) => boolean;
+      };
+      setAttribute: (name: string, value: string) => void;
+      append: (...nodes: FakeDomNode[]) => void;
+      appendChild: (node: FakeDomNode) => FakeDomNode;
+      addEventListener: (
+        event: string,
+        fn: (ev: { target?: unknown; stopPropagation?: () => void }) => void,
+      ) => void;
+      click: (ev?: { target?: unknown; stopPropagation?: () => void }) => void;
+    };
+
+    const makeNode = (tagName: string): FakeDomNode => {
+      const classes = new Set<string>();
+      const listeners = new Map<
+        string,
+        Array<(ev: { target?: unknown; stopPropagation?: () => void }) => void>
+      >();
+      return {
+        tagName,
+        type: '',
+        title: '',
+        textContent: '',
+        innerHTML: '',
+        get className() {
+          return Array.from(classes).join(' ');
+        },
+        set className(val: string) {
+          classes.clear();
+          for (const tok of val.split(/\s+/).filter(Boolean)) classes.add(tok);
+        },
+        dataset: {},
+        style: {},
+        children: [],
+        classList: {
+          add(...tokens: string[]) {
+            for (const t of tokens) classes.add(t);
+          },
+          remove(...tokens: string[]) {
+            for (const t of tokens) classes.delete(t);
+          },
+          toggle(token: string, force?: boolean) {
+            const next = force !== undefined ? force : !classes.has(token);
+            if (next) classes.add(token);
+            else classes.delete(token);
+            return next;
+          },
+          contains(token: string) {
+            return classes.has(token);
+          },
+        },
+        setAttribute() {},
+        append(...nodes: FakeDomNode[]) {
+          this.children.push(...nodes);
+        },
+        appendChild(child: FakeDomNode) {
+          this.children.push(child);
+          return child;
+        },
+        addEventListener(event, fn) {
+          const arr = listeners.get(event) ?? [];
+          arr.push(fn);
+          listeners.set(event, arr);
+        },
+        click(ev = {}) {
+          for (const fn of listeners.get('click') ?? []) {
+            fn({ stopPropagation: () => {}, ...ev });
+          }
+        },
+      };
+    };
+
+    const prevDocument = (globalThis as { document?: unknown }).document;
+    (globalThis as { document?: unknown }).document = {
+      createElement: (tag: string) => makeNode(tag),
+    };
+
+    try {
+      const world = new WorldState(new EventBus(), {
+        seed: 551122,
+        initialSettlements: 1,
+        initialWaterwaySettlements: 0,
+        initialCreaturesPerSettlement: 8,
+        deityDecisionIntervalSec: 999,
+      });
+      const home = world.settlements[0];
+      const creatures = world.creatures.filter((c) => c.alive);
+      expect(creatures.length).toBeGreaterThanOrEqual(2);
+      const a = creatures[0];
+      const b = creatures[1];
+      for (const c of [a, b]) {
+        c.sleepPhase = 'awake';
+        c.sleepDebt = 0;
+        c.energy = 95;
+        c.activity = 'idle';
+        c.activeConversationId = null;
+        c.conversationCooldown = 0;
+        c.insideBuildingId = null;
+        c.y = home.groundY;
+      }
+      a.x = home.center.x + 1;
+      a.z = home.center.z + 1;
+      b.x = home.center.x + 2.2;
+      b.z = home.center.z + 1;
+      const richNode = world.terrain.resourceNodes.find((n) => n.amount >= 6)!;
+      world.communications.noteRichResource(a, richNode, world);
+      a.recordConversationMemory({
+        partnerId: b.id,
+        partnerName: b.name,
+        partnerSpecies: b.species,
+        kind: 'greeting',
+        summary: 'Morning greeting by the hearth',
+        day: world.day,
+      });
+      const conv = world.communications.tryStartConversation(a, b, world, {
+        preferredKind: 'info_exchange',
+        ignoreCooldowns: true,
+        ignoreCaps: true,
+      });
+      expect(conv).not.toBeNull();
+
+      // InspectorPanel displays live conversation style cue, clickable partner link, Whispered Tips, and recent talks without spoiling exact dialogue
+      const inspectorClicks: string[] = [];
+      const inspector = new InspectorPanel({
+        onClose: () => {},
+        onFollowCreature: () => {},
+        onEnterCreaturePov: () => {},
+        onExitCreaturePov: () => {},
+        onFocusSettlement: () => {},
+        onFocusPosition: () => {},
+        onInspectCreature: (id) => inspectorClicks.push(id),
+      });
+      inspector.update({ kind: 'creature', id: a.id }, world, false, null);
+      const inspectorContent = (inspector.element as unknown as FakeDomNode).children[0];
+      expect(inspectorContent.innerHTML).toContain('inspector-conv-card');
+      expect(inspectorContent.innerHTML).toContain('data-action="inspect-partner"');
+      expect(inspectorContent.innerHTML).toContain('inspector-knowledge-list');
+      expect(inspectorContent.innerHTML).toContain('inspector-conv-history');
+      expect(inspectorContent.innerHTML).toContain('Whispered Tips');
+      expect(inspectorContent.innerHTML).toContain('Holds a foraging tip');
+      expect(inspectorContent.innerHTML).toContain('leans in, gesturing quietly');
+      expect(inspectorContent.innerHTML).toContain(`Day ${world.day}`);
+      expect(inspectorContent.innerHTML).not.toContain('inspector-conv-turns');
+      expect(inspectorContent.innerHTML).not.toContain(conv!.turns[0].text);
+      expect(inspectorContent.innerHTML).not.toContain('Morning greeting by the hearth');
+
+      // Clicking the partner link switches inspection to partner creature b
+      inspectorContent.click({
+        target: {
+          closest: (sel: string) =>
+            sel === '[data-action]'
+              ? { dataset: { action: 'inspect-partner', creatureId: b.id } }
+              : null,
+        },
+      });
+      expect(inspectorClicks).toEqual([b.id]);
+
+      // CreaturePovBar renders live .pov-speech style cue without leaking verbatim dialogue text
+      const povBar = new CreaturePovBar({
+        onPrevCreature: () => {},
+        onNextCreature: () => {},
+        onRandomCreature: () => {},
+        onFollowCreature: () => {},
+        onExitPov: () => {},
+      });
+      povBar.update(world, a.id);
+      const povRoot = povBar.element as unknown as FakeDomNode;
+      const mainRow = povRoot.children[0];
+      const leftRow = mainRow.children[0];
+      const infoEl = leftRow.children[1];
+      expect(infoEl.innerHTML).toContain('pov-speech');
+      expect(infoEl.innerHTML).toContain('sharing quiet word');
+      expect(infoEl.innerHTML).not.toContain(conv!.turns[0].text);
+    } finally {
+      if (prevDocument === undefined) {
+        delete (globalThis as { document?: unknown }).document;
+      } else {
+        (globalThis as { document?: unknown }).document = prevDocument;
+      }
+    }
+  });
 });

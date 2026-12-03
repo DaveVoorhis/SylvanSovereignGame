@@ -559,6 +559,9 @@ export class WarSystem {
       if (soldier.insideBuildingId !== null || soldier.sleepPhase !== 'awake') {
         world.wakeCreatureFromShelter(soldier, true, true);
       }
+      if (soldier.activeConversationId) {
+        world.communications.endConversationForCreature(soldier, world, false);
+      }
       const weapon = this.assignWeapon(soldier, archerCount < maxArchers, world);
       if (weapon === 'bow') archerCount++;
 
@@ -643,6 +646,9 @@ export class WarSystem {
       for (let i = 0; i < ids.length; i++) {
         const c = world.getCreature(ids[i]);
         if (!c || !c.alive || c.activeWarId !== war.id) continue;
+        if (c.activeConversationId) {
+          world.communications.endConversationForCreature(c, world, false);
+        }
         c.activity = 'marching';
         const slot = this.getArmyTargetSlotPosition(war, c, 'front');
         c.targetX = slot.x;
@@ -672,6 +678,9 @@ export class WarSystem {
       for (let i = 0; i < ids.length; i++) {
         const c = world.getCreature(ids[i]);
         if (!c || !c.alive || c.activeWarId !== war.id) continue;
+        if (c.activeConversationId) {
+          world.communications.endConversationForCreature(c, world, false);
+        }
         c.activity = 'fighting';
         c.actionTimer = 45;
         const foe = this.pickBattleOpponent(c, war, world);

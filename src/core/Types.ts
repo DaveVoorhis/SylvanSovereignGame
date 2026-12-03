@@ -98,6 +98,7 @@ export type CreatureActivity =
   | 'emigrating'
   | 'trading'
   | 'socialising'
+  | 'conversing'
   | 'courting'
   | 'nesting'
   | 'playing'
@@ -108,6 +109,89 @@ export type CreatureActivity =
   | 'fleeing'
   | 'resting'
   | 'praying';
+
+export type ConversationKind = 'greeting' | 'discussion' | 'argument' | 'info_exchange';
+
+export type DialogueTone = 'warm' | 'curious' | 'excited' | 'stern' | 'angry' | 'helpful';
+
+export type KnowledgeKind =
+  | 'rich_resource'
+  | 'threat_warning'
+  | 'trade_tip'
+  | 'build_call'
+  | 'event_news';
+
+export interface CreatureKnowledgeItem {
+  readonly id: string;
+  readonly kind: KnowledgeKind;
+  readonly label: string;
+  readonly x: number;
+  readonly z: number;
+  readonly learnedAt: number;
+  readonly expiresAt: number;
+  readonly resourceType?: ResourceType;
+  readonly resourceId?: string;
+  readonly settlementId?: string;
+  readonly settlementName?: string;
+  readonly buildingId?: string;
+  readonly buildingName?: string;
+  readonly eventKind?: 'festival' | 'sport' | 'weather' | 'deity' | 'social';
+  readonly sourceCreatureId?: string;
+  readonly sourceCreatureName?: string;
+}
+
+export interface DialogueTurn {
+  readonly speakerId: string;
+  readonly listenerId: string;
+  readonly text: string;
+  readonly tone: DialogueTone;
+  readonly icon: string;
+}
+
+export interface ActiveConversation {
+  readonly id: string;
+  readonly kind: ConversationKind;
+  readonly participantAId: string;
+  readonly participantBId: string;
+  readonly startedAt: number;
+  readonly center: Vec2;
+  readonly turns: readonly DialogueTurn[];
+  turnIndex: number;
+  turnElapsed: number;
+  turnDuration: number;
+  resolved: boolean;
+  readonly topicSummary: string;
+  readonly sharedKnowledge?: CreatureKnowledgeItem;
+  readonly sharedKnowledgeSummary?: string;
+  readonly knowledgeTransferDir?: 'a_to_b' | 'b_to_a' | 'mutual';
+  readonly willEscalate?: boolean;
+}
+
+export interface CreatureConversationMemory {
+  readonly partnerId: string;
+  readonly partnerName: string;
+  readonly partnerSpecies: SpeciesId;
+  readonly kind: ConversationKind;
+  readonly summary: string;
+  readonly day: number;
+  readonly infoShared?: string;
+}
+
+export interface CreatureSpeechEvent {
+  readonly conversationId: string;
+  readonly kind: ConversationKind;
+  readonly speakerId: string;
+  readonly speakerName: string;
+  readonly speakerSpecies: SpeciesId;
+  readonly listenerId: string;
+  readonly listenerName: string;
+  readonly listenerSpecies: SpeciesId;
+  readonly text: string;
+  readonly tone: DialogueTone;
+  readonly icon: string;
+  readonly position: Vec3;
+  readonly lifeStage: LifeStage;
+}
 
 export type SportDiscipline = 'acorn_ball' | 'river_regatta' | 'footrace';
 export type SportTeam = 'home' | 'away' | 'spectator';
@@ -375,6 +459,8 @@ export interface CombatSparkVisual {
 
 export type CreatureInteractionKind =
   | 'greet'
+  | 'discuss'
+  | 'inform'
   | 'argue'
   | 'court'
   | 'play'

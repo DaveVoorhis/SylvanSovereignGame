@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_WORLD_CONFIG } from '@core/Config';
 import { EventBus } from '@core/EventBus';
 import { generateRandomSeed } from '@core/SeededRandom';
-import type { ConstructionStage } from '@core/Types';
+import type { ConstructionStage, ConversationKind, CreatureSpeechEvent } from '@core/Types';
 import {
   getCreatureObstacleRadius,
   getCreaturePersonalRadius,
@@ -47,6 +47,7 @@ import {
   evaluateMushroomVisualState,
   resolveMushroomStage,
 } from '@simulation/terrain/MushroomSystem';
+import { firstName } from '@simulation/society/DialogueCatalog';
 import { TerrainMap } from '@simulation/terrain/TerrainMap';
 import { WorldState } from '@simulation/WorldState';
 import {
@@ -757,10 +758,16 @@ describe('Forest Procedural God Game — Headless Simulation', () => {
     expect(midDeckY!).toBeGreaterThan(world.terrain.waterLevel + 0.5);
 
     // Direct a ground creature from the start abutment to the opposite bank across the completed bridge
-    const walker = world.creatures.find((c) => c.alive && !c.def.aerial);
+    const walker = world.creatures.find((c) => c.alive && !c.def.aerial && !c.def.strictlyAquatic);
     expect(walker).toBeDefined();
     if (!walker) return;
 
+    world.communications.endConversationForCreature(walker, world);
+    walker.insideBuildingId = null;
+    walker.sleepPhase = 'awake';
+    walker.sleepDebt = 0;
+    walker.energy = 95;
+    walker.activeSportId = null;
     walker.x = bridge.startX;
     walker.z = bridge.startZ;
     walker.activity = 'socialising';
@@ -3729,5 +3736,356 @@ describe('Forest Procedural God Game — Headless Simulation', () => {
 
     expect(plusChecked).toBeGreaterThanOrEqual(4);
     expect(minusChecked).toBeGreaterThanOrEqual(4);
+  });
+
+  it('enables creatures to spontaneously meet, greet, discuss, argue, and exchange information with multi-turn dialogue', () => {
+    const bus = new EventBus();
+    const speechEvents: CreatureSpeechEvent[] = [];
+    bus.on('creature:speech', (ev) => speechEvents.push(ev));
+
+    const world = new WorldState(bus, {
+      seed: 808123,
+      initialSettlements: 2,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 12,
+      deityDecisionIntervalSec: 999,
+    });
+
+    // Step 110 seconds of bustling village life so spontaneous encounters & socialising chats unfold naturally
+    for (let i = 0; i < 1100; i++) {
+      world.step(0.1);
+    }
+
+    expect(speechEvents.length).toBeGreaterThanOrEqual(12);
+    const observedKinds = new Set<ConversationKind>();
+    for (const ev of speechEvents) {
+      expect(ev.text.trim().length).toBeGreaterThan(3);
+      expect(ev.icon.length).toBeGreaterThan(0);
+      expect(ev.speakerId).not.toBe(ev.listenerId);
+      observedKinds.add(ev.kind);
+    }
+    // At least greetings and substantive chats (discussions / info exchanges) should emerge organically
+    expect(observedKinds.size).toBeGreaterThanOrEqual(2);
+
+    const totalConvos =
+      world.communications.totalGreetings +
+      world.communications.totalDiscussions +
+      world.communications.totalArguments +
+      world.communications.totalInfoExchanges;
+    expect(totalConvos).toBeGreaterThanOrEqual(6);
+
+    const creaturesWithMemories = world.creatures.filter((c) => c.recentConversations.length > 0);
+    expect(creaturesWithMemories.length).toBeGreaterThanOrEqual(4);
+
+    // Advance 30 more seconds and verify every active conversation stays healthy (no creature stuck conversing forever)
+    for (let i = 0; i < 300; i++) {
+      world.step(0.1);
+    }
+    for (const c of world.creatures) {
+      if (c.activity === 'conversing') {
+        expect(c.activeConversationId).not.toBeNull();
+        const conv = world.communications.getConversationById(c.activeConversationId);
+        expect(conv).toBeDefined();
+        expect(world.elapsedSeconds - conv!.startedAt).toBeLessThanOrEqual(25);
+      } else {
+        expect(c.activeConversationId).toBeNull();
+      }
+    }
+  });
+
+  it('exchanges actionable knowledge (resources, threat warnings, build calls, trade tips) that changes creature behavior', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 909456,
+      initialSettlements: 2,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 8,
+      deityDecisionIntervalSec: 999,
+    });
+    const [home, neighbor] = world.settlements;
+    const placePair = (
+      a: ReturnType<WorldState['spawnCreature']>,
+      b: ReturnType<WorldState['spawnCreature']>,
+    ) => {
+      for (const c of [a, b]) {
+        c.insideBuildingId = null;
+        c.sleepPhase = 'awake';
+        c.sleepDebt = 0;
+        c.energy = 95;
+        c.hunger = 18;
+        c.activity = 'idle';
+        c.activeConversationId = null;
+        c.activeSportId = null;
+        c.activeCelebrationId = null;
+        c.conversationCooldown = 0;
+        c.flightAltitude = 0;
+        c.knowledge.length = 0;
+      }
+      a.x = home.center.x + 1.2;
+      a.z = home.center.z + 1.2;
+      a.y = world.terrain.getRenderedSurfaceHeightAt(a.x, a.z);
+      b.x = home.center.x + 2.6;
+      b.z = home.center.z + 1.2;
+      b.y = world.terrain.getRenderedSurfaceHeightAt(b.x, b.z);
+    };
+    const finishConv = (convId: string) => {
+      for (let i = 0; i < 240; i++) {
+        if (!world.communications.getConversationById(convId)) break;
+        world.step(0.1);
+      }
+      expect(world.communications.getConversationById(convId)).toBeUndefined();
+    };
+
+    // 1. Rich resource tip -> listener targets that exact resource node with attributed thought
+    const scout = world.spawnCreature(home, 'fox', 'forager', { ageDays: 4 });
+    const listener = world.spawnCreature(home, 'rabbit', 'forager', { ageDays: 4 });
+    placePair(scout, listener);
+    const richNode = world.terrain.resourceNodes.find(
+      (n) => (n.type === 'berries' || n.type === 'acorns' || n.type === 'timber') && n.amount >= 6,
+    )!;
+    expect(richNode).toBeDefined();
+    world.communications.noteRichResource(scout, richNode, world);
+    const resConv = world.communications.tryStartConversation(scout, listener, world, {
+      preferredKind: 'info_exchange',
+      ignoreCooldowns: true,
+      ignoreCaps: true,
+    });
+    expect(resConv).not.toBeNull();
+    expect(resConv!.kind).toBe('info_exchange');
+    finishConv(resConv!.id);
+    expect(listener.getFreshKnowledge('rich_resource', world.elapsedSeconds)?.resourceId).toBe(richNode.id);
+
+    // Trigger next foraging choice on listener -> should head to the shared rich node
+    world.sports.activeMatches.length = 0;
+    // Mark village buildings & bridges complete so forager chooses resource gathering
+    for (const b of home.buildings) b.completed = true;
+    for (const br of world.bridges) br.completed = true;
+    listener.mood = 85;
+    for (let attempt = 0; attempt < 16; attempt++) {
+      listener.activity = 'idle';
+      listener.actionTimer = 0;
+      listener.hunger = 52;
+      listener.energy = 95;
+      listener.sleepDebt = 0;
+      listener.targetX = listener.x;
+      listener.targetZ = listener.z;
+      world.step(0.05);
+      const chosenActivity: string = listener.activity;
+      if (chosenActivity === 'foraging' || chosenActivity === 'gathering_timber') break;
+    }
+    expect(['foraging', 'gathering_timber']).toContain(listener.activity);
+    expect(listener.targetResourceId).toBe(richNode.id);
+    expect(listener.thought).toContain(firstName(scout.name));
+
+    // 2. Threat warning -> sets avoidZone on non-guard, redirects patrol target on guard
+    const warner = world.spawnCreature(home, 'owl', 'forager', { ageDays: 5 });
+    const civilian = world.spawnCreature(home, 'squirrel', 'forager', { ageDays: 5 });
+    const guard = world.spawnCreature(home, 'wolf', 'guard', { ageDays: 5 });
+    const threatX = home.center.x + 18;
+    const threatZ = home.center.z - 14;
+    placePair(warner, civilian);
+    world.communications.noteThreatWarning(warner, threatX, threatZ, 'prowling raiders', world, 'test_raid');
+    const civConv = world.communications.tryStartConversation(warner, civilian, world, {
+      preferredKind: 'info_exchange',
+      ignoreCooldowns: true,
+      ignoreCaps: true,
+    });
+    expect(civConv).not.toBeNull();
+    finishConv(civConv!.id);
+    expect(civilian.avoidZoneTimer).toBeGreaterThan(10);
+    expect(civilian.avoidZoneX).toBeCloseTo(threatX, 4);
+    expect(civilian.avoidZoneZ).toBeCloseTo(threatZ, 4);
+
+    placePair(warner, guard);
+    world.communications.noteThreatWarning(warner, threatX, threatZ, 'prowling raiders', world, 'test_raid_2');
+    const guardConv = world.communications.tryStartConversation(warner, guard, world, {
+      preferredKind: 'info_exchange',
+      ignoreCooldowns: true,
+      ignoreCaps: true,
+    });
+    expect(guardConv).not.toBeNull();
+    finishConv(guardConv!.id);
+    expect(guard.getFreshKnowledge('threat_warning', world.elapsedSeconds)).toBeDefined();
+    expect(Math.hypot(guard.targetX - threatX, guard.targetZ - threatZ)).toBeLessThan(8);
+
+    // 3. Build call -> guides villager directly to the unfinished construction site
+    const foreman = world.spawnCreature(home, 'beaver', 'builder', { ageDays: 5 });
+    const helper = world.spawnCreature(home, 'badger', 'forager', { ageDays: 5 });
+    const unfinishedSite = home.buildings[0];
+    unfinishedSite.completed = false;
+    unfinishedSite.progress = 20;
+    placePair(foreman, helper);
+    world.communications.noteBuildCall(
+      foreman,
+      unfinishedSite.id,
+      BUILDING_CATALOG[unfinishedSite.type].displayName,
+      unfinishedSite.position.x,
+      unfinishedSite.position.z,
+      world,
+    );
+    const buildConv = world.communications.tryStartConversation(foreman, helper, world, {
+      preferredKind: 'info_exchange',
+      ignoreCooldowns: true,
+      ignoreCaps: true,
+    });
+    expect(buildConv).not.toBeNull();
+    finishConv(buildConv!.id);
+    world.sports.activeMatches.length = 0;
+    helper.activity = 'idle';
+    helper.actionTimer = 0;
+    helper.targetX = helper.x;
+    helper.targetZ = helper.z;
+    world.step(0.05);
+    expect(helper.activity).toBe('building');
+    expect(helper.targetBuildingId).toBe(unfinishedSite.id);
+    unfinishedSite.completed = true;
+
+    // 4. Trade tip -> directs merchant caravan to the tipped destination settlement
+    const gossip = world.spawnCreature(home, 'raccoon', 'forager', { ageDays: 5 });
+    const merchant = world.spawnCreature(home, 'fox', 'merchant', { ageDays: 5 });
+    home.stockpile.berries = 20;
+    home.stockpile.crafts = 10;
+    placePair(gossip, merchant);
+    world.communications.noteTradeTip(gossip, neighbor, 'berries', world);
+    const tradeConv = world.communications.tryStartConversation(gossip, merchant, world, {
+      preferredKind: 'info_exchange',
+      ignoreCooldowns: true,
+      ignoreCaps: true,
+    });
+    expect(tradeConv).not.toBeNull();
+    finishConv(tradeConv!.id);
+    world.sports.activeMatches.length = 0;
+    for (const b of home.buildings) b.completed = true;
+    for (const br of world.bridges) br.completed = true;
+    merchant.activity = 'idle';
+    merchant.actionTimer = 0;
+    merchant.targetX = merchant.x;
+    merchant.targetZ = merchant.z;
+    world.step(0.05);
+    expect(merchant.activity).toBe('trading');
+    expect(merchant.tradeDestinationSettlementId).toBe(neighbor.id);
+  });
+
+  it('updates relationships on greetings/arguments and cleanly releases partners when conversations are interrupted', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 717273,
+      initialSettlements: 2,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 6,
+      deityDecisionIntervalSec: 999,
+    });
+    const [home, neighbor] = world.settlements;
+    const a = world.spawnCreature(home, 'fox', 'forager', { ageDays: 5 });
+    const b = world.spawnCreature(neighbor, 'badger', 'forager', { ageDays: 5 });
+
+    const resetPair = () => {
+      for (const c of [a, b]) {
+        c.insideBuildingId = null;
+        c.sleepPhase = 'awake';
+        c.sleepDebt = 0;
+        c.energy = 95;
+        c.hunger = 15;
+        c.activity = 'idle';
+        c.activeConversationId = null;
+        c.conversationCooldown = 0;
+      }
+      a.x = home.center.x + 1.5;
+      a.z = home.center.z + 1.5;
+      a.y = world.terrain.getRenderedSurfaceHeightAt(a.x, a.z);
+      b.x = home.center.x + 2.8;
+      b.z = home.center.z + 1.5;
+      b.y = world.terrain.getRenderedSurfaceHeightAt(b.x, b.z);
+    };
+
+    // Greeting warms relationships
+    resetPair();
+    const relBeforeGreet = a.relationships.get(b.id) ?? 0;
+    const greetConv = world.communications.tryStartConversation(a, b, world, {
+      preferredKind: 'greeting',
+      ignoreCooldowns: true,
+      ignoreCaps: true,
+    });
+    expect(greetConv).not.toBeNull();
+    // Live thoughts reflect interaction style while keeping specific spoken words a mystery
+    expect(a.thought).not.toContain(greetConv!.turns[0].text);
+    expect(b.thought).not.toContain(greetConv!.turns[0].text);
+    expect(`${a.thought} ${b.thought}`).toContain('greeting');
+    for (let i = 0; i < 200; i++) {
+      if (!world.communications.getConversationById(greetConv!.id)) break;
+      world.step(0.1);
+    }
+    expect(a.relationships.get(b.id) ?? 0).toBeGreaterThan(relBeforeGreet);
+
+    // Heated argument between unfriendly cross-village creatures strains personal ties and diplomacy
+    resetPair();
+    const relBeforeArg = a.relationships.get(b.id) ?? 0;
+    const argConv = world.communications.tryStartConversation(a, b, world, {
+      preferredKind: 'argument',
+      ignoreCooldowns: true,
+      ignoreCaps: true,
+    });
+    expect(argConv).not.toBeNull();
+    expect(argConv!.kind).toBe('argument');
+    for (let i = 0; i < 240; i++) {
+      if (!world.communications.getConversationById(argConv!.id)) break;
+      world.step(0.1);
+    }
+    expect(a.relationships.get(b.id) ?? 0).not.toBe(relBeforeArg);
+    expect(a.recentConversations.some((m) => m.kind === 'argument')).toBe(true);
+
+    // Interruption via death immediately releases partner from 'conversing'
+    resetPair();
+    const discussConv = world.communications.tryStartConversation(a, b, world, {
+      preferredKind: 'discussion',
+      ignoreCooldowns: true,
+      ignoreCaps: true,
+    });
+    expect(discussConv).not.toBeNull();
+    expect(a.activity).toBe('conversing');
+    expect(b.activity).toBe('conversing');
+    world.markCreatureDead(a);
+    expect(world.communications.getConversationById(discussConv!.id)).toBeUndefined();
+    expect(b.activeConversationId).toBeNull();
+    expect(b.activity).not.toBe('conversing');
+  });
+
+  it('sparks frequent spontaneous conversations when creatures gather in social environments', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 909192,
+      initialSettlements: 1,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 12,
+      deityDecisionIntervalSec: 999,
+    });
+    const home = world.settlements[0];
+    // Gather creatures outdoors around the settlement hearth / social square
+    const villagers = world.creatures.filter((c) => c.alive).slice(0, 10);
+    for (let i = 0; i < villagers.length; i++) {
+      const c = villagers[i];
+      const ang = (i / villagers.length) * Math.PI * 2;
+      c.insideBuildingId = null;
+      c.sleepPhase = 'awake';
+      c.sleepDebt = 0;
+      c.energy = 95;
+      c.hunger = 15;
+      c.activity = 'socialising';
+      c.actionTimer = 30;
+      c.conversationCooldown = 0;
+      c.x = home.center.x + Math.cos(ang) * 2.2;
+      c.z = home.center.z + Math.sin(ang) * 2.2;
+      c.y = world.terrain.getRenderedSurfaceHeightAt(c.x, c.z);
+      c.targetX = c.x;
+      c.targetZ = c.z;
+    }
+
+    for (let step = 0; step < 180; step++) {
+      world.step(0.1);
+    }
+
+    const totalStarted =
+      world.communications.totalGreetings +
+      world.communications.totalDiscussions +
+      world.communications.totalArguments +
+      world.communications.totalInfoExchanges;
+    expect(totalStarted).toBeGreaterThanOrEqual(6);
   });
 });

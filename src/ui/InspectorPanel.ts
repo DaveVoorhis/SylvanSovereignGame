@@ -2,6 +2,12 @@ import type { SelectionTarget, Vec2 } from '@core/Types';
 import { BUILDING_CATALOG } from '@simulation/settlements/BuildingCatalog';
 import { getBuildingStage, getConstructionStageLabel } from '@simulation/settlements/Settlement';
 import { getBiomeDisplayName } from '@simulation/settlements/VillageAdaptation';
+import {
+  firstName,
+  getConversationKindIcon,
+  getConversationKindLabel,
+  getKnowledgeIcon,
+} from '@simulation/society/DialogueCatalog';
 import { formatWarPhaseLabel, getWeaponStats } from '@simulation/society/WarSystem';
 import type { WorldState } from '@simulation/WorldState';
 
@@ -13,6 +19,7 @@ export interface InspectorCallbacks {
   onFocusSettlement: (settlementId: string) => void;
   onFocusPosition?: (pos: Vec2, distance?: number) => void;
   onViewLineage?: (creatureId: string) => void;
+  onInspectCreature?: (creatureId: string) => void;
 }
 
 const SPORT_FOCUS_DISTANCE = 18;
@@ -59,6 +66,12 @@ export class InspectorPanel {
           this.callbacks.onViewLineage?.(state.creatureId);
         } else if (action === 'home' && state.homeId) {
           this.callbacks.onFocusSettlement(state.homeId);
+        } else if (action === 'inspect-partner') {
+          const partnerId =
+            actionEl.dataset?.creatureId ?? actionEl.getAttribute?.('data-creature-id');
+          if (partnerId) {
+            this.callbacks.onInspectCreature?.(partnerId);
+          }
         }
       } else if (state.kind === 'settlement') {
         if (action === 'focus') {
@@ -127,7 +140,9 @@ export class InspectorPanel {
                 ? 'Stepping outside'
                 : c.sleepPhase === 'sleeping_outdoors'
                   ? 'Sleeping outdoors'
-                  : c.activity.replace(/_/g, ' ');
+                  : c.activity === 'conversing'
+                    ? world.communications.getLiveStatusLabel(c, world)
+                    : c.activity.replace(/_/g, ' ');
       const rhythmLabel =
         c.def.sleep.chronotype[0].toUpperCase() + c.def.sleep.chronotype.slice(1);
       const homeBuildingLabel = homeBuilding
@@ -181,6 +196,100 @@ export class InspectorPanel {
         .map((oid) => world.getCreature(oid))
         .filter((o): o is NonNullable<typeof o> => Boolean(o && o.alive));
 
+      // Live conversation panel
+      const activeConv = world.communications.getConversationForCreature(c.id);
+      let liveConvHtml = '';
+      if (activeConv) {
+        const partnerId =
+          activeConv.participantAId === c.id ? activeConv.participantBId : activeConv.participantAId;
+        const partner = world.getCreature(partnerId);
+        const kindIcon = getConversationKindIcon(activeConv.kind);
+        const kindLabel = getConversationKindLabel(activeConv.kind);
+        const partnerChip = partner
+          ? `<button type="button" class="inspector-inline-link" data-action="inspect-partner" data-creature-id="${partner.id}">${partner.name}</button>`
+          : '<span>a neighbor</span>';
+        const currentTurn = activeConv.turns[activeConv.turnIndex];
+        const speaker = currentTurn ? world.getCreature(currentTurn.speakerId) : undefined;
+        const speakerName = speaker ? firstName(speaker.name) : 'Neighbor';
+        const styleCue =
+          activeConv.kind === 'greeting'
+            ? `${speakerName} waves and nods warmly`
+            : activeConv.kind === 'argument'
+              ? `${speakerName} gestures sharply in disagreement`
+              : activeConv.kind === 'info_exchange'
+                ? `${speakerName} leans in, gesturing quietly`
+                : `${speakerName} speaks in lively, animated tones`;
+        liveConvHtml = `
+          <div class="inspector-conv-card kind-${activeConv.kind}">
+            <div class="inspector-conv-header">
+              <span class="inspector-conv-badge">${kindIcon} ${kindLabel}</span>
+              <span class="inspector-conv-with">with ${partnerChip}</span>
+            </div>
+            <div class="inspector-conv-topic">${styleCue}</div>
+          </div>
+        `;
+      }
+
+      // Subtle cues for impressions/tips carried from recent talks (keeps specifics mysterious)
+      const freshKnowledge = c.knowledge.filter((item) => item.expiresAt > world.elapsedSeconds);
+      const knowledgeHint = (kind: (typeof freshKnowledge)[number]['kind']): string =>
+        kind === 'rich_resource'
+          ? 'Holds a foraging tip'
+          : kind === 'threat_warning'
+            ? 'Carries a hushed warning'
+            : kind === 'build_call'
+              ? 'Mindful of village work'
+              : kind === 'trade_tip'
+                ? 'Heard a caravan rumor'
+                : 'Heard passing village news';
+      const knowledgeHtml =
+        freshKnowledge.length > 0
+          ? `<div class="inspector-section-block">
+              <div class="inspector-section-title">💡 Whispered Tips</div>
+              <div class="inspector-knowledge-list">
+                ${freshKnowledge
+                  .slice(-4)
+                  .reverse()
+                  .map((item) => {
+                    const icon = getKnowledgeIcon(item);
+                    const sourceTag = item.sourceCreatureName
+                      ? ` <span class="knowledge-source">from ${firstName(item.sourceCreatureName)}</span>`
+                      : '';
+                    return `<div class="inspector-knowledge-pill kind-${item.kind}">${icon} ${knowledgeHint(item.kind)}${sourceTag}</div>`;
+                  })
+                  .join('')}
+              </div>
+            </div>`
+          : '';
+
+      // Recent conversation memories (partner + style without spoiling exact dialogue)
+      const recentConvs = c.recentConversations;
+      const convHistoryHtml =
+        recentConvs.length > 0
+          ? `<div class="inspector-section-block">
+              <div class="inspector-section-title">💬 Recent Conversations</div>
+              <div class="inspector-conv-history">
+                ${recentConvs
+                  .slice(-4)
+                  .reverse()
+                  .map((mem) => {
+                    const icon = getConversationKindIcon(mem.kind);
+                    const label = getConversationKindLabel(mem.kind);
+                    const p = world.getCreature(mem.partnerId);
+                    const pLabel = p
+                      ? `<button type="button" class="inspector-inline-link" data-action="inspect-partner" data-creature-id="${p.id}">${firstName(mem.partnerName)}</button>`
+                      : `<strong>${firstName(mem.partnerName)}</strong>`;
+                    return `<div class="inspector-conv-memory">
+                      <span class="conv-mem-icon">${icon}</span>
+                      <span class="conv-mem-body">${label} with ${pLabel}</span>
+                      <span class="conv-mem-day" title="Occurred on Day ${mem.day}">Day ${mem.day}</span>
+                    </div>`;
+                  })
+                  .join('')}
+              </div>
+            </div>`
+          : '';
+
       this.currentActionState = {
         kind: 'creature',
         creatureId: c.id,
@@ -200,6 +309,7 @@ export class InspectorPanel {
         }
         <div class="inspector-lore">${c.def.lore}</div>
         <div class="inspector-thought">💭 “${c.thought}”</div>
+        ${liveConvHtml}
         <div class="kv-grid">
           <div>Life Stage</div><div><strong>${stageLabel}</strong> (${c.ageDays.toFixed(1)}d)</div>
           <div>Activity</div><div><strong>${statusText}</strong></div>
@@ -218,6 +328,8 @@ export class InspectorPanel {
           <div>Wealth</div><div>${Math.round(c.wealth)} acorns</div>
           <div>Social</div><div>${c.getFriendCount()} friends · ${c.getRivalCount()} rivals</div>
         </div>
+        ${knowledgeHtml}
+        ${convHistoryHtml}
         <div class="inspector-actions">
           ${
             c.alive

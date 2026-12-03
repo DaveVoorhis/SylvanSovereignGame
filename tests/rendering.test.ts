@@ -3904,4 +3904,141 @@ describe('High-Resolution Whimsical Procedural Models', () => {
 
     renderer.dispose();
   });
+
+  it('animates unmistakable 3D conversation body language across greeting, argument, info exchange, and discussion for land and winged species', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 20261209,
+      initialSettlements: 1,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 2,
+      deityDecisionIntervalSec: 999,
+    });
+    const home = world.settlements[0];
+    const fox = world.spawnCreature(home, 'fox', 'forager', { ageDays: 5 });
+    const owl = world.spawnCreature(home, 'owl', 'forager', { ageDays: 5 });
+
+    const resetPair = () => {
+      world.communications.endConversationForCreature(fox, world);
+      world.communications.endConversationForCreature(owl, world);
+      for (const c of [fox, owl]) {
+        c.insideBuildingId = null;
+        c.sleepPhase = 'awake';
+        c.sleepDebt = 0;
+        c.energy = 95;
+        c.activity = 'idle';
+        c.activeConversationId = null;
+        c.conversationCooldown = 0;
+        c.currentSpeed = 0;
+        c.x = home.center.x + (c === fox ? 1.0 : 2.3);
+        c.z = home.center.z + 1.0;
+        c.y = home.groundY;
+        c.heading = c === fox ? Math.PI * 0.5 : -Math.PI * 0.5;
+      }
+    };
+
+    const scene = new THREE.Scene();
+    const renderer = new CreatureRenderer(scene, world);
+    const rigMap = (
+      renderer as unknown as {
+        rigs: Map<
+          string,
+          {
+            bodyGroup: THREE.Group;
+            headGroup: THREE.Group;
+            leftArm?: THREE.Object3D;
+            rightArm?: THREE.Object3D;
+            leftEar?: THREE.Object3D;
+            eyes: { obj: THREE.Object3D; baseScale: number }[];
+          }
+        >;
+      }
+    ).rigs;
+
+    const pumpFrames = (count = 24) => {
+      for (let f = 0; f < count; f++) {
+        renderer.update(0.05, null);
+      }
+    };
+
+    // 1. Greeting: speaking fox raises waving right paw overhead with perked ears & wide open eyes
+    resetPair();
+    const greetConv = world.communications.tryStartConversation(fox, owl, world, {
+      preferredKind: 'greeting',
+      ignoreCooldowns: true,
+      ignoreCaps: true,
+    });
+    expect(greetConv).not.toBeNull();
+    const greetFoxTurn = greetConv!.turns.findIndex((t) => t.speakerId === fox.id);
+    greetConv!.turnIndex = Math.max(0, greetFoxTurn);
+    pumpFrames(26);
+    const foxRig = rigMap.get(fox.id)!;
+    const owlRig = rigMap.get(owl.id)!;
+    expect(foxRig.rightArm).toBeDefined();
+    const greetRightArmX = foxRig.rightArm!.rotation.x;
+    const greetEarZ = foxRig.leftEar!.rotation.z;
+    const greetEyeScaleY = foxRig.eyes[0].obj.scale.y;
+    expect(greetRightArmX).toBeLessThan(-1.8);
+    expect(foxRig.bodyGroup.rotation.x).toBeGreaterThan(0.03);
+
+    // 2. Argument: speaking fox leans aggressively forward, pins ears back & narrows eyes; listening owl recoils back
+    resetPair();
+    const argConv = world.communications.tryStartConversation(fox, owl, world, {
+      preferredKind: 'argument',
+      ignoreCooldowns: true,
+      ignoreCaps: true,
+    });
+    expect(argConv).not.toBeNull();
+    const argFoxTurn = argConv!.turns.findIndex((t) => t.speakerId === fox.id);
+    argConv!.turnIndex = Math.max(0, argFoxTurn);
+    pumpFrames(26);
+    expect(foxRig.bodyGroup.rotation.x).toBeGreaterThan(0.14);
+    expect(owlRig.bodyGroup.rotation.x).toBeLessThan(-0.08);
+    expect(foxRig.leftEar!.rotation.z).toBeGreaterThan(greetEarZ + 0.35);
+    expect(foxRig.eyes[0].obj.scale.y).toBeLessThan(greetEyeScaleY * 0.82);
+
+    // 3. Info exchange: speaker leans in and points/glances purposefully toward the shared landmark
+    resetPair();
+    world.communications.noteThreatWarning(
+      fox,
+      fox.x + 12,
+      fox.z + 18,
+      'ridge danger',
+      world,
+      'render_point_test',
+    );
+    const infoConv = world.communications.tryStartConversation(fox, owl, world, {
+      preferredKind: 'info_exchange',
+      ignoreCooldowns: true,
+      ignoreCaps: true,
+    });
+    expect(infoConv).not.toBeNull();
+    pumpFrames(26);
+    expect(foxRig.bodyGroup.rotation.x).toBeGreaterThan(0.08);
+    expect(owlRig.bodyGroup.rotation.x).toBeGreaterThan(0.05);
+
+    // 4. Discussion: warm animated gestures with swapped speaker/listener turns
+    resetPair();
+    const discConv = world.communications.tryStartConversation(fox, owl, world, {
+      preferredKind: 'discussion',
+      ignoreCooldowns: true,
+      ignoreCaps: true,
+    });
+    expect(discConv).not.toBeNull();
+    pumpFrames(20);
+    discConv!.turnIndex = Math.min(1, discConv!.turns.length - 1);
+    pumpFrames(20);
+
+    for (const target of [fox, owl]) {
+      const rigRoot = renderer.rootGroup.children.find(
+        (obj) => obj.userData.selectionTarget?.id === target.id,
+      );
+      expect(rigRoot).toBeDefined();
+      rigRoot!.traverse((obj) => {
+        expect(Number.isFinite(obj.position.x) && Number.isFinite(obj.position.y) && Number.isFinite(obj.position.z)).toBe(true);
+        expect(Number.isFinite(obj.rotation.x) && Number.isFinite(obj.rotation.y) && Number.isFinite(obj.rotation.z)).toBe(true);
+      });
+    }
+
+    renderer.dispose();
+  });
 });

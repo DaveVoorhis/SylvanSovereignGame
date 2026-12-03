@@ -1833,6 +1833,7 @@ button.eco-chip.clickable:active {
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
+  margin-top: 10px;
 }
 
 /* Creature Eye-View (POV) Floating Bar */
@@ -3534,4 +3535,204 @@ button.eco-chip.clickable:active {
 .confirm-modal-primary.danger:hover {
   border-color: rgba(250, 128, 106, 0.9);
   background: rgba(214, 66, 50, 0.48);
+}
+
+/* Inspector Live Conversation, Known Info & History */
+.inspector-inline-link {
+  background: none;
+  border: none;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  font-weight: 600;
+  color: var(--accent-gold);
+  text-decoration: underline;
+  text-decoration-color: rgba(229, 190, 109, 0.45);
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.inspector-inline-link:hover {
+  color: #fff2c4;
+  text-decoration-color: rgba(255, 242, 196, 0.85);
+}
+
+.inspector-conv-card {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(14, 28, 22, 0.62);
+  border: 1px solid rgba(152, 206, 158, 0.3);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.inspector-conv-card.kind-argument {
+  background: rgba(44, 18, 16, 0.58);
+  border-color: rgba(235, 106, 88, 0.48);
+}
+
+.inspector-conv-card.kind-info_exchange {
+  background: rgba(12, 30, 30, 0.62);
+  border-color: rgba(98, 210, 182, 0.45);
+}
+
+.inspector-conv-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.inspector-conv-badge {
+  font-weight: 700;
+  color: var(--accent-gold);
+}
+
+.inspector-conv-with {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.inspector-conv-topic {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.inspector-conv-turns {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.inspector-conv-turn {
+  font-size: 11px;
+  line-height: 1.35;
+  padding: 4px 6px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.04);
+  color: #dbe8d8;
+}
+
+.inspector-conv-turn.current {
+  background: rgba(255, 255, 255, 0.09);
+  border-left: 2px solid var(--accent-gold);
+  color: #ffffff;
+}
+
+.inspector-conv-turn.tone-angry.current {
+  border-left-color: #ef7462;
+}
+
+.inspector-conv-turn.tone-helpful.current {
+  border-left-color: #66dab9;
+}
+
+.conv-speaker {
+  font-weight: 600;
+  margin-right: 4px;
+}
+
+.inspector-section-block {
+  margin: 10px 0 12px;
+  padding-top: 9px;
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.inspector-section-block + .inspector-actions {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.inspector-section-title {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.25px;
+  color: var(--text-muted);
+  margin-bottom: 5px;
+}
+
+.inspector-knowledge-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.inspector-knowledge-pill {
+  font-size: 10.8px;
+  line-height: 1.3;
+  padding: 4px 7px;
+  border-radius: 7px;
+  background: rgba(98, 210, 182, 0.11);
+  border: 1px solid rgba(98, 210, 182, 0.24);
+  color: #dff7ef;
+}
+
+.inspector-knowledge-pill.kind-threat_warning {
+  background: rgba(235, 108, 86, 0.16);
+  border-color: rgba(235, 108, 86, 0.34);
+  color: #ffe0da;
+}
+
+.knowledge-source {
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.inspector-conv-history {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.inspector-conv-memory {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  font-size: 10.8px;
+  line-height: 1.3;
+  color: #d6e4d3;
+}
+
+.conv-mem-icon {
+  flex-shrink: 0;
+}
+
+.conv-mem-body {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.conv-mem-day {
+  flex-shrink: 0;
+  font-size: 10px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* POV Bar Live Speech Line */
+.pov-speech {
+  margin-top: 3px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.08);
+  border-left: 2px solid var(--accent-gold);
+  font-size: 11.5px;
+  line-height: 1.32;
+  color: #f4f8f0;
+}
+
+.pov-speech.tone-angry,
+.pov-speech.tone-stern {
+  background: rgba(220, 74, 58, 0.18);
+  border-left-color: #f07664;
+}
+
+.pov-speech.tone-helpful {
+  background: rgba(74, 198, 168, 0.16);
+  border-left-color: #6ce0bf;
 }

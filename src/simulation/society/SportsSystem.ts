@@ -57,6 +57,7 @@ function isCreatureEligibleForSport(c: Creature): boolean {
     c.activity === 'fleeing' ||
     c.activity === 'courting' ||
     c.activity === 'nesting' ||
+    c.activity === 'conversing' ||
     c.activity === 'resting' ||
     c.insideBuildingId !== null ||
     c.sleepPhase !== 'awake'
@@ -83,6 +84,7 @@ function isCreatureEligibleAsSpectator(c: Creature): boolean {
     c.activity === 'fleeing' ||
     c.activity === 'courting' ||
     c.activity === 'nesting' ||
+    c.activity === 'conversing' ||
     c.activity === 'trading' ||
     c.activity === 'resting' ||
     c.insideBuildingId !== null ||
@@ -645,6 +647,9 @@ export class SportsSystem {
   ): void {
     if (c.insideBuildingId !== null || c.sleepPhase !== 'awake') {
       world.wakeCreatureFromShelter(c, true, false);
+    }
+    if (c.activeConversationId) {
+      world.communications.endConversationForCreature(c, world, false);
     }
     c.activeSportId = match.id;
     c.sportTeam = team;

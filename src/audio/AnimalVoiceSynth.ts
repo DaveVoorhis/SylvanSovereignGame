@@ -40,6 +40,8 @@ interface SynthContext {
 export function interactionKindToMood(kind: CreatureInteractionKind): VocalMood {
   switch (kind) {
     case 'greet':
+    case 'discuss':
+    case 'inform':
     case 'trade':
     case 'build':
       return 'friendly';

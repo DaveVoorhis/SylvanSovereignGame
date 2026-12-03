@@ -385,7 +385,9 @@ export class AudioEngine {
 
     const intensity = clamp(ev.intensity ?? 0.85, 0.3, 1.0);
     const mood = interactionKindToMood(ev.kind);
-    const voiceGain = spatial.gain * (0.48 + 0.38 * intensity);
+    const conversationalScale =
+      ev.kind === 'discuss' || ev.kind === 'inform' ? 0.82 : 1.0;
+    const voiceGain = spatial.gain * (0.48 + 0.38 * intensity) * conversationalScale;
 
     this.voices.playVoice({
       species: ev.species,
@@ -491,7 +493,7 @@ export class AudioEngine {
     const alive = world.aliveCreatures;
     for (let i = 0; i < alive.length; i++) {
       const c = alive[i];
-      if (c.activity === 'resting') continue;
+      if (c.activity === 'resting' || c.activity === 'conversing' || c.activeSpeechTimer > 0) continue;
       if (this.creatureCooldowns.has(c.id)) continue;
 
       const dx = c.x - anchor.x;

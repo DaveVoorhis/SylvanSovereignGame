@@ -684,4 +684,94 @@ describe('WorldState persistence & IndexedDB SaveStore', () => {
       expect(b.groundY).toBeGreaterThanOrEqual(liveH - 1e-4);
     }
   });
+
+  it('round-trips active mid-turn conversations, creature knowledge, and conversation memories cleanly through snapshots', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 314159,
+      initialSettlements: 2,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 6,
+      deityDecisionIntervalSec: 999,
+    });
+    const home = world.settlements[0];
+    const a = world.spawnCreature(home, 'fox', 'forager', { ageDays: 5 });
+    const b = world.spawnCreature(home, 'owl', 'forager', { ageDays: 5 });
+    for (const c of [a, b]) {
+      c.insideBuildingId = null;
+      c.sleepPhase = 'awake';
+      c.sleepDebt = 0;
+      c.energy = 95;
+      c.hunger = 12;
+      c.activity = 'idle';
+      c.activeConversationId = null;
+      c.conversationCooldown = 0;
+    }
+    a.x = home.center.x + 1.4;
+    a.z = home.center.z + 1.4;
+    a.y = world.terrain.getRenderedSurfaceHeightAt(a.x, a.z);
+    b.x = home.center.x + 2.7;
+    b.z = home.center.z + 1.4;
+    b.y = world.terrain.getRenderedSurfaceHeightAt(b.x, b.z);
+
+    const richNode = world.terrain.resourceNodes.find((n) => n.amount >= 6)!;
+    expect(richNode).toBeDefined();
+    world.communications.noteRichResource(a, richNode, world);
+    a.recordConversationMemory({
+      partnerId: b.id,
+      partnerName: b.name,
+      partnerSpecies: b.species,
+      kind: 'greeting',
+      summary: 'Warm morning greeting',
+      day: world.day,
+    });
+
+    const conv = world.communications.tryStartConversation(a, b, world, {
+      preferredKind: 'info_exchange',
+      ignoreCooldowns: true,
+      ignoreCaps: true,
+    });
+    expect(conv).not.toBeNull();
+    // Advance slightly so we capture mid-conversation turnElapsed and active speech text
+    world.step(0.4);
+    expect(world.communications.getConversationById(conv!.id)).toBeDefined();
+
+    const snap = JSON.parse(JSON.stringify(world.toSnapshot())) as WorldSnapshot;
+    const restored = WorldState.fromSnapshot(new EventBus(), snap);
+
+    const restoredConv = restored.communications.getConversationById(conv!.id);
+    expect(restoredConv).toBeDefined();
+    expect(restoredConv!.kind).toBe(conv!.kind);
+    expect(restoredConv!.turnIndex).toBe(conv!.turnIndex);
+    expect(restoredConv!.turns.length).toBe(conv!.turns.length);
+    expect(restoredConv!.topicSummary).toBe(conv!.topicSummary);
+    expect(restored.communications.exportSnapshot().rngState).toBe(
+      world.communications.exportSnapshot().rngState,
+    );
+
+    const rA = restored.getCreature(a.id)!;
+    const rB = restored.getCreature(b.id)!;
+    expect(rA.activity).toBe('conversing');
+    expect(rB.activity).toBe('conversing');
+    expect(rA.activeConversationId).toBe(conv!.id);
+    expect(rB.activeConversationId).toBe(conv!.id);
+    expect(rA.knowledge.length).toBe(a.knowledge.length);
+    expect(rA.knowledge[0].id).toBe(a.knowledge[0].id);
+    expect(rA.recentConversations.length).toBe(a.recentConversations.length);
+    expect(rA.recentConversations[0].summary).toBe('Warm morning greeting');
+    expect(rA.activeSpeechText || rB.activeSpeechText).toBeTruthy();
+
+    // Resumed conversation in restored world finishes cleanly and delivers shared knowledge to rB
+    for (let i = 0; i < 240; i++) {
+      if (!restored.communications.getConversationById(conv!.id)) break;
+      restored.step(0.1);
+    }
+    expect(restored.communications.getConversationById(conv!.id)).toBeUndefined();
+    expect(rA.activeConversationId).toBeNull();
+    expect(rB.activeConversationId).toBeNull();
+    expect(rB.getFreshKnowledge('rich_resource', restored.elapsedSeconds)?.resourceId).toBe(
+      richNode.id,
+    );
+    expect(rA.recentConversations.some((m) => m.kind === 'info_exchange')).toBe(true);
+    expect(rB.recentConversations.some((m) => m.kind === 'info_exchange')).toBe(true);
+  });
 });

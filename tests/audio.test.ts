@@ -430,4 +430,50 @@ describe('Woodland Procedural Audio System', () => {
     synth.playInteractionFoley('sport', 0.65, 0);
     expect(stats.oscillatorsStarted + stats.buffersStarted).toBeGreaterThan(beforeSport);
   });
+
+  it('maps conversational interaction kinds (discuss, inform) and synthesizes turn-synchronized dialogue voices', () => {
+    expect(interactionKindToMood('discuss')).toBe('friendly');
+    expect(interactionKindToMood('inform')).toBe('friendly');
+    expect(interactionKindToMood('greet')).toBe('friendly');
+    expect(interactionKindToMood('argue')).toBe('aggressive');
+
+    const bus = new EventBus();
+    const world = new WorldState(bus, {
+      seed: 404505,
+      initialSettlements: 1,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 4,
+      deityDecisionIntervalSec: 999,
+    });
+    const s = world.settlements[0];
+    const listener = makeListener({
+      cameraPos: { x: s.center.x, y: s.groundY + 12, z: s.center.z + 18 },
+      focusPos: { x: s.center.x, y: s.groundY + 1, z: s.center.z },
+      focusDistance: 20,
+    });
+
+    for (const kind of ['discuss', 'inform'] as const) {
+      const { ctx, stats } = createMockAudioContext();
+      const engine = new AudioEngine(bus, {
+        initialMuted: true,
+        persistMute: false,
+        audioContextFactory: () => ctx,
+      });
+      expect(engine.toggleMuted()).toBe(false);
+      engine.update(0.05, world, listener, 1);
+
+      const before = stats.oscillatorsStarted + stats.buffersStarted;
+      bus.emit('creature:interaction', {
+        kind,
+        species: 'fox',
+        partnerSpecies: 'badger',
+        position: { x: s.center.x, y: s.groundY + 1, z: s.center.z },
+        lifeStage: 'adult',
+        intensity: 0.72,
+      });
+      expect(stats.oscillatorsStarted + stats.buffersStarted).toBeGreaterThan(before);
+      engine.dispose();
+      expect(stats.closed).toBe(true);
+    }
+  });
 });

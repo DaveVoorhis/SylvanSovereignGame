@@ -94,6 +94,7 @@ export class HudManager {
       onFocusSettlement: callbacks.onFocusSettlement,
       onFocusPosition: callbacks.onFocusPosition,
       onViewLineage: (creatureId) => this.openCreatureLineage(creatureId),
+      onInspectCreature: callbacks.onInspectCreature,
     });
 
     this.directoryModal = new CreatureDirectoryModal({
