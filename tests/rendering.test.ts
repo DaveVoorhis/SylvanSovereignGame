@@ -69,10 +69,15 @@ import { SettlementRenderer } from '@rendering/SettlementRenderer';
 import { TerrainRenderer } from '@rendering/TerrainRenderer';
 import { createRealisticWaterSurface } from '@rendering/WaterShader';
 import { Creature } from '@simulation/creatures/Creature';
-import { Settlement } from '@simulation/settlements/Settlement';
+import {
+  Settlement,
+  computeDryStructureGroundY,
+  getBuildingDoorFloorY,
+  getBuildingDoorTransform,
+} from '@simulation/settlements/Settlement';
 import { ALL_VILLAGE_ADAPTATIONS } from '@simulation/settlements/VillageAdaptation';
 import { ALL_SPECIES_IDS } from '@simulation/creatures/SpeciesCatalog';
-import { ALL_BUILDING_TYPES } from '@simulation/settlements/BuildingCatalog';
+import { ALL_BUILDING_TYPES, BUILDING_CATALOG } from '@simulation/settlements/BuildingCatalog';
 import { WorldState } from '@simulation/WorldState';
 
 function assertValidGeometry(geo: THREE.BufferGeometry, requireColor = false): void {
@@ -3733,5 +3738,170 @@ describe('High-Resolution Whimsical Procedural Models', () => {
     for (const d of [...forest.disposables, ...horizon.disposables, barkMat, foliageMat, depthMat]) {
       d.dispose();
     }
+  });
+
+  it('extends stilt and sloped dryland building stairs all the way to downhill terrain', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 20261205,
+      initialSettlements: 0,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 0,
+    });
+
+    // Pronounced downhill slope dropping in both +Z and +X directions
+    const slopedGround = (x: number, z: number): number => 18.0 - z * 0.55 - x * 0.35;
+    const hSpy = vi.spyOn(world.terrain, 'getHeightAt').mockImplementation(slopedGround);
+    const sSpy = vi.spyOn(world.terrain, 'getRenderedSurfaceHeightAt').mockImplementation(slopedGround);
+
+    try {
+      const stiltSettlement = new Settlement({
+        id: 'sloped_stilt_test',
+        name: 'Slope Harbor',
+        bannerColor: 0x3b86b8,
+        center: { x: 0, z: 0 },
+        groundY: slopedGround(0, 0),
+        biome: 'riverbank',
+        adaptation: 'riverside_stilts',
+        foundingSpecies: ['fox'],
+      });
+      const hillsideSettlement = new Settlement({
+        id: 'sloped_hill_test',
+        name: 'Hillcrest',
+        bannerColor: 0xc96f32,
+        center: { x: 24, z: 0 },
+        groundY: slopedGround(24, 0),
+        biome: 'deep_woods',
+        adaptation: 'forest_canopy',
+        foundingSpecies: ['fox'],
+      });
+
+      const testCases = [
+        { id: 'stilt_cottage', settlement: stiltSettlement, type: 'burrow_cottage' as const, x: 0, z: 0, rot: 0 },
+        { id: 'stilt_workshop', settlement: stiltSettlement, type: 'workshop' as const, x: 10, z: 0, rot: 0 },
+        { id: 'hill_guildhall', settlement: hillsideSettlement, type: 'guildhall' as const, x: 20, z: 0, rot: 0 },
+        { id: 'hill_tavern', settlement: hillsideSettlement, type: 'tavern' as const, x: 30, z: 0, rot: 0 },
+        { id: 'hill_cottage', settlement: hillsideSettlement, type: 'burrow_cottage' as const, x: 40, z: 0, rot: 0 },
+      ];
+
+      for (const tc of testCases) {
+        tc.settlement.buildings.push({
+          id: tc.id,
+          settlementId: tc.settlement.id,
+          type: tc.type,
+          position: { x: tc.x, z: tc.z },
+          groundY: computeDryStructureGroundY(
+            world.terrain,
+            tc.x,
+            tc.z,
+            BUILDING_CATALOG[tc.type].footprintRadius,
+          ),
+          rotation: tc.rot,
+          progress: 100,
+          completed: true,
+        });
+      }
+      world.settlements.push(stiltSettlement, hillsideSettlement);
+
+      const scene = new THREE.Scene();
+      const textures = createStubTextureLibrary();
+      const renderer = new SettlementRenderer(scene, world, textures);
+      renderer.update(0.05);
+      renderer.rootGroup.updateMatrixWorld(true);
+
+      const box = new THREE.Box3();
+      const center = new THREE.Vector3();
+      for (const tc of testCases) {
+        const grp = renderer.rootGroup.children.find(
+          (c) => c.userData.selectionTarget?.id === tc.id,
+        );
+        expect(grp, `missing building group for ${tc.id}`).toBeDefined();
+
+        let stepCount = 0;
+        let lowestStepBottomY = Infinity;
+        let lowestStepCenterX = tc.x;
+        let lowestStepCenterZ = tc.z;
+
+        grp!.traverse((obj) => {
+          if (obj instanceof THREE.Mesh && obj.userData.isStairStep) {
+            stepCount++;
+            box.setFromObject(obj);
+            if (box.min.y < lowestStepBottomY) {
+              lowestStepBottomY = box.min.y;
+              box.getCenter(center);
+              lowestStepCenterX = center.x;
+              lowestStepCenterZ = center.z;
+            }
+          }
+        });
+
+        expect(stepCount, `expected stairs for ${tc.id}`).toBeGreaterThanOrEqual(
+          tc.settlement.adaptation === 'riverside_stilts' ? 5 : 2,
+        );
+        const groundAtBottomStep = slopedGround(lowestStepCenterX, lowestStepCenterZ);
+        // Bottom step must reach down to/into the local sloped terrain (never hanging high above ground)
+        expect(
+          lowestStepBottomY,
+          `${tc.id} lowest stair step (${lowestStepBottomY.toFixed(2)}) ended above terrain (${groundAtBottomStep.toFixed(2)})`,
+        ).toBeLessThanOrEqual(groundAtBottomStep + 0.08);
+      }
+
+      renderer.dispose();
+      textures.dispose();
+    } finally {
+      hSpy.mockRestore();
+      sSpy.mockRestore();
+    }
+  });
+
+  it('snaps CreatureRenderer rig immediately to the open doorway when exiting a building instead of lerping from building center', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 20261206,
+      initialSettlements: 1,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 2,
+      deityDecisionIntervalSec: 999,
+    });
+    const home = world.settlements[0];
+    const cottage = home.buildings.find((b) => b.completed && BUILDING_CATALOG[b.type].door)!;
+    expect(cottage).toBeDefined();
+
+    const creature = world.creatures[0];
+    creature.homeBuildingId = cottage.id;
+    creature.insideBuildingId = cottage.id;
+    creature.sleepPhase = 'sleeping_indoors';
+    creature.x = cottage.position.x;
+    creature.z = cottage.position.z;
+    creature.y = cottage.groundY;
+
+    const scene = new THREE.Scene();
+    const renderer = new CreatureRenderer(scene, world);
+    // Frame 1: creature is indoors -> rig hidden & parked at building center
+    renderer.update(0.016, null);
+    const rigRoot = renderer.rootGroup.children.find(
+      (c) => c.userData.selectionTarget?.id === creature.id,
+    );
+    expect(rigRoot).toBeDefined();
+    expect(rigRoot!.visible).toBe(false);
+
+    // Frame 2: creature emerges into the open doorway on exiting_door
+    const doorT = getBuildingDoorTransform(cottage);
+    const doorFloorY = getBuildingDoorFloorY(cottage, home.adaptation);
+    creature.insideBuildingId = null;
+    creature.sleepPhase = 'exiting_door';
+    creature.x = doorT.doorX + doorT.normalX * 0.04;
+    creature.z = doorT.doorZ + doorT.normalZ * 0.04;
+    creature.y = doorFloorY;
+    creature.heading = doorT.outwardHeading;
+
+    renderer.update(0.016, null);
+    expect(rigRoot!.visible).toBe(true);
+    const renderErr = Math.hypot(
+      rigRoot!.position.x - creature.x,
+      rigRoot!.position.y - creature.y,
+      rigRoot!.position.z - creature.z,
+    );
+    expect(renderErr).toBeLessThan(0.05);
+
+    renderer.dispose();
   });
 });

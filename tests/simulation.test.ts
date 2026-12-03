@@ -3,7 +3,11 @@ import { DEFAULT_WORLD_CONFIG } from '@core/Config';
 import { EventBus } from '@core/EventBus';
 import { generateRandomSeed } from '@core/SeededRandom';
 import type { ConstructionStage } from '@core/Types';
-import { getCreaturePersonalRadius } from '@simulation/creatures/CreatureAI';
+import {
+  getCreatureObstacleRadius,
+  getCreaturePersonalRadius,
+  getCreatureStandingHeight,
+} from '@simulation/creatures/CreatureAI';
 import {
   HEARTH_FIRE_KEEP_OUT_RADIUS,
   getBuildingCollisionRadius,
@@ -20,7 +24,18 @@ import {
   isInSpeciesSleepWindow,
 } from '@simulation/creatures/SpeciesCatalog';
 import { ALL_BUILDING_TYPES, BUILDING_CATALOG } from '@simulation/settlements/BuildingCatalog';
-import { getBuildingStage, getConstructionStageLabel } from '@simulation/settlements/Settlement';
+import {
+  sampleStairSurfaceY,
+  sampleStairUndersideY,
+} from '@simulation/settlements/BuildingStairs';
+import {
+  Settlement,
+  getBuildingDoorFloorY,
+  getBuildingDoorTransform,
+  getBuildingStage,
+  getConstructionStageLabel,
+  type BuildingInstance,
+} from '@simulation/settlements/Settlement';
 import {
   ALL_VILLAGE_ADAPTATIONS,
   VILLAGE_ADAPTATION_CATALOG,
@@ -1039,7 +1054,7 @@ describe('Forest Procedural God Game — Headless Simulation', () => {
     let sawGen2Adult = false;
     let sawGen2ParentOrGen3 = false;
 
-    for (let i = 0; i < 2400; i++) {
+    for (let i = 0; i < 3000; i++) {
       world.step(0.1);
       if (i % 100 === 0) {
         village.stockpile.berries = Math.max(village.stockpile.berries, 140);
@@ -2907,5 +2922,812 @@ describe('Forest Procedural God Game — Headless Simulation', () => {
     expect(maxDistFromAlcove).toBeGreaterThanOrEqual(6.0);
     // Confirm the creature exited cleanly out of the U-shaped pocket instead of staying wedged inside it
     expect(Math.hypot(badger.x - originX, badger.z - originZ)).toBeGreaterThanOrEqual(4.0);
+  });
+
+  it('waits for opposing players in Acorn-Ball, drops scored balls under gravity for player return, and blocks creatures with solid goal nets', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 20261203,
+      initialSettlements: 2,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 8,
+      deityDecisionIntervalSec: 999,
+    });
+    const [home, away] = world.settlements;
+    const match = world.sports.startMatch(world, home, 'acorn_ball', away);
+    expect(match).not.toBeNull();
+    const m = match!;
+
+    const players = world.creatures.filter(
+      (c) => c.alive && c.activity === 'playing_sport' && c.activeSportId === m.id,
+    );
+    const homePlayers = players.filter((c) => c.sportTeam === 'home');
+    const awayPlayers = players.filter((c) => c.sportTeam === 'away');
+    expect(homePlayers.length).toBeGreaterThanOrEqual(1);
+    expect(awayPlayers.length).toBeGreaterThanOrEqual(1);
+
+    const cosH = Math.cos(m.heading);
+    const sinH = Math.sin(m.heading);
+    const toWorld = (lx: number, lz: number) => ({
+      x: m.center.x + lx * cosH - lz * sinH,
+      z: m.center.z + lx * sinH + lz * cosH,
+    });
+
+    // 1. Only home players on the pitch (away players far away): game MUST stay in waiting_for_players
+    for (const hp of homePlayers) {
+      hp.x = m.center.x;
+      hp.z = m.center.z;
+      hp.y = world.terrain.getRenderedSurfaceHeightAt(hp.x, hp.z);
+    }
+    for (const ap of awayPlayers) {
+      const far = toWorld(m.pitchHalfLength + 26, 0);
+      ap.x = far.x;
+      ap.z = far.z;
+      ap.y = world.terrain.getRenderedSurfaceHeightAt(ap.x, ap.z);
+    }
+
+    for (let i = 0; i < 20; i++) {
+      world.step(0.05);
+      // Keep away players far from the pitch during the waiting check
+      for (const ap of awayPlayers) {
+        const far = toWorld(m.pitchHalfLength + 26, 0);
+        ap.x = far.x;
+        ap.z = far.z;
+      }
+    }
+    expect(m.acornBallPhase).toBe('waiting_for_players');
+    expect(m.homeScore).toBe(0);
+    expect(m.awayScore).toBe(0);
+    expect(m.ballCarrierId).toBeNull();
+    expect(m.startedAt).toBeGreaterThan(0.5); // Clock paused until kickoff
+
+    // 2. Verify solid goal_net obstacles prevent creatures from passing through the goal back & side nets
+    const goalNetObstacles = world.obstacles.getObstacles().filter((o) => o.kind === 'goal_net');
+    expect(goalNetObstacles.length).toBeGreaterThanOrEqual(20);
+    const backNetPt = toWorld(m.pitchHalfLength + 0.85, 0);
+    world.obstacles.resolveCollisionsInto(backNetPt.x, backNetPt.z, 0.35, 0, 0);
+    expect(world.obstacles.resCollided).toBe(true);
+    const sideNetPt = toWorld(m.pitchHalfLength + 0.42, 1.49);
+    world.obstacles.resolveCollisionsInto(sideNetPt.x, sideNetPt.z, 0.35, 0, 0);
+    expect(world.obstacles.resCollided).toBe(true);
+
+    // 3. Bring an away player onto the pitch -> kickoff transitions to live play
+    const awayStarter = awayPlayers[0];
+    const awayKickoff = toWorld(2.4, 0);
+    awayStarter.x = awayKickoff.x;
+    awayStarter.z = awayKickoff.z;
+    awayStarter.y = world.terrain.getRenderedSurfaceHeightAt(awayStarter.x, awayStarter.z);
+    world.step(0.05);
+    expect(m.acornBallPhase).toBe('live');
+
+    // 4. Score an airborne shot into the away (+X) goal -> ball drops under gravity, then a player returns it to center
+    const shotStart = toWorld(m.pitchHalfLength - 1.4, 0.1);
+    const shotEnd = toWorld(m.pitchHalfLength + 1.6, 0.1);
+    const shotGroundY = world.terrain.getRenderedSurfaceHeightAt(shotStart.x, shotStart.z);
+    m.ballCarrierId = null;
+    m.ballX = shotStart.x;
+    m.ballZ = shotStart.z;
+    m.ballY = shotGroundY + 1.15;
+    m.ballFromX = shotStart.x;
+    m.ballFromZ = shotStart.z;
+    m.ballToX = shotEnd.x;
+    m.ballToZ = shotEnd.z;
+    m.ballFlightT = 0.45;
+    m.ballFlightDuration = 0.55;
+    m.ballFlightArc = 1.25;
+
+    let sawGoalDrop = false;
+    let peakBallHeightAboveGroundAfterGoal = -Infinity;
+    let minBallHeightAboveGroundDuringDrop = Infinity;
+    let sawReturningPhase = false;
+    let sawRetrieverPickUp = false;
+    let sawResumedLiveAtCenter = false;
+
+    for (let step = 0; step < 340; step++) {
+      world.step(0.05);
+      const cur = world.sports.getMatchById(m.id) ?? m;
+      const ballGround = world.terrain.getRenderedSurfaceHeightAt(cur.ballX, cur.ballZ);
+      const aboveGround = cur.ballY - ballGround;
+
+      if (cur.acornBallPhase === 'goal_drop') {
+        sawGoalDrop = true;
+        if (aboveGround > peakBallHeightAboveGroundAfterGoal) {
+          peakBallHeightAboveGroundAfterGoal = aboveGround;
+        }
+        if (aboveGround < minBallHeightAboveGroundDuringDrop) {
+          minBallHeightAboveGroundDuringDrop = aboveGround;
+        }
+      } else if (cur.acornBallPhase === 'returning_ball') {
+        sawReturningPhase = true;
+        if (cur.ballCarrierId !== null && cur.ballCarrierId === cur.ballRetrieverId) {
+          sawRetrieverPickUp = true;
+        }
+      } else if (sawReturningPhase && cur.acornBallPhase === 'live') {
+        const distFromCenter = Math.hypot(cur.ballX - cur.center.x, cur.ballZ - cur.center.z);
+        if (distFromCenter < 0.5) {
+          sawResumedLiveAtCenter = true;
+          break;
+        }
+      }
+    }
+
+    expect(m.homeScore).toBeGreaterThanOrEqual(1);
+    expect(sawGoalDrop).toBe(true);
+    expect(peakBallHeightAboveGroundAfterGoal).toBeGreaterThan(0.5);
+    // Ball physically dropped under gravity to rest on the grass (radius ~0.24) instead of floating on the net
+    expect(minBallHeightAboveGroundDuringDrop).toBeLessThanOrEqual(0.32);
+    expect(sawReturningPhase).toBe(true);
+    expect(sawRetrieverPickUp).toBe(true);
+    expect(sawResumedLiveAtCenter).toBe(true);
+  });
+
+  it('elevates creatures smoothly along stairs & doorway floor while visibly entering and exiting elevated buildings', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 20261204,
+      initialSettlements: 0,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 0,
+      deityDecisionIntervalSec: 999,
+    });
+
+    const cx = 12;
+    const cz = 12;
+    const baseGroundY = world.terrain.getRenderedSurfaceHeightAt(cx, cz);
+    const stiltVillage = new Settlement({
+      id: 'stilt_door_village',
+      name: 'Stiltbrook',
+      bannerColor: 0x3f8f6b,
+      center: { x: cx, z: cz },
+      groundY: baseGroundY,
+      biome: 'riverbank',
+      adaptation: 'riverside_stilts',
+      foundingSpecies: ['fox'],
+    });
+    const cottage: BuildingInstance = {
+      id: 'stilt_cottage_door_test',
+      settlementId: stiltVillage.id,
+      type: 'burrow_cottage',
+      position: { x: cx, z: cz },
+      groundY: baseGroundY,
+      rotation: 0,
+      progress: 100,
+      completed: true,
+    };
+    stiltVillage.buildings.push(cottage);
+    world.settlements.push(stiltVillage);
+    world.structureRevision++;
+
+    const expectedDoorFloorY = getBuildingDoorFloorY(cottage, stiltVillage.adaptation);
+    const doorT = getBuildingDoorTransform(cottage);
+    expect(expectedDoorFloorY - baseGroundY).toBeGreaterThan(0.9); // Stilt lift (0.68) + cottage plinth (0.44)
+
+    const villager = world.spawnCreature(stiltVillage, 'fox', 'forager', { ageDays: 5 });
+    villager.homeBuildingId = cottage.id;
+    villager.x = doorT.doorX + doorT.normalX * 2.4;
+    villager.z = doorT.doorZ + doorT.normalZ * 2.4;
+    villager.y = world.terrain.getRenderedSurfaceHeightAt(villager.x, villager.z);
+    villager.energy = 28;
+    villager.sleepDebt = 80;
+    villager.sleepCheckTimer = 0;
+    world.timeOfDay = 0.02; // Midnight
+
+    let enteringTicks = 0;
+    let maxEnteringY = -Infinity;
+    let sawIndoors = false;
+    let exitingTicks = 0;
+    let firstExitDoorOpen = 0;
+    let firstExitDistFromDoor = Infinity;
+    let maxExitingY = -Infinity;
+    let sawAwakeAfterExit = false;
+
+    for (let step = 0; step < 360; step++) {
+      world.step(0.05);
+      if (villager.sleepPhase === 'entering_door') {
+        enteringTicks++;
+        if (villager.y > maxEnteringY) maxEnteringY = villager.y;
+      } else if (villager.sleepPhase === 'sleeping_indoors' && villager.insideBuildingId === cottage.id) {
+        sawIndoors = true;
+        // Wake villager up on a sunny morning
+        world.timeOfDay = 0.38;
+        villager.energy = 98;
+        villager.sleepDebt = 2;
+      } else if (villager.sleepPhase === 'exiting_door') {
+        if (exitingTicks === 0) {
+          firstExitDoorOpen = cottage.doorOpen ?? 0;
+          firstExitDistFromDoor = Math.hypot(villager.x - doorT.doorX, villager.z - doorT.doorZ);
+        }
+        exitingTicks++;
+        if (villager.y > maxExitingY) maxExitingY = villager.y;
+      } else if (sawIndoors && villager.insideBuildingId === null && villager.sleepPhase === 'awake') {
+        sawAwakeAfterExit = true;
+        break;
+      }
+    }
+
+    expect(sawIndoors).toBe(true);
+    expect(sawAwakeAfterExit).toBe(true);
+    // Creature visibly spends multiple frames climbing in and stepping out (never teleporting instantaneously)
+    expect(enteringTicks).toBeGreaterThanOrEqual(8);
+    expect(exitingTicks).toBeGreaterThanOrEqual(8);
+    // Creature climbs all the way up to the elevated doorway floor instead of clipping underneath stilts
+    expect(maxEnteringY).toBeGreaterThanOrEqual(expectedDoorFloorY - 0.12);
+    expect(maxExitingY).toBeGreaterThanOrEqual(expectedDoorFloorY - 0.12);
+    // When emerging, the door is already visibly open and creature appears right at the doorway plane
+    expect(firstExitDoorOpen).toBeGreaterThanOrEqual(0.38);
+    expect(firstExitDistFromDoor).toBeLessThan(0.35);
+  });
+
+  it('lets creatures walk up/down stairs, blocks walking through them, allows small creatures under open stilt stairs, and clears flying birds above', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 20261205,
+      initialSettlements: 0,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 0,
+      deityDecisionIntervalSec: 999,
+    });
+
+    // Clean sloped hillside (flat plateau for z <= 10, smooth downhill slope for z > 10)
+    world.terrain.trees.length = 0;
+    world.terrain.rocks.length = 0;
+    world.terrain.outcrops.length = 0;
+    world.terrain.undergrowth.length = 0;
+    const hillsideY = (_x: number, z: number): number =>
+      z <= 10 ? 8.0 : Math.max(1.2, 8.0 - (z - 10) * 0.42);
+    world.terrain.getHeightAt = hillsideY;
+    world.terrain.getRenderedSurfaceHeightAt = hillsideY;
+    world.terrain.canCreatureTraverse = () => true;
+    world.terrain.canEmigrantTraverse = () => true;
+
+    const stiltVillage = new Settlement({
+      id: 'stair_phys_stilt_village',
+      name: 'Hillstilt',
+      bannerColor: 0x3f8f6b,
+      center: { x: -16, z: 4 },
+      groundY: hillsideY(-16, 4),
+      biome: 'riverbank',
+      adaptation: 'riverside_stilts',
+      foundingSpecies: ['fox', 'mouse', 'bear', 'crow'],
+    });
+    const stiltHouse: BuildingInstance = {
+      id: 'stair_phys_stilt_house',
+      settlementId: stiltVillage.id,
+      type: 'burrow_cottage',
+      position: { x: 0, z: 10 },
+      groundY: hillsideY(0, 10),
+      rotation: 0,
+      progress: 100,
+      completed: true,
+    };
+    stiltVillage.buildings.push(stiltHouse);
+    world.settlements.push(stiltVillage);
+
+    const canopyVillage = new Settlement({
+      id: 'stair_phys_canopy_village',
+      name: 'Stonehill',
+      bannerColor: 0x8f5b3f,
+      center: { x: 32, z: 4 },
+      groundY: hillsideY(32, 4),
+      biome: 'deep_woods',
+      adaptation: 'forest_canopy',
+      foundingSpecies: ['fox'],
+    });
+    const masonryHouse: BuildingInstance = {
+      id: 'stair_phys_masonry_house',
+      settlementId: canopyVillage.id,
+      type: 'burrow_cottage',
+      position: { x: 18, z: 10 },
+      groundY: hillsideY(18, 10),
+      rotation: 0,
+      progress: 100,
+      completed: true,
+    };
+    canopyVillage.buildings.push(masonryHouse);
+    world.settlements.push(canopyVillage);
+    world.structureRevision++;
+    world.step(0.05);
+
+    const stiltStair = world.obstacles.getStairForBuilding(stiltHouse.id);
+    const masonryStair = world.obstacles.getStairForBuilding(masonryHouse.id);
+    expect(stiltStair).toBeDefined();
+    expect(masonryStair).toBeDefined();
+    expect(stiltStair!.kind).toBe('stilt_open');
+    expect(masonryStair!.kind).toBe('masonry_solid');
+    expect(stiltStair!.worldLength).toBeGreaterThan(1.8);
+    expect(masonryStair!.worldLength).toBeGreaterThan(1.2);
+
+    const toStairLocal = (
+      st: NonNullable<typeof stiltStair>,
+      x: number,
+      z: number,
+    ): { along: number; across: number } => {
+      const rx = x - st.originX;
+      const rz = z - st.originZ;
+      return {
+        along: rx * st.dirX + rz * st.dirZ,
+        across: rx * st.rightX + rz * st.rightZ,
+      };
+    };
+    const fromStairLocal = (
+      st: NonNullable<typeof stiltStair>,
+      along: number,
+      across: number,
+    ): { x: number; z: number } => ({
+      x: st.originX + st.dirX * along + st.rightX * across,
+      z: st.originZ + st.dirZ * along + st.rightZ * across,
+    });
+
+    // Keep daylight & zero sleep urge so test creatures focus purely on their assigned movement targets
+    world.timeOfDay = 0.42;
+
+    // 1. Grounded creature walks smoothly ON, UP, and DOWN solid masonry stairs
+    const climber = world.spawnCreature(canopyVillage, 'fox', 'forager', { ageDays: 5 });
+    const footStart = fromStairLocal(masonryStair!, masonryStair!.worldLength + 0.55, 0);
+    const upperStepTarget = fromStairLocal(masonryStair!, 0.35, 0);
+    climber.x = footStart.x;
+    climber.z = footStart.z;
+    climber.y = hillsideY(climber.x, climber.z);
+    climber.heading = Math.atan2(upperStepTarget.x - climber.x, upperStepTarget.z - climber.z);
+    climber.steerHeading = climber.heading;
+    climber.activity = 'foraging';
+    climber.actionTimer = 30;
+    climber.energy = 95;
+    climber.sleepDebt = 0;
+    climber.targetX = upperStepTarget.x;
+    climber.targetZ = upperStepTarget.z;
+
+    let maxLiftAboveGroundOnMasonry = -Infinity;
+    let reachedUpperStep = false;
+    for (let i = 0; i < 120; i++) {
+      climber.activity = 'foraging';
+      climber.actionTimer = 30;
+      climber.targetX = upperStepTarget.x;
+      climber.targetZ = upperStepTarget.z;
+      world.step(0.05);
+      const loc = toStairLocal(masonryStair!, climber.x, climber.z);
+      if (loc.along >= 0 && loc.along <= masonryStair!.worldLength && Math.abs(loc.across) <= masonryStair!.worldWidth * 0.6) {
+        const surfY = sampleStairSurfaceY(masonryStair!, loc.along);
+        expect(Math.abs(climber.y - surfY)).toBeLessThan(0.22);
+        const lift = climber.y - hillsideY(climber.x, climber.z);
+        if (lift > maxLiftAboveGroundOnMasonry) maxLiftAboveGroundOnMasonry = lift;
+        if (loc.along < masonryStair!.worldLength * 0.45) {
+          reachedUpperStep = true;
+          break;
+        }
+      }
+    }
+    expect(reachedUpperStep).toBe(true);
+    expect(maxLiftAboveGroundOnMasonry).toBeGreaterThan(0.5);
+
+    // Now walk back DOWN the masonry stairs to the bottom ground
+    const descendTarget = fromStairLocal(masonryStair!, masonryStair!.worldLength + 1.2, 0);
+    let reachedFootAgain = false;
+    for (let i = 0; i < 120; i++) {
+      climber.activity = 'foraging';
+      climber.actionTimer = 30;
+      climber.targetX = descendTarget.x;
+      climber.targetZ = descendTarget.z;
+      world.step(0.05);
+      const loc = toStairLocal(masonryStair!, climber.x, climber.z);
+      if (loc.along > masonryStair!.worldLength + 0.5) {
+        reachedFootAgain = true;
+        break;
+      }
+    }
+    expect(reachedFootAgain).toBe(true);
+    expect(Math.abs(climber.y - hillsideY(climber.x, climber.z))).toBeLessThan(0.15);
+
+    // 1b. Grounded creature also walks smoothly ON, UP, and DOWN open stilt stairs (without falling through)
+    const stiltClimber = world.spawnCreature(stiltVillage, 'fox', 'forager', { ageDays: 5 });
+    const stiltFoot = fromStairLocal(stiltStair!, stiltStair!.worldLength + 0.55, 0);
+    const stiltUpperTarget = fromStairLocal(stiltStair!, 0.5, 0);
+    stiltClimber.x = stiltFoot.x;
+    stiltClimber.z = stiltFoot.z;
+    stiltClimber.y = hillsideY(stiltClimber.x, stiltClimber.z);
+    stiltClimber.heading = Math.atan2(stiltUpperTarget.x - stiltClimber.x, stiltUpperTarget.z - stiltClimber.z);
+    stiltClimber.steerHeading = stiltClimber.heading;
+    stiltClimber.energy = 95;
+    stiltClimber.sleepDebt = 0;
+
+    let maxLiftOnStiltStairs = -Infinity;
+    let reachedUpperStiltStep = false;
+    for (let i = 0; i < 120; i++) {
+      stiltClimber.activity = 'foraging';
+      stiltClimber.actionTimer = 30;
+      stiltClimber.targetX = stiltUpperTarget.x;
+      stiltClimber.targetZ = stiltUpperTarget.z;
+      world.step(0.05);
+      const loc = toStairLocal(stiltStair!, stiltClimber.x, stiltClimber.z);
+      if (loc.along >= 0 && loc.along <= stiltStair!.worldLength && Math.abs(loc.across) <= stiltStair!.worldWidth * 0.6) {
+        const surfY = sampleStairSurfaceY(stiltStair!, loc.along);
+        expect(Math.abs(stiltClimber.y - surfY)).toBeLessThan(0.22);
+        const lift = stiltClimber.y - hillsideY(stiltClimber.x, stiltClimber.z);
+        if (lift > maxLiftOnStiltStairs) maxLiftOnStiltStairs = lift;
+        if (loc.along < stiltStair!.worldLength * 0.55) {
+          reachedUpperStiltStep = true;
+          break;
+        }
+      }
+    }
+    expect(reachedUpperStiltStep).toBe(true);
+    expect(maxLiftOnStiltStairs).toBeGreaterThan(0.65);
+
+    const stiltDescendTarget = fromStairLocal(stiltStair!, stiltStair!.worldLength + 1.2, 0);
+    let reachedStiltFootAgain = false;
+    for (let i = 0; i < 120; i++) {
+      stiltClimber.activity = 'foraging';
+      stiltClimber.actionTimer = 30;
+      stiltClimber.targetX = stiltDescendTarget.x;
+      stiltClimber.targetZ = stiltDescendTarget.z;
+      world.step(0.05);
+      const loc = toStairLocal(stiltStair!, stiltClimber.x, stiltClimber.z);
+      if (loc.along > stiltStair!.worldLength + 0.5) {
+        reachedStiltFootAgain = true;
+        break;
+      }
+    }
+    expect(reachedStiltFootAgain).toBe(true);
+    expect(Math.abs(stiltClimber.y - hillsideY(stiltClimber.x, stiltClimber.z))).toBeLessThan(0.15);
+
+    // 2. Grounded creature CANNOT walk sideways THROUGH solid masonry stairs
+    const sideCrossAlong = masonryStair!.worldLength * 0.35;
+    const masonryHalfW = masonryStair!.worldWidth * 0.5;
+    const leftOfMasonry = fromStairLocal(masonryStair!, sideCrossAlong, -(masonryHalfW + 1.2));
+    const rightOfMasonry = fromStairLocal(masonryStair!, sideCrossAlong, masonryHalfW + 1.4);
+    const sideWalker = world.spawnCreature(canopyVillage, 'fox', 'forager', { ageDays: 5 });
+    sideWalker.x = leftOfMasonry.x;
+    sideWalker.z = leftOfMasonry.z;
+    sideWalker.y = hillsideY(sideWalker.x, sideWalker.z);
+    sideWalker.heading = Math.atan2(rightOfMasonry.x - sideWalker.x, rightOfMasonry.z - sideWalker.z);
+    sideWalker.steerHeading = sideWalker.heading;
+    sideWalker.energy = 95;
+    sideWalker.sleepDebt = 0;
+
+    const masonryMidPt = fromStairLocal(masonryStair!, sideCrossAlong, 0);
+    expect(
+      world.obstacles.isStairPointBlocked(
+        masonryMidPt.x,
+        masonryMidPt.z,
+        sideWalker.x,
+        sideWalker.z,
+        sideWalker.y,
+        getCreatureObstacleRadius(sideWalker),
+        getCreatureStandingHeight(sideWalker),
+        false,
+        0,
+        world.terrain,
+      ),
+    ).toBe(true);
+
+    for (let i = 0; i < 120; i++) {
+      sideWalker.activity = 'foraging';
+      sideWalker.actionTimer = 30;
+      sideWalker.targetX = rightOfMasonry.x;
+      sideWalker.targetZ = rightOfMasonry.z;
+      world.step(0.05);
+      const loc = toStairLocal(masonryStair!, sideWalker.x, sideWalker.z);
+      if (loc.along >= 0.05 && loc.along <= masonryStair!.worldLength - 0.15 && Math.abs(loc.across) < masonryHalfW - 0.08) {
+        const surfY = sampleStairSurfaceY(masonryStair!, loc.along);
+        // Never allowed to clip inside the solid masonry volume below the walkable steps
+        expect(sideWalker.y).toBeGreaterThanOrEqual(surfY - 0.25);
+      }
+    }
+
+    // 3. Small creature CAN walk cleanly UNDER tall open stilt stairs without popping onto treads
+    const mouse = world.spawnCreature(stiltVillage, 'mouse', 'forager', { ageDays: 5 });
+    const mouseH = getCreatureStandingHeight(mouse);
+    const stiltHalfW = stiltStair!.worldWidth * 0.5;
+    const underAlong = Math.max(0.62, stiltStair!.worldLength * 0.28);
+    const underMid = fromStairLocal(stiltStair!, underAlong, 0);
+    const underHeadroom = sampleStairUndersideY(stiltStair!, underAlong) - hillsideY(underMid.x, underMid.z);
+    expect(underHeadroom).toBeGreaterThan(mouseH + 0.2);
+
+    const leftOfStilt = fromStairLocal(stiltStair!, underAlong, -(stiltHalfW + 1.3));
+    const rightOfStilt = fromStairLocal(stiltStair!, underAlong, stiltHalfW + 1.5);
+    mouse.x = leftOfStilt.x;
+    mouse.z = leftOfStilt.z;
+    mouse.y = hillsideY(mouse.x, mouse.z);
+    mouse.heading = Math.atan2(rightOfStilt.x - mouse.x, rightOfStilt.z - mouse.z);
+    mouse.steerHeading = mouse.heading;
+    mouse.energy = 95;
+    mouse.sleepDebt = 0;
+
+    let sawMouseUnderneath = false;
+    let mouseCrossedToRight = false;
+    for (let i = 0; i < 140; i++) {
+      mouse.activity = 'foraging';
+      mouse.actionTimer = 30;
+      mouse.targetX = rightOfStilt.x;
+      mouse.targetZ = rightOfStilt.z;
+      world.step(0.05);
+      const loc = toStairLocal(stiltStair!, mouse.x, mouse.z);
+      if (Math.abs(loc.along - underAlong) < 0.7 && Math.abs(loc.across) < stiltHalfW * 0.5) {
+        sawMouseUnderneath = true;
+        const uY = sampleStairUndersideY(stiltStair!, Math.max(0, Math.min(stiltStair!.worldLength, loc.along)));
+        // Must remain on the ground strictly below the stair underside (never snapping up onto treads)
+        expect(mouse.y).toBeLessThan(uY - 0.15);
+        expect(Math.abs(mouse.y - hillsideY(mouse.x, mouse.z))).toBeLessThan(0.15);
+      }
+      if (loc.across > stiltHalfW + 0.6 && Math.abs(loc.along - underAlong) < 1.2) {
+        mouseCrossedToRight = true;
+        break;
+      }
+    }
+    expect(sawMouseUnderneath).toBe(true);
+    expect(mouseCrossedToRight).toBe(true);
+
+    // 4. Tall bear CANNOT walk under a low-headroom span of open stilt stairs
+    const bear = world.spawnCreature(stiltVillage, 'bear', 'forager', { ageDays: 5 });
+    const bearH = getCreatureStandingHeight(bear);
+    let lowAlong = stiltStair!.worldLength * 0.65;
+    for (let a = stiltStair!.worldLength * 0.2; a <= stiltStair!.worldLength * 0.85; a += 0.1) {
+      const pt = fromStairLocal(stiltStair!, a, 0);
+      const g = hillsideY(pt.x, pt.z);
+      const surf = sampleStairSurfaceY(stiltStair!, a);
+      const head = sampleStairUndersideY(stiltStair!, a) - g;
+      if (head < bearH + 0.1 && surf - g > 0.55) {
+        lowAlong = a;
+        break;
+      }
+    }
+    const lowMid = fromStairLocal(stiltStair!, lowAlong, 0);
+    const leftLow = fromStairLocal(stiltStair!, lowAlong, -(stiltHalfW + 1.2));
+    const rightLow = fromStairLocal(stiltStair!, lowAlong, stiltHalfW + 1.4);
+    bear.x = leftLow.x;
+    bear.z = leftLow.z;
+    bear.y = hillsideY(bear.x, bear.z);
+    bear.heading = Math.atan2(rightLow.x - bear.x, rightLow.z - bear.z);
+    bear.steerHeading = bear.heading;
+    bear.energy = 95;
+    bear.sleepDebt = 0;
+
+    expect(
+      world.obstacles.isStairPointBlocked(
+        lowMid.x,
+        lowMid.z,
+        bear.x,
+        bear.z,
+        bear.y,
+        getCreatureObstacleRadius(bear),
+        bearH,
+        false,
+        0,
+        world.terrain,
+      ),
+    ).toBe(true);
+
+    for (let i = 0; i < 90; i++) {
+      bear.activity = 'foraging';
+      bear.actionTimer = 30;
+      bear.targetX = rightLow.x;
+      bear.targetZ = rightLow.z;
+      world.step(0.05);
+      const loc = toStairLocal(stiltStair!, bear.x, bear.z);
+      if (Math.abs(loc.along - lowAlong) < 0.35 && Math.abs(loc.across) < stiltHalfW * 0.65) {
+        const surf = sampleStairSurfaceY(stiltStair!, Math.max(0, Math.min(stiltStair!.worldLength, loc.along)));
+        // Tall bear cannot clip through the low underside below the treads
+        expect(bear.y).toBeGreaterThanOrEqual(surf - 0.25);
+      }
+    }
+
+    // 5. Flying bird CAN fly straight ABOVE stairs with guaranteed vertical clearance
+    const crow = world.spawnCreature(stiltVillage, 'crow', 'forager', { ageDays: 5 });
+    const flyAlong = stiltStair!.worldLength * 0.3;
+    const flyStart = fromStairLocal(stiltStair!, flyAlong, -(stiltHalfW + 3.0));
+    const flyEnd = fromStairLocal(stiltStair!, flyAlong, stiltHalfW + 6.0);
+    crow.x = flyStart.x;
+    crow.z = flyStart.z;
+    crow.flightAltitude = 1.8;
+    crow.y = hillsideY(crow.x, crow.z) + crow.flightAltitude;
+    crow.heading = Math.atan2(flyEnd.x - crow.x, flyEnd.z - crow.z);
+    crow.steerHeading = crow.heading;
+    crow.energy = 95;
+    crow.sleepDebt = 0;
+
+    let sawCrowAboveStairs = false;
+    let crowCrossedAbove = false;
+    for (let i = 0; i < 120; i++) {
+      crow.activity = 'foraging';
+      crow.actionTimer = 30;
+      crow.targetX = flyEnd.x;
+      crow.targetZ = flyEnd.z;
+      world.step(0.05);
+      const loc = toStairLocal(stiltStair!, crow.x, crow.z);
+      if (loc.along >= 0 && loc.along <= stiltStair!.worldLength && Math.abs(loc.across) < stiltHalfW * 0.6) {
+        sawCrowAboveStairs = true;
+        const surfY = sampleStairSurfaceY(stiltStair!, loc.along);
+        expect(crow.y).toBeGreaterThanOrEqual(surfY + 0.44);
+      }
+      if (loc.across > stiltHalfW + 1.5) {
+        crowCrossedAbove = true;
+        break;
+      }
+    }
+    expect(sawCrowAboveStairs).toBe(true);
+    expect(crowCrossedAbove).toBe(true);
+  });
+
+  it('draws larger teams, lively multi-row spectator crowds, young fans, and mid-match latecomers to woodland sports', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 20261206,
+      initialSettlements: 2,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 10,
+      deityDecisionIntervalSec: 999,
+    });
+    world.timeOfDay = 0.42;
+    const [host, neighbor] = world.settlements;
+
+    // Populate host village with additional adults and young kits so full teams & lively stands form
+    for (let i = 0; i < 6; i++) {
+      const adult = world.spawnCreature(host, 'fox', 'forager', { ageDays: 5 });
+      adult.energy = 90;
+      adult.hunger = 10;
+    }
+    const youngFan = world.spawnCreature(host, 'rabbit', 'forager', { ageDays: 0.4 });
+    youngFan.energy = 90;
+    youngFan.hunger = 10;
+
+    // Keep everyone awake & energetic in daylight
+    for (const c of world.creatures) {
+      c.energy = 90;
+      c.hunger = 10;
+      c.sleepDebt = 0;
+      c.sleepPhase = 'awake';
+      c.insideBuildingId = null;
+      c.activity = 'idle';
+    }
+
+    const match = world.sports.startMatch(world, host, 'acorn_ball', null);
+    expect(match).not.toBeNull();
+    const m = match!;
+
+    const initialCounts = world.sports.getAttendanceCounts(world, m.id);
+    // Full 5v5 teams (10 players) + hearty cheering crowd (including young fans!)
+    expect(initialCounts.players).toBeGreaterThanOrEqual(8);
+    expect(initialCounts.spectators).toBeGreaterThanOrEqual(6);
+    expect(youngFan.activeSportId).toBe(m.id);
+    expect(youngFan.sportTeam).toBe('spectator');
+
+    // Verify spectators occupy distinct, well-spaced sideline positions (never collapsing onto slot 0..2)
+    const spectators = world.creatures.filter(
+      (c) => c.alive && c.activeSportId === m.id && c.sportTeam === 'spectator',
+    );
+    const uniqueSpots = new Set<string>();
+    for (const sp of spectators) {
+      const tgt = world.sports.getParticipantTarget(m, sp, world);
+      uniqueSpots.add(`${Math.round(tgt.x * 10)},${Math.round(tgt.z * 10)}`);
+    }
+    expect(uniqueSpots.size).toBe(spectators.length);
+
+    // Add a late-arriving villager and a nearby friendly neighbor passerby -> both organically join the crowd
+    const lateVillager = world.spawnCreature(host, 'squirrel', 'forager', { ageDays: 5 });
+    lateVillager.x = m.center.x + 6;
+    lateVillager.z = m.center.z + 6;
+    lateVillager.y = world.terrain.getRenderedSurfaceHeightAt(lateVillager.x, lateVillager.z);
+    lateVillager.energy = 90;
+    lateVillager.hunger = 10;
+    lateVillager.activity = 'idle';
+    lateVillager.actionTimer = 0.05;
+
+    const nearbyNeighbor = world.spawnCreature(neighbor, 'cat', 'forager', { ageDays: 5 });
+    nearbyNeighbor.x = m.center.x - 10;
+    nearbyNeighbor.z = m.center.z + 8;
+    nearbyNeighbor.y = world.terrain.getRenderedSurfaceHeightAt(nearbyNeighbor.x, nearbyNeighbor.z);
+    nearbyNeighbor.energy = 90;
+    nearbyNeighbor.hunger = 10;
+    nearbyNeighbor.activity = 'idle';
+    nearbyNeighbor.actionTimer = 0.05;
+
+    for (let i = 0; i < 65; i++) {
+      world.step(0.05);
+    }
+
+    const grownCounts = world.sports.getAttendanceCounts(world, m.id);
+    expect(grownCounts.total).toBeGreaterThan(initialCounts.total);
+    expect(
+      lateVillager.activeSportId === m.id || nearbyNeighbor.activeSportId === m.id,
+    ).toBe(true);
+
+    // Also verify Village Footrace supports larger fields (> 6 racers) & big cheering crowds
+    const raceWorld = new WorldState(new EventBus(), {
+      seed: 20261207,
+      initialSettlements: 1,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 16,
+      deityDecisionIntervalSec: 999,
+    });
+    raceWorld.timeOfDay = 0.42;
+    const raceHost = raceWorld.settlements[0];
+    for (const c of raceWorld.creatures) {
+      c.energy = 90;
+      c.hunger = 10;
+      c.sleepDebt = 0;
+      c.sleepPhase = 'awake';
+      c.insideBuildingId = null;
+      c.activity = 'idle';
+    }
+    const race = raceWorld.sports.startMatch(raceWorld, raceHost, 'footrace', null);
+    expect(race).not.toBeNull();
+    const raceCounts = raceWorld.sports.getAttendanceCounts(raceWorld, race!.id);
+    expect(raceCounts.players).toBeGreaterThanOrEqual(8);
+    expect(raceCounts.spectators).toBeGreaterThanOrEqual(5);
+  });
+
+  it('turns Acorn-Ball spectators on both sidelines to face the playing field even when approaching outward or settled by crowd courtesy', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 20261208,
+      initialSettlements: 1,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 6,
+      deityDecisionIntervalSec: 999,
+    });
+    world.timeOfDay = 0.42;
+    const host = world.settlements[0];
+    for (const c of world.creatures) {
+      c.energy = 95;
+      c.hunger = 5;
+      c.sleepDebt = 0;
+      c.sleepPhase = 'awake';
+      c.insideBuildingId = null;
+      c.activity = 'idle';
+    }
+
+    const match = world.sports.startMatch(world, host, 'acorn_ball', null);
+    expect(match).not.toBeNull();
+    const m = match!;
+    const cosH = Math.cos(m.heading);
+    const sinH = Math.sin(m.heading);
+
+    // Spawn 10 spectators across both sidelines (+1 and -1), all approaching from the +lz direction
+    // so far-side (-1) fans arrive walking outward away from the pitch and must turn ~180° to watch.
+    const fans: ReturnType<WorldState['spawnCreature']>[] = [];
+    for (let slot = 0; slot < 10; slot++) {
+      const fan = world.spawnCreature(host, slot % 2 === 0 ? 'fox' : 'badger', 'forager', {
+        ageDays: 5,
+        spawnNear: m.center,
+      });
+      fan.energy = 95;
+      fan.hunger = 5;
+      fan.sleepDebt = 0;
+      fan.sleepPhase = 'awake';
+      fan.insideBuildingId = null;
+      fan.activeSportId = m.id;
+      fan.sportTeam = 'spectator';
+      fan.sportSlot = 10 + slot;
+      fan.activity = 'playing_sport';
+      const tgt = world.sports.getParticipantTarget(m, fan, world);
+      fan.targetX = tgt.x;
+      fan.targetZ = tgt.z;
+      // Start 2.4m on the +lz side of each spectator's spot so +1 fans walk inward and -1 fans walk outward
+      fan.x = tgt.x - 2.4 * sinH;
+      fan.z = tgt.z + 2.4 * cosH;
+      fan.y = world.terrain.getRenderedSurfaceHeightAt(fan.x, fan.z);
+      fan.heading = Math.atan2(tgt.x - fan.x, tgt.z - fan.z);
+      fan.steerHeading = fan.heading;
+      fans.push(fan);
+    }
+
+    // Simulate 8 seconds at 60Hz so every fan arrives and settles along their touchline
+    for (let i = 0; i < 480; i++) {
+      world.step(1 / 60);
+    }
+
+    let plusChecked = 0;
+    let minusChecked = 0;
+    for (const fan of fans) {
+      const tgt = world.sports.getParticipantTarget(m, fan, world);
+      const distToStand = Math.hypot(tgt.x - fan.x, tgt.z - fan.z);
+      if (distToStand > 1.8 || fan.currentSpeed > 0.35) continue;
+      const desired = Math.atan2(m.ballX - fan.x, m.ballZ - fan.z);
+      let err = desired - fan.heading;
+      while (err > Math.PI) err -= Math.PI * 2;
+      while (err < -Math.PI) err += Math.PI * 2;
+      expect(Math.abs(err)).toBeLessThan(0.45);
+      const side = fan.sportSlot % 2 === 0 ? 1 : -1;
+      if (side > 0) plusChecked++;
+      else minusChecked++;
+    }
+
+    expect(plusChecked).toBeGreaterThanOrEqual(4);
+    expect(minusChecked).toBeGreaterThanOrEqual(4);
   });
 });

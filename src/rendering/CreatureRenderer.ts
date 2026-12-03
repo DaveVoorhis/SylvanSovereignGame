@@ -1803,15 +1803,26 @@ export class CreatureRenderer {
         rig.lastSimAnimPhase = c.animPhase;
         continue;
       }
+      const wasVisible = rig.root.visible;
       rig.root.visible = true;
+      if (!wasVisible) {
+        // Snap immediately to the doorway/wake position instead of lerping through solid walls from building center
+        rig.root.position.set(c.x, c.y, c.z);
+        rig.root.rotation.y = c.heading;
+        rig.stridePhase = c.animPhase;
+        rig.lastSimAnimPhase = c.animPhase;
+        rig.sleepBlend = 0;
+      }
 
       const prevRootX = rig.root.position.x;
       const prevRootZ = rig.root.position.z;
 
       // Frame-rate independent exponential position interpolation
-      rig.root.position.x += (c.x - rig.root.position.x) * posLerp;
-      rig.root.position.y += (c.y - rig.root.position.y) * posLerp;
-      rig.root.position.z += (c.z - rig.root.position.z) * posLerp;
+      const isDoorTransit = c.sleepPhase === 'entering_door' || c.sleepPhase === 'exiting_door';
+      const effectivePosLerp = isDoorTransit ? 1 - Math.exp(-22 * safeDt) : posLerp;
+      rig.root.position.x += (c.x - rig.root.position.x) * effectivePosLerp;
+      rig.root.position.y += (c.y - rig.root.position.y) * effectivePosLerp;
+      rig.root.position.z += (c.z - rig.root.position.z) * effectivePosLerp;
 
       const isBird = c.def.locomotion === 'fly';
       const isDuck = c.species === 'duck';
@@ -1830,14 +1841,25 @@ export class CreatureRenderer {
 
       // Prevent Y-interpolation lag from slicing grounded creatures through convex mountain crests
       // or letting flying birds dip through bridge arches during rapid lateral flight
-      if (isBird && this.world.bridges.length > 0) {
-        const aerialBridgeY = this.world.terrain.getAerialBridgeClearanceY(
-          this.world.bridges,
-          rig.root.position.x,
-          rig.root.position.z,
-        );
-        if (aerialBridgeY !== null && rig.root.position.y < aerialBridgeY) {
-          rig.root.position.y = aerialBridgeY;
+      if (isBird) {
+        if (this.world.bridges.length > 0) {
+          const aerialBridgeY = this.world.terrain.getAerialBridgeClearanceY(
+            this.world.bridges,
+            rig.root.position.x,
+            rig.root.position.z,
+          );
+          if (aerialBridgeY !== null && rig.root.position.y < aerialBridgeY) {
+            rig.root.position.y = aerialBridgeY;
+          }
+        }
+        if (isAirborne) {
+          const aerialStairY = this.world.obstacles.getAerialStairClearanceY(
+            rig.root.position.x,
+            rig.root.position.z,
+          );
+          if (aerialStairY !== null && rig.root.position.y < aerialStairY) {
+            rig.root.position.y = aerialStairY;
+          }
         }
       } else if (!isAirborne && !isFish && !isSwimmingInWater && bridgeYAtRig === null) {
         const renderedGroundY = this.world.terrain.getRenderedSurfaceHeightAt(

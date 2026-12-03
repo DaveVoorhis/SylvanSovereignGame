@@ -18,7 +18,7 @@ import type {
   WeatherType,
 } from '@core/Types';
 import { Creature, type CreatureSnapshot } from './creatures/Creature';
-import { CreatureAI } from './creatures/CreatureAI';
+import { CreatureAI, getCreatureStandingHeight } from './creatures/CreatureAI';
 import {
   SPECIES_CATALOG,
   SPECIES_BASE_LIFESPAN_DAYS,
@@ -30,6 +30,7 @@ import { ProceduralGod, type DeitySnapshot } from './deity/ProceduralGod';
 import { BUILDING_CATALOG } from './settlements/BuildingCatalog';
 import {
   Settlement,
+  computeDoorTransitElevation,
   computeDryStructureGroundY,
   getBuildingDoorThresholdPos,
   getBuildingDoorTransform,
@@ -215,7 +216,14 @@ export class WorldState {
 
     if (!options?.skipInitialPopulation) {
       this.settlementManager.createInitialSettlements(this);
-      this.obstacles.sync(this.terrain, this.settlements, this.bridges, this.structureRevision, this.habitatScars);
+      this.obstacles.sync(
+        this.terrain,
+        this.settlements,
+        this.bridges,
+        this.structureRevision,
+        this.habitatScars,
+        this.sports.activeMatches,
+      );
       this.mushrooms.seedInitialPatches(this);
       this.diplomacy.initialize(this.settlements, this);
 
@@ -244,7 +252,14 @@ export class WorldState {
       reproductionCooldown?: number;
     } = {},
   ): Creature {
-    this.obstacles.sync(this.terrain, this.settlements, this.bridges, this.structureRevision, this.habitatScars);
+    this.obstacles.sync(
+      this.terrain,
+      this.settlements,
+      this.bridges,
+      this.structureRevision,
+      this.habitatScars,
+      this.sports.activeMatches,
+    );
     const def = SPECIES_CATALOG[species];
     const isNewborn = options.ageDays !== undefined && options.ageDays < 0.75;
     const sizeScale = def.bodyScale * (isNewborn ? 0.46 : 1.0);
@@ -693,10 +708,12 @@ export class WorldState {
           this.openBuildingDoor(found.building, 1.55, snapDoorOpen);
         }
         const doorT = getBuildingDoorTransform(found.building);
+        const stair = this.obstacles.getStairForBuilding(found.building.id);
         const threshold = getBuildingDoorThresholdPos(
           found.building,
           Math.max(0.45, creature.getSizeScale() * 0.45 + 0.25),
           found.settlement.adaptation,
+          stair,
         );
         creature.x = threshold.x;
         creature.z = threshold.z;
@@ -709,7 +726,15 @@ export class WorldState {
         } else if (creature.def.aquatic && groundY < waterLevel - 0.02) {
           creature.y = waterLevel - 0.08 * creature.getSizeScale();
         } else {
-          creature.y = groundY;
+          creature.y = computeDoorTransitElevation(
+            creature.x,
+            creature.z,
+            found.building,
+            found.settlement.adaptation,
+            this.terrain,
+            threshold,
+            stair,
+          );
         }
       }
       creature.insideBuildingId = null;
@@ -974,11 +999,26 @@ export class WorldState {
     try {
       this.deity.tick(this, dt);
       this.settlementManager.tick(this, dt);
-      this.obstacles.sync(this.terrain, this.settlements, this.bridges, this.structureRevision, this.habitatScars);
+      this.obstacles.sync(
+        this.terrain,
+        this.settlements,
+        this.bridges,
+        this.structureRevision,
+        this.habitatScars,
+        this.sports.activeMatches,
+      );
       this.diplomacy.tick(this, dt);
       this.wars.tick(this, dt);
       this.festivals.tick(this, dt);
       this.sports.tick(this, dt);
+      this.obstacles.sync(
+        this.terrain,
+        this.settlements,
+        this.bridges,
+        this.structureRevision,
+        this.habitatScars,
+        this.sports.activeMatches,
+      );
 
       this.creatureAI.prepareStep(this);
       const alive = this.aliveCreatures;
@@ -1231,10 +1271,7 @@ export class WorldState {
         if (!terrain.isWalkable(x, z, false)) return false;
         if (terrain.getHeightAt(x, z) < terrain.waterLevel + 0.12) return false;
         if (terrain.getSlopeAt(x, z) > slopeLimit) return false;
-        if (rimOffset !== null && !isDryFootprintAboveWater(terrain, x, z, 2.4, rimOffset)) {
-          return false;
-        }
-        return true;
+        return rimOffset === null || isDryFootprintAboveWater(terrain, x, z, 2.4, rimOffset);
       };
 
       const hasCenterConflict = (
@@ -1352,13 +1389,10 @@ export class WorldState {
           if (!terrain.isWalkable(x, z, false)) return false;
           if (terrain.getHeightAt(x, z) < terrain.waterLevel + 0.12) return false;
           if (terrain.getSlopeAt(x, z) > slopeLimit) return false;
-          if (
-            rimWaterOffset !== null &&
-            !isDryFootprintAboveWater(terrain, x, z, bp.footprintRadius, rimWaterOffset)
-          ) {
-            return false;
-          }
-          return true;
+          return (
+            rimWaterOffset === null ||
+            isDryFootprintAboveWater(terrain, x, z, bp.footprintRadius, rimWaterOffset)
+          );
         };
 
         const hasSpotConflict = (
@@ -1490,6 +1524,7 @@ export class WorldState {
       this.bridges,
       this.structureRevision,
       this.habitatScars,
+      this.sports.activeMatches,
     );
 
     // 4. Sync creatures inside relocated/re-elevated buildings and nudge stranded outdoor creatures.
@@ -1565,6 +1600,28 @@ export class WorldState {
         ) {
           c.x = this.obstacles.resX;
           c.z = this.obstacles.resZ;
+        }
+        if (this.obstacles.getStairs().length > 0) {
+          this.obstacles.resolveStairCollisionsInto(
+            c.x,
+            c.z,
+            c.x,
+            c.z,
+            c.y,
+            cRadius,
+            getCreatureStandingHeight(c),
+            c.def.aerial,
+            alt,
+            terrain,
+          );
+          if (
+            (this.obstacles.resX !== c.x || this.obstacles.resZ !== c.z) &&
+            terrain.isWithinPlayableArea(this.obstacles.resX, this.obstacles.resZ, 2.0) &&
+            terrain.canCreatureTraverse(this.obstacles.resX, this.obstacles.resZ, c.def)
+          ) {
+            c.x = this.obstacles.resX;
+            c.z = this.obstacles.resZ;
+          }
         }
       }
 

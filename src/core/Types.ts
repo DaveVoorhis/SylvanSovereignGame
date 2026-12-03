@@ -111,6 +111,7 @@ export type CreatureActivity =
 
 export type SportDiscipline = 'acorn_ball' | 'river_regatta' | 'footrace';
 export type SportTeam = 'home' | 'away' | 'spectator';
+export type AcornBallPhase = 'waiting_for_players' | 'live' | 'goal_drop' | 'returning_ball';
 
 export type WarWeapon = 'spear' | 'sword' | 'battle_axe' | 'war_club' | 'bow';
 
@@ -269,7 +270,7 @@ export interface ActiveSportMatch {
   readonly pitchHalfWidth: number;
   readonly homeColorHex: number;
   readonly awayColorHex: number;
-  readonly startedAt: number;
+  startedAt: number;
   readonly startedDay: number;
   readonly duration: number;
   readonly waypoints: readonly Vec2[];
@@ -291,6 +292,20 @@ export interface ActiveSportMatch {
   racerProgress: Record<string, number>;
   winnerCreatureId: string | null;
   goalCelebrationTimer: number;
+  /** Current sub-phase of an Acorn-Ball match (waiting for opposing players, live play, gravity drop, or ball return). */
+  acornBallPhase?: AcornBallPhase;
+  /** World timestamp when the match was initially created (used to cap pre-kickoff wait time). */
+  matchCreatedAt?: number;
+  /** Live 3D velocity of the ball during gravity drop / goal-net rebound. */
+  ballVx?: number;
+  ballVy?: number;
+  ballVz?: number;
+  /** Designated player walking to fetch the fallen ball from the goal and return it to center. */
+  ballRetrieverId?: string | null;
+  /** Goal side (+1 or -1 in local pitch X) where the latest goal was scored. */
+  goalScoredSide?: -1 | 1 | null;
+  /** Elapsed seconds spent dropping/returning the ball after a goal (safety timeout guard). */
+  ballReturnTimer?: number;
 }
 
 export interface ActiveDivineInfluence {

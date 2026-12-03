@@ -1,5 +1,19 @@
-import type { BiomeType, BuildingType, HabitatScar, VillageAdaptationId } from '@core/Types';
+import type {
+  ActiveSportMatch,
+  BiomeType,
+  BuildingType,
+  HabitatScar,
+  VillageAdaptationId,
+} from '@core/Types';
 import { BUILDING_CATALOG } from '@simulation/settlements/BuildingCatalog';
+import {
+  computeBuildingStairSpec,
+  evaluateStairInteractionInto,
+  sampleStairSurfaceY,
+  sampleStairUndersideY,
+  type BuildingStairSpec,
+  type StairInteractionResult,
+} from '@simulation/settlements/BuildingStairs';
 import type { Settlement } from '@simulation/settlements/Settlement';
 import { isPointNearBridge, type BridgeInstance } from './Bridge';
 import type { OutcropSpot, PropSpot, TerrainMap, TreeSpot } from './TerrainMap';
@@ -10,7 +24,7 @@ export const HEARTH_FIRE_KEEP_OUT_RADIUS = 1.65;
 /** Radius cleared of trees around initial settlement centers (matches FloraRenderer). */
 export const INITIAL_CLEARING_TREE_RADIUS = 11.5;
 
-export type ObstacleKind = 'hearth' | 'bench' | 'building' | 'tree' | 'rock' | 'bush';
+export type ObstacleKind = 'hearth' | 'bench' | 'building' | 'tree' | 'rock' | 'bush' | 'goal_net';
 
 export interface SolidObstacle {
   readonly id: number;
@@ -162,7 +176,7 @@ const INV_CELL_SIZE = 1 / CELL_SIZE;
 /**
  * Headless uniform spatial-hash obstacle map covering all solid world features:
  * buildings, tree trunks (excluding cleared settlement/building/scarred trees), mossy boulders,
- * plump berry bushes, settlement hearth firepits, and town benches.
+ * plump berry bushes, settlement hearth firepits, town benches, and active Acorn-Ball goal nets.
  */
 export class ObstacleMap {
   private grid: (SolidObstacle[] | null)[] = [];
@@ -171,6 +185,16 @@ export class ObstacleMap {
   private gridDim = 0;
   private readonly allObstacles: SolidObstacle[] = [];
   private readonly scratch: SolidObstacle[] = [];
+  private readonly allStairs: BuildingStairSpec[] = [];
+  private readonly stairsByBuilding = new Map<string, BuildingStairSpec>();
+  private readonly stairScratch: StairInteractionResult = {
+    mode: 'none',
+    surfaceY: 0,
+    undersideY: -Infinity,
+    aerialMinY: -Infinity,
+    pushX: 0,
+    pushZ: 0,
+  };
 
   // Cached static flora obstacle objects per TerrainMap to avoid reallocating ~4k objects on every build
   private cachedTerrain: TerrainMap | null = null;
@@ -183,44 +207,67 @@ export class ObstacleMap {
   resX = 0;
   resZ = 0;
   resCollided = false;
+  /** Zero-allocation stair elevation output populated by sampleStairElevationForCreature. */
+  stairSurfaceY = -Infinity;
+  stairAerialMinY = -Infinity;
 
   private lastSettlementCount = -1;
   private lastBuildingCount = -1;
+  private lastCompletedBuildingCount = -1;
   private lastBridgeCount = -1;
   private lastStructureRevision = -1;
+  private lastSportsSignature = '';
   private queryStamp = 0;
   private _version = 0;
 
-  /** Monotonic version incremented whenever settlements, buildings, or habitat scars change and the grid rebuilds. */
+  /** Monotonic version incremented whenever settlements, buildings, habitat scars, or goal nets change and the grid rebuilds. */
   get version(): number {
     return this._version;
   }
 
-  /** Rebuilds the spatial grid whenever settlements, buildings, bridges, or cleared habitat scars change. */
+  /** Rebuilds the spatial grid whenever settlements, buildings, bridges, cleared habitat scars, or active Acorn-Ball venues change. */
   sync(
     terrain: TerrainMap,
     settlements: readonly Settlement[],
     bridges: readonly BridgeInstance[] = [],
     structureRevision = 0,
     habitatScars: readonly HabitatScar[] = [],
+    activeMatches: readonly ActiveSportMatch[] = [],
   ): void {
     let totalBuildings = 0;
+    let totalCompletedBuildings = 0;
     for (const s of settlements) {
       totalBuildings += s.buildings.length;
+      for (let bi = 0; bi < s.buildings.length; bi++) {
+        if (s.buildings[bi].completed && !s.buildings[bi].disassembling) {
+          totalCompletedBuildings++;
+        }
+      }
+    }
+    let sportsSig = '';
+    for (let i = 0; i < activeMatches.length; i++) {
+      const m = activeMatches[i];
+      if (m.discipline === 'acorn_ball') {
+        sportsSig += `${m.id}|`;
+      }
     }
     if (
       settlements.length === this.lastSettlementCount &&
       totalBuildings === this.lastBuildingCount &&
+      totalCompletedBuildings === this.lastCompletedBuildingCount &&
       bridges.length === this.lastBridgeCount &&
-      structureRevision === this.lastStructureRevision
+      structureRevision === this.lastStructureRevision &&
+      sportsSig === this.lastSportsSignature
     ) {
       return;
     }
 
     this.lastSettlementCount = settlements.length;
     this.lastBuildingCount = totalBuildings;
+    this.lastCompletedBuildingCount = totalCompletedBuildings;
     this.lastBridgeCount = bridges.length;
     this.lastStructureRevision = structureRevision;
+    this.lastSportsSignature = sportsSig;
     this._version++;
 
     const neededHalf = Math.ceil((terrain.halfSize + 48) * INV_CELL_SIZE) + 2;
@@ -237,6 +284,8 @@ export class ObstacleMap {
       this.activeCellIndices.length = 0;
     }
     this.allObstacles.length = 0;
+    this.allStairs.length = 0;
+    this.stairsByBuilding.clear();
 
     if (this.cachedTerrain !== terrain || this.cachedRockObs.length !== terrain.rocks.length) {
       this.cachedTerrain = terrain;
@@ -378,6 +427,44 @@ export class ObstacleMap {
           4.2,
           'building',
         );
+        if (b.completed && !b.disassembling) {
+          const stairSpec = computeBuildingStairSpec(b, s.adaptation, terrain, false);
+          if (stairSpec) {
+            this.allStairs.push(stairSpec);
+            this.stairsByBuilding.set(b.id, stairSpec);
+          }
+        }
+      }
+    }
+
+    // 2b. Active Acorn-Ball goalposts & solid woven nets (open front goal mouth; impenetrable back & side nets)
+    const goalHalfW = 1.45;
+    const goalDepth = 0.8;
+    for (let mIdx = 0; mIdx < activeMatches.length; mIdx++) {
+      const m = activeMatches[mIdx];
+      if (m.discipline !== 'acorn_ball') continue;
+      const cosH = Math.cos(m.heading);
+      const sinH = Math.sin(m.heading);
+      const toWorld = (lx: number, lz: number) => ({
+        x: m.center.x + lx * cosH - lz * sinH,
+        z: m.center.z + lx * sinH + lz * cosH,
+      });
+      for (const side of [-1, 1] as const) {
+        // Impenetrable back-net wall across full goal width
+        const backLx = side * (m.pitchHalfLength + goalDepth + 0.05);
+        const backSegs = 8;
+        for (let k = 0; k <= backSegs; k++) {
+          const lz = -goalHalfW + (k / backSegs) * (goalHalfW * 2);
+          const p = toWorld(backLx, lz);
+          addObstacle(p.x, p.z, 0.28, 1.85, 'goal_net');
+        }
+        // Solid side-net walls & front timber goalposts
+        for (const sz of [-1, 1] as const) {
+          for (const depthOff of [0.02, 0.42, 0.82]) {
+            const p = toWorld(side * (m.pitchHalfLength + depthOff), sz * (goalHalfW + 0.04));
+            addObstacle(p.x, p.z, 0.24, 1.85, 'goal_net');
+          }
+        }
       }
     }
 
@@ -475,6 +562,209 @@ export class ObstacleMap {
     return this.allObstacles;
   }
 
+  /** Returns a read-only view of all active building staircases for physics, elevation & tests. */
+  getStairs(): readonly BuildingStairSpec[] {
+    return this.allStairs;
+  }
+
+  /** Looks up the active staircase descriptor for a given building ID, if any. */
+  getStairForBuilding(buildingId: string): BuildingStairSpec | undefined {
+    return this.stairsByBuilding.get(buildingId);
+  }
+
+  /**
+   * Returns true if moving from (prevX, prevZ, prevY) to (nx, nz) would walk through
+   * a solid stair wall or low stair underside (returns false when walking on/up/down,
+   * walking under open high-headroom stilt stairs, or flying above stairs).
+   */
+  isStairPointBlocked(
+    nx: number,
+    nz: number,
+    prevX: number,
+    prevZ: number,
+    prevY: number,
+    creatureR: number,
+    creatureHeight: number,
+    isAerial: boolean,
+    flightAltitude: number,
+    terrain: TerrainMap,
+  ): boolean {
+    if (this.allStairs.length === 0) return false;
+    if (isAerial && flightAltitude > 0.3) return false;
+    const out = this.stairScratch;
+    for (let i = 0; i < this.allStairs.length; i++) {
+      const st = this.allStairs[i];
+      const dx = nx - st.boundCenterX;
+      const dz = nz - st.boundCenterZ;
+      const maxR = st.boundRadius + creatureR;
+      if (dx * dx + dz * dz > maxR * maxR) continue;
+      const mode = evaluateStairInteractionInto(
+        st,
+        nx,
+        nz,
+        prevX,
+        prevZ,
+        prevY,
+        creatureR,
+        creatureHeight,
+        isAerial,
+        flightAltitude,
+        terrain,
+        out,
+      );
+      if (mode === 'blocked') return true;
+    }
+    return false;
+  }
+
+  /**
+   * Enforces 2.5D staircase collisions: allows walking on/up/down stairs, walking underneath
+   * open high-headroom stilt stairs, and flying above stairs, while physically pushing back
+   * any creature trying to clip through solid stairs or low undersides.
+   */
+  resolveStairCollisionsInto(
+    nx: number,
+    nz: number,
+    prevX: number,
+    prevZ: number,
+    prevY: number,
+    creatureR: number,
+    creatureHeight: number,
+    isAerial: boolean,
+    flightAltitude: number,
+    terrain: TerrainMap,
+  ): void {
+    let px = nx;
+    let pz = nz;
+    let collided = false;
+    if (this.allStairs.length > 0 && !(isAerial && flightAltitude > 0.3)) {
+      const out = this.stairScratch;
+      for (let pass = 0; pass < 2; pass++) {
+        let moved = false;
+        for (let i = 0; i < this.allStairs.length; i++) {
+          const st = this.allStairs[i];
+          const dx = px - st.boundCenterX;
+          const dz = pz - st.boundCenterZ;
+          const maxR = st.boundRadius + creatureR;
+          if (dx * dx + dz * dz > maxR * maxR) continue;
+          const mode = evaluateStairInteractionInto(
+            st,
+            px,
+            pz,
+            prevX,
+            prevZ,
+            prevY,
+            creatureR,
+            creatureHeight,
+            isAerial,
+            flightAltitude,
+            terrain,
+            out,
+          );
+          if (mode === 'blocked') {
+            px = out.pushX;
+            pz = out.pushZ;
+            collided = true;
+            moved = true;
+          } else if (mode === 'walk_on' && (out.pushX !== px || out.pushZ !== pz)) {
+            px = out.pushX;
+            pz = out.pushZ;
+            moved = true;
+          }
+        }
+        if (!moved) break;
+      }
+    }
+    this.resX = px;
+    this.resZ = pz;
+    this.resCollided = collided;
+  }
+
+  /**
+   * Populates `this.stairSurfaceY` (walkable step elevation if creature is ON stairs, or -Infinity
+   * if walking underneath or not on stairs) and `this.stairAerialMinY` (minimum flying altitude over stairs).
+   */
+  sampleStairElevationForCreature(
+    x: number,
+    z: number,
+    prevY: number,
+    creatureHeight: number,
+    isAerial: boolean,
+    flightAltitude: number,
+    terrain: TerrainMap,
+  ): void {
+    this.stairSurfaceY = -Infinity;
+    this.stairAerialMinY = -Infinity;
+    if (this.allStairs.length === 0) return;
+
+    const isFlying = isAerial && flightAltitude > 0.3;
+    for (let i = 0; i < this.allStairs.length; i++) {
+      const st = this.allStairs[i];
+      const dx = x - st.boundCenterX;
+      const dz = z - st.boundCenterZ;
+      const maxR = st.boundRadius + 0.35;
+      if (dx * dx + dz * dz > maxR * maxR) continue;
+
+      const rx = x - st.originX;
+      const rz = z - st.originZ;
+      const along = rx * st.dirX + rz * st.dirZ;
+      const across = rx * st.rightX + rz * st.rightZ;
+      const halfW = st.worldWidth * 0.5;
+
+      if (along < -0.05 || along > st.worldLength + 0.18 || Math.abs(across) > halfW + 0.12) {
+        continue;
+      }
+      const clampedAlong = Math.max(0, Math.min(st.worldLength, along));
+      const surfaceY = sampleStairSurfaceY(st, clampedAlong);
+
+      if (isFlying) {
+        const minY = surfaceY + 0.45;
+        if (minY > this.stairAerialMinY) this.stairAerialMinY = minY;
+        continue;
+      }
+
+      const groundY = Math.max(
+        terrain.getHeightAt(x, z),
+        terrain.getRenderedSurfaceHeightAt(x, z),
+      );
+      if (st.isOpenUnderneath) {
+        const undersideY = sampleStairUndersideY(st, clampedAlong);
+        const headroom = undersideY - groundY;
+        const canFitUnder = headroom >= creatureHeight + 0.14;
+        // Creature walking underneath open stilt stairs stays on the ground instead of snapping up onto treads
+        if (canFitUnder && prevY <= undersideY - 0.12 && prevY <= groundY + 0.28) {
+          continue;
+        }
+      }
+
+      if (surfaceY > this.stairSurfaceY) {
+        this.stairSurfaceY = surfaceY;
+      }
+    }
+  }
+
+  /** Minimum world Y for an airborne bird crossing directly over any building staircase, or null. */
+  getAerialStairClearanceY(x: number, z: number): number | null {
+    if (this.allStairs.length === 0) return null;
+    let minY = -Infinity;
+    for (let i = 0; i < this.allStairs.length; i++) {
+      const st = this.allStairs[i];
+      const dx = x - st.boundCenterX;
+      const dz = z - st.boundCenterZ;
+      const maxR = st.boundRadius + 0.4;
+      if (dx * dx + dz * dz > maxR * maxR) continue;
+      const rx = x - st.originX;
+      const rz = z - st.originZ;
+      const along = rx * st.dirX + rz * st.dirZ;
+      const across = rx * st.rightX + rz * st.rightZ;
+      if (along < -0.15 || along > st.worldLength + 0.2 || Math.abs(across) > st.worldWidth * 0.5 + 0.35) {
+        continue;
+      }
+      const clearance = sampleStairSurfaceY(st, Math.max(0, Math.min(st.worldLength, along))) + 0.45;
+      if (clearance > minY) minY = clearance;
+    }
+    return minY > -Infinity ? minY : null;
+  }
   /** Effective exclusion radius for a given obstacle and creature body radius. */
   getEffectiveRadius(obs: SolidObstacle, creatureRadius: number): number {
     return Math.max(obs.radius + creatureRadius, obs.minTotalRadius);
@@ -515,7 +805,7 @@ export class ObstacleMap {
 
   /**
    * Pushes a candidate destination or spawn point smoothly outside all nearby solid obstacles
-   * using up to 3 separation passes so it never settles inside a building, tree, rock, or fire.
+   * using up to 5 separation passes so it never settles inside a building, tree, rock, fire, or goal net.
    * Zero-allocation variant writes coordinates to `this.resX` and `this.resZ`.
    */
   pushPointOutsideObstaclesInto(
@@ -599,7 +889,7 @@ export class ObstacleMap {
 
   /**
    * Resolves physical overlaps against nearby solid obstacles (multi-pass circle separation)
-   * so creatures can never clip through buildings, tree trunks, boulders, bushes, benches, or fires.
+   * so creatures can never clip through buildings, tree trunks, boulders, bushes, benches, fires, or goal nets.
    * Zero-allocation variant writes results to `this.resX`, `this.resZ`, and `this.resCollided`.
    */
   resolveCollisionsInto(

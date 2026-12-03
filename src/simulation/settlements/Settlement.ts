@@ -10,6 +10,7 @@ import {
   type VillageAdaptationId,
 } from '@core/Types';
 import { BUILDING_CATALOG } from './BuildingCatalog';
+import type { BuildingStairSpec } from './BuildingStairs';
 import {
   VILLAGE_ADAPTATION_CATALOG,
   type VillageAdaptationProfile,
@@ -109,6 +110,44 @@ export interface BuildingDoorTransform {
   readonly outwardHeading: number;
 }
 
+/** Deterministic horizontal architectural scale factor matching SettlementRenderer. */
+export function getBuildingWidthScale(x: number, z: number): number {
+  const variantHash = Math.abs(Math.sin(x * 12.9898 + z * 78.233));
+  return 0.94 + variantHash * 0.14;
+}
+
+/** Returns true when a building is elevated on wetland/harbor stilts matching SettlementRenderer. */
+export function isBuildingStiltRaised(
+  type: BuildingType,
+  adaptation?: VillageAdaptationId,
+): boolean {
+  return (
+    (adaptation === 'riverside_stilts' || adaptation === 'coastal_harbor') &&
+    type !== 'fountain_plaza' &&
+    type !== 'shrine' &&
+    !BUILDING_CATALOG[type].waterwayOnly
+  );
+}
+
+/** Vertical lift applied to finishedGroup when a building is stilt-raised. */
+export function getBuildingStiltLift(
+  type: BuildingType,
+  adaptation?: VillageAdaptationId,
+): number {
+  return isBuildingStiltRaised(type, adaptation) ? 0.68 : 0;
+}
+
+/** World-space elevation of the doorway threshold floor (matching rendered door bottom). */
+export function getBuildingDoorFloorY(
+  building: BuildingInstance,
+  adaptation?: VillageAdaptationId,
+): number {
+  const bp = BUILDING_CATALOG[building.type];
+  const floorLocalY = bp.door?.floorY ?? 0;
+  const stiltLift = getBuildingStiltLift(building.type, adaptation);
+  return building.groundY - 0.05 + stiltLift + floorLocalY;
+}
+
 /** Returns true if the building is completed, not being disassembled, and has an enterable doorway. */
 export function isBuildingEnterable(building: BuildingInstance): boolean {
   if (!building.completed || building.disassembling) return false;
@@ -119,10 +158,11 @@ export function isBuildingEnterable(building: BuildingInstance): boolean {
 export function getBuildingDoorTransform(building: BuildingInstance): BuildingDoorTransform {
   const bp = BUILDING_CATALOG[building.type];
   const door = bp.door;
+  const widthScale = getBuildingWidthScale(building.position.x, building.position.z);
   const cosR = Math.cos(building.rotation);
   const sinR = Math.sin(building.rotation);
-  const lx = door ? door.localX : 0;
-  const lz = door ? door.localZ : bp.footprintRadius * 0.72;
+  const lx = (door ? door.localX : 0) * widthScale;
+  const lz = (door ? door.localZ : bp.footprintRadius * 0.72) * widthScale;
   const lnx = door ? door.normalX : 0;
   const lnz = door ? door.normalZ : 1;
 
@@ -148,6 +188,7 @@ export function getBuildingDoorThresholdPos(
   building: BuildingInstance,
   clearance = 0.58,
   adaptation?: VillageAdaptationId,
+  stair?: BuildingStairSpec,
 ): Vec2 {
   const bp = BUILDING_CATALOG[building.type];
   const dt = getBuildingDoorTransform(building);
@@ -157,9 +198,21 @@ export function getBuildingDoorThresholdPos(
   const dz = dt.doorZ - building.position.z;
   const projAlongNormal = dx * dt.normalX + dz * dt.normalZ;
   const push = Math.max(0.55, minCenterDist - projAlongNormal);
+  const defaultX = dt.doorX + dt.normalX * push;
+  const defaultZ = dt.doorZ + dt.normalZ * push;
+  if (stair) {
+    // Place threshold cleanly at the bottom foot of the staircase whenever stairs extend beyond the default ring
+    const footX = stair.originX + stair.dirX * (stair.worldLength + Math.max(0.28, clearance * 0.55));
+    const footZ = stair.originZ + stair.dirZ * (stair.worldLength + Math.max(0.28, clearance * 0.55));
+    const defaultOut = (defaultX - dt.doorX) * dt.normalX + (defaultZ - dt.doorZ) * dt.normalZ;
+    const footOut = (footX - dt.doorX) * dt.normalX + (footZ - dt.doorZ) * dt.normalZ;
+    if (footOut > defaultOut - 0.1) {
+      return { x: footX, z: footZ };
+    }
+  }
   return {
-    x: dt.doorX + dt.normalX * push,
-    z: dt.doorZ + dt.normalZ * push,
+    x: defaultX,
+    z: defaultZ,
   };
 }
 
@@ -167,9 +220,70 @@ export function getBuildingDoorThresholdPos(
 export function getBuildingDoorInteriorPos(building: BuildingInstance): Vec2 {
   const dt = getBuildingDoorTransform(building);
   return {
-    x: dt.doorX - dt.normalX * 0.42,
-    z: dt.doorZ - dt.normalZ * 0.42,
+    x: dt.doorX - dt.normalX * 0.3,
+    z: dt.doorZ - dt.normalZ * 0.3,
   };
+}
+
+/**
+ * Computes smooth stair/threshold elevation while a creature walks between the outdoor
+ * threshold and the doorway floor so creatures climb stairs & plinths visibly instead of
+ * sinking underground beneath elevated entrances.
+ */
+export function computeDoorTransitElevation(
+  x: number,
+  z: number,
+  building: BuildingInstance,
+  adaptation: VillageAdaptationId | undefined,
+  terrain: TerrainHeightSampler,
+  threshold?: Vec2,
+  stair?: BuildingStairSpec,
+): number {
+  const groundY = Math.max(
+    terrain.getHeightAt(x, z),
+    terrain.getRenderedSurfaceHeightAt(x, z),
+  );
+  const doorFloorY = Math.max(groundY, getBuildingDoorFloorY(building, adaptation));
+  const doorT = getBuildingDoorTransform(building);
+  const outDist = (x - doorT.doorX) * doorT.normalX + (z - doorT.doorZ) * doorT.normalZ;
+
+  // Flat landing right at and behind the doorway threshold
+  const landingEnd = 0.24;
+  if (outDist <= landingEnd) {
+    return doorFloorY;
+  }
+
+  if (stair) {
+    const along = (x - stair.originX) * stair.dirX + (z - stair.originZ) * stair.dirZ;
+    if (along >= 0 && along <= stair.worldLength) {
+      const t = along / Math.max(0.01, stair.worldLength);
+      const stairY = stair.topY + (stair.bottomY - stair.topY) * t;
+      return Math.max(groundY, stairY);
+    }
+    if (along < 0) {
+      // Smooth transition across deck/porch from top of stairs (stair.topY) up to doorway floor (doorFloorY)
+      const stairOriginOut =
+        (stair.originX - doorT.doorX) * doorT.normalX + (stair.originZ - doorT.doorZ) * doorT.normalZ;
+      const span = Math.max(0.2, stairOriginOut - landingEnd);
+      const t = Math.max(0, Math.min(1, (outDist - landingEnd) / span));
+      return Math.max(groundY, doorFloorY + (stair.topY - doorFloorY) * t);
+    }
+    // Past the bottom foot of the stairs: ground level
+    return groundY;
+  }
+
+  let rampEnd = 1.25;
+  if (threshold) {
+    const threshOut =
+      (threshold.x - doorT.doorX) * doorT.normalX + (threshold.z - doorT.doorZ) * doorT.normalZ;
+    rampEnd = Math.max(0.8, threshOut);
+  }
+  if (outDist >= rampEnd) {
+    return groundY;
+  }
+
+  const t = (outDist - landingEnd) / Math.max(0.3, rampEnd - landingEnd);
+  return Math.max(groundY, doorFloorY + (groundY - doorFloorY) * t);
 }
 
 export interface SettlementSnapshot {

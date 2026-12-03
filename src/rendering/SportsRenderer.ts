@@ -215,13 +215,27 @@ export class SportsRenderer {
       centerRing.position.set(match.center.x, centerY + 0.05, match.center.z);
       group.add(centerRing);
 
-      // 2. Two wooden goalposts with crossbars & woven nets at -halfLength and +halfLength
+      // 2. Two wooden goalposts with crossbars & full 3-sided + top woven nets matching ObstacleMap bounds
       const goalHalfW = 1.45;
       const goalHeight = 1.7;
+      const goalDepth = 0.8;
       const crossbarGeo = new THREE.CylinderGeometry(0.05, 0.05, goalHalfW * 2 + 0.14, 8);
       crossbarGeo.rotateX(Math.PI / 2);
+      const depthBarGeo = new THREE.CylinderGeometry(0.038, 0.038, goalDepth + 0.06, 6);
+      depthBarGeo.rotateZ(Math.PI / 2);
+      const rearPostGeo = new THREE.CylinderGeometry(0.04, 0.048, goalHeight, 6);
       const netBackGeo = new THREE.PlaneGeometry(goalHalfW * 2, goalHeight, 6, 4);
-      ownDisposables.push(crossbarGeo, netBackGeo);
+      const netSideGeo = new THREE.PlaneGeometry(goalDepth, goalHeight, 3, 4);
+      const netTopGeo = new THREE.PlaneGeometry(goalDepth, goalHalfW * 2, 3, 6);
+      netTopGeo.rotateX(-Math.PI / 2);
+      ownDisposables.push(
+        crossbarGeo,
+        depthBarGeo,
+        rearPostGeo,
+        netBackGeo,
+        netSideGeo,
+        netTopGeo,
+      );
 
       for (const side of [-1, 1] as const) {
         const gCenter = toWorld(side * match.pitchHalfLength, 0);
@@ -235,16 +249,48 @@ export class SportsRenderer {
           post.position.set(0, goalHeight * 0.5, zOff);
           post.castShadow = true;
           goalGroup.add(post);
+
+          // Rear corner support stanchion & top/ground side bars framing the solid net cage
+          const rearPost = new THREE.Mesh(rearPostGeo, this.timberMat);
+          rearPost.position.set(goalDepth, goalHeight * 0.5, zOff);
+          rearPost.castShadow = true;
+          goalGroup.add(rearPost);
+
+          const topSideBar = new THREE.Mesh(depthBarGeo, this.timberMat);
+          topSideBar.position.set(goalDepth * 0.5, goalHeight, zOff);
+          goalGroup.add(topSideBar);
+
+          const botSideBar = new THREE.Mesh(depthBarGeo, this.timberMat);
+          botSideBar.position.set(goalDepth * 0.5, 0.05, zOff);
+          goalGroup.add(botSideBar);
+
+          const sideNet = new THREE.Mesh(netSideGeo, this.netMat);
+          sideNet.position.set(goalDepth * 0.5, goalHeight * 0.5, zOff);
+          goalGroup.add(sideNet);
         }
         const bar = new THREE.Mesh(crossbarGeo, this.timberMat);
         bar.position.set(0, goalHeight, 0);
         bar.castShadow = true;
         goalGroup.add(bar);
 
+        const rearTopBar = new THREE.Mesh(crossbarGeo, this.timberMat);
+        rearTopBar.scale.set(0.75, 0.75, 1);
+        rearTopBar.position.set(goalDepth, goalHeight, 0);
+        goalGroup.add(rearTopBar);
+
+        const rearBotBar = new THREE.Mesh(crossbarGeo, this.timberMat);
+        rearBotBar.scale.set(0.75, 0.75, 1);
+        rearBotBar.position.set(goalDepth, 0.05, 0);
+        goalGroup.add(rearBotBar);
+
         const net = new THREE.Mesh(netBackGeo, this.netMat);
         net.rotation.y = Math.PI / 2;
-        net.position.set(0.55, goalHeight * 0.5, 0);
+        net.position.set(goalDepth, goalHeight * 0.5, 0);
         goalGroup.add(net);
+
+        const topNet = new THREE.Mesh(netTopGeo, this.netMat);
+        topNet.position.set(goalDepth * 0.5, goalHeight, 0);
+        goalGroup.add(topNet);
 
         // Team pennant atop each goal
         const gFlag = new THREE.Mesh(this.flagGeo, side === 1 ? awayMat : homeMat);

@@ -1,7 +1,15 @@
 import * as THREE from 'three';
 import type { ActiveWar, BuildingType, VillageAdaptationId } from '@core/Types';
 import { BUILDING_CATALOG } from '@simulation/settlements/BuildingCatalog';
-import { getBuildingStage, type BuildingInstance, type Settlement } from '@simulation/settlements/Settlement';
+import { computeBuildingStairSpec } from '@simulation/settlements/BuildingStairs';
+import {
+  getBuildingStage,
+  getBuildingStiltLift,
+  getBuildingWidthScale,
+  isBuildingStiltRaised,
+  type BuildingInstance,
+  type Settlement,
+} from '@simulation/settlements/Settlement';
 import { sampleBridgeDeckY, type BridgeInstance } from '@simulation/terrain/Bridge';
 import type { WorldState } from '@simulation/WorldState';
 import type { PbrTextureSet, TextureLibrary } from './ProceduralTextures';
@@ -2061,7 +2069,7 @@ export class SettlementRenderer {
     group.rotation.y = b.rotation;
     // Subtle organic architectural scale variety so neighborhoods feel hand-crafted
     const variantHash = Math.abs(Math.sin(b.position.x * 12.9898 + b.position.z * 78.233));
-    const widthScale = 0.94 + variantHash * 0.14;
+    const widthScale = getBuildingWidthScale(b.position.x, b.position.z);
     group.scale.set(widthScale, 1.0, widthScale);
     group.userData.selectionTarget = { kind: 'building', id: b.id };
 
@@ -2074,11 +2082,8 @@ export class SettlementRenderer {
     finishedGroup.userData.selectionTarget = { kind: 'building', id: b.id };
     group.add(finishedGroup);
 
-    const isStiltRaised =
-      (adaptation === 'riverside_stilts' || adaptation === 'coastal_harbor') &&
-      b.type !== 'fountain_plaza' &&
-      b.type !== 'shrine';
-    const stiltLift = isStiltRaised ? 0.68 : 0;
+    const isStiltRaised = isBuildingStiltRaised(b.type, adaptation);
+    const stiltLift = getBuildingStiltLift(b.type, adaptation);
     if (isStiltRaised) {
       // Lift the finished structure onto pilings while keeping local building part coordinates intact!
       finishedGroup.position.y = stiltLift;
@@ -3465,7 +3470,7 @@ export class SettlementRenderer {
           : this.stoneMat;
 
     if (isStiltRaised) {
-      // Wetland stilt pilings, elevated boardwalk deck, teal rail posts & front boarding steps
+      // Wetland stilt pilings, elevated boardwalk deck, teal rail posts & terrain-reaching boarding stairs
       const deck = tag(new THREE.Mesh(new THREE.CylinderGeometry(fpR * 1.12, fpR * 1.16, 0.16, 16), this.driftwoodMat));
       deck.position.y = -0.06;
       for (let i = 0; i < 6; i++) {
@@ -3482,35 +3487,109 @@ export class SettlementRenderer {
         );
       }
       addAnchoredPiling(0, 0, -0.04, 0.14, 0.18, 1.55, this.driftwoodMat, 8);
+
+      // Shared single-source-of-truth stair layout matching collision & creature stair-walking geometry
+      const stairSpec = computeBuildingStairSpec(b, adaptation, this.world.terrain, true);
+      const doorSpec = blueprint.door;
+      const stairYaw = stairSpec ? stairSpec.localYaw : doorSpec ? Math.atan2(doorSpec.normalX, doorSpec.normalZ) : 0;
+      const cosSY = Math.cos(stairYaw);
+      const sinSY = Math.sin(stairYaw);
+      const stairToLocal = (sx: number, sz: number): [number, number] => [
+        sx * cosSY + sz * sinSY,
+        -sx * sinSY + sz * cosSY,
+      ];
+
+      const stairGroup = tag(new THREE.Group());
+      stairGroup.rotation.y = stairYaw;
+      stairGroup.userData.buildPhase = 'exterior';
+
       for (const sx of [-0.55, 0.55]) {
-        const post = tag(new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 0.72, 6), this.tealTrimMat));
+        const post = tag(
+          new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 0.72, 6), this.tealTrimMat),
+          stairGroup,
+        );
         post.position.set(sx, 0.32, fpR * 1.05);
         post.userData.buildPhase = 'exterior';
       }
-      for (let s = 0; s < 3; s++) {
-        const step = tag(new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.12, 0.28), this.driftwoodMat));
-        step.position.set(0, -0.22 * (s + 1), fpR * 1.12 + s * 0.24);
-        step.userData.buildPhase = 'exterior';
-      }
-      // Support posts under the outer boarding step so downhill entrances never hover
-      for (const sx of [-0.42, 0.42]) {
-        const stairPost = addAnchoredPiling(
-          sx,
-          fpR * 1.12 + 0.48,
-          -0.64,
-          0.055,
-          0.075,
-          0.65,
-          this.driftwoodMat,
-          6,
-          finishedGroup,
-          finishedBaseWorldY,
-          0.65,
-        );
-        stairPost.userData.buildPhase = 'exterior';
+
+      if (stairSpec && stairSpec.kind === 'stilt_open' && stairSpec.steps.length > 0) {
+        const { stepRun, stepRise, stepThick, startZ, localWidth } = stairSpec;
+        for (const st of stairSpec.steps) {
+          const step = tag(
+            new THREE.Mesh(
+              new THREE.BoxGeometry(localWidth, stepThick, Math.max(0.26, stepRun + 0.04)),
+              this.driftwoodMat,
+            ),
+            stairGroup,
+          );
+          step.position.set(0, st.localY, st.localForward);
+          step.userData.buildPhase = 'exterior';
+          step.userData.isStairStep = true;
+        }
+
+        const lastSt = stairSpec.steps[stairSpec.steps.length - 1];
+        const lastStepIdx = lastSt.index;
+        const lastStepY = lastSt.localY;
+        const lastStepZ = lastSt.localForward;
+
+        // If an extreme cliff still sits slightly below the final tread, ground the bottom step with a solid timber riser
+        const bottomGap = lastSt.bottomY - lastSt.groundMinY;
+        if (bottomGap > 0.04) {
+          const baseH = bottomGap + 0.55;
+          const baseBlock = tag(
+            new THREE.Mesh(
+              new THREE.BoxGeometry(localWidth, baseH, Math.max(0.26, stepRun + 0.04)),
+              this.driftwoodMat,
+            ),
+            stairGroup,
+          );
+          baseBlock.position.set(0, lastStepY - stepThick * 0.5 - baseH * 0.5 + 0.02, lastStepZ);
+          baseBlock.userData.buildPhase = 'exterior';
+          baseBlock.userData.isStairStep = true;
+        }
+
+        // Twin angled timber stringer beams linking the boardwalk deck cleanly to the bottom step
+        const spanDZ = Math.max(0.25, lastStepZ - (startZ - 0.14));
+        const spanDY = -0.06 - lastStepY;
+        const stringerLen = Math.hypot(spanDZ, spanDY) + 0.16;
+        const stringerPitch = Math.atan2(spanDY, spanDZ);
+        for (const sx of [-0.46, 0.46]) {
+          const stringer = tag(
+            new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.11, stringerLen), this.darkTimberMat),
+            stairGroup,
+          );
+          stringer.position.set(sx, (-0.06 + lastStepY) * 0.5 - 0.04, (startZ - 0.14 + lastStepZ) * 0.5);
+          stringer.rotation.x = stringerPitch;
+          stringer.userData.buildPhase = 'exterior';
+        }
+
+        // Anchored support pilings beneath the bottom step (and mid-flight for long hillside stairs)
+        const pilingSteps = lastStepIdx >= 5 ? [Math.floor(lastStepIdx * 0.5), lastStepIdx] : [lastStepIdx];
+        for (const sx of [-0.42, 0.42]) {
+          for (const pIdx of pilingSteps) {
+            const pY = -stepRise * (pIdx + 1) - 0.02;
+            const pZ = startZ + pIdx * stepRun;
+            const [plx, plz] = stairToLocal(sx, pZ);
+            const stairPost = addAnchoredPiling(
+              plx,
+              plz,
+              pY,
+              0.055,
+              0.075,
+              0.55,
+              this.driftwoodMat,
+              6,
+              finishedGroup,
+              finishedBaseWorldY,
+              0.65,
+            );
+            stairPost.userData.buildPhase = 'exterior';
+          }
+        }
       }
       if (adaptation === 'coastal_harbor') {
-        addHangingLantern(0.55, 0.78, fpR * 1.05);
+        const [lx, lz] = stairToLocal(0.55, fpR * 1.05);
+        addHangingLantern(lx, 0.78, lz);
       }
     } else if (adaptation === 'mountain_stone') {
       // Deep sloped granite buttresses bracing hillside stone-holds along the retaining foundation
@@ -3651,6 +3730,30 @@ export class SettlementRenderer {
           );
           extraMesh.position.set(extra.x, eCenterY, extra.z);
           extraMesh.userData.isFoundation = true;
+        }
+      }
+
+      // Add grounded descending stone entry stairs when a non-stilt doorway or doorstep sits above downhill terrain
+      const masonrySpec = computeBuildingStairSpec(b, adaptation, this.world.terrain, true);
+      if (masonrySpec && masonrySpec.kind === 'masonry_solid' && masonrySpec.steps.length > 0) {
+        const masonryStairs = tag(new THREE.Group());
+        masonryStairs.position.set(masonrySpec.localOriginX, 0, masonrySpec.localOriginZ);
+        masonryStairs.rotation.y = masonrySpec.localYaw;
+        masonryStairs.userData.buildPhase = 'exterior';
+
+        for (const st of masonrySpec.steps) {
+          const blockBottomLocalY = st.bottomY - finishedBaseWorldY;
+          const blockH = Math.max(0.22, st.localY - blockBottomLocalY);
+          const stepMesh = tag(
+            new THREE.Mesh(
+              new THREE.BoxGeometry(masonrySpec.localWidth, blockH, masonrySpec.stepRun + 0.06),
+              foundationMat,
+            ),
+            masonryStairs,
+          );
+          stepMesh.position.set(0, st.localY - blockH * 0.5, st.localForward);
+          stepMesh.userData.buildPhase = 'exterior';
+          stepMesh.userData.isStairStep = true;
         }
       }
     }

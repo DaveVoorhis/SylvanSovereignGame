@@ -261,7 +261,11 @@ export class InspectorPanel {
       const activeSport = world.sports.getMatchForSettlement(s.id);
       let sportBannerHtml = '';
       if (activeSport) {
-        const sportPlayers = world.sports.getParticipantCount(world, activeSport.id);
+        const sportCounts = world.sports.getAttendanceCounts(world, activeSport.id);
+        const attendanceLabel =
+          sportCounts.spectators > 0
+            ? `${sportCounts.players} playing · ${sportCounts.spectators} cheering`
+            : `${sportCounts.players} playing`;
         const scoreLine =
           activeSport.discipline === 'acorn_ball'
             ? `Score: ${activeSport.homeScore} – ${activeSport.awayScore}`
@@ -274,7 +278,7 @@ export class InspectorPanel {
             : ''
         }>
           <div class="sport-banner-title">${activeSport.icon} ${activeSport.name}</div>
-          <div class="sport-banner-meta">${activeSport.isTournament ? 'Friendly Tournament' : 'Pickup Match'} · ${sportPlayers} gathered</div>
+          <div class="sport-banner-meta">${activeSport.isTournament ? 'Friendly Tournament' : 'Pickup Match'} · ${attendanceLabel}</div>
           <div class="sport-banner-theme">${scoreLine}</div>
         </div>`;
       }

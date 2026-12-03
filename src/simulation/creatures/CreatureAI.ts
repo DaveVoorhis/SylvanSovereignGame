@@ -1,6 +1,8 @@
 import type { ResourceType } from '@core/Types';
 import { BUILDING_CATALOG } from '@simulation/settlements/BuildingCatalog';
 import {
+  computeDoorTransitElevation,
+  getBuildingDoorFloorY,
   getBuildingDoorInteriorPos,
   getBuildingDoorThresholdPos,
   getBuildingDoorTransform,
@@ -37,6 +39,32 @@ export function getCreatureObstacleRadius(creature: Creature): number {
 /** Personal-space horizontal radius used for creature-to-creature avoidance and separation. */
 export function getCreaturePersonalRadius(creature: Creature): number {
   return Math.max(0.2, creature.getSizeScale() * 0.42);
+}
+
+/** Standing vertical height (meters) used for headroom checks when walking underneath open stilt stairs. */
+export function getCreatureStandingHeight(creature: Creature): number {
+  const s = creature.getSizeScale();
+  switch (creature.def.silhouette) {
+    case 'snake':
+      return Math.max(0.18, s * 0.32);
+    case 'turtle':
+      return Math.max(0.24, s * 0.42);
+    case 'frog':
+    case 'hedgehog':
+      return Math.max(0.26, s * 0.5);
+    case 'rodent_longtail':
+      return Math.max(0.26, s * 0.54);
+    case 'bird':
+    case 'weasel':
+      return Math.max(0.3, s * 0.58);
+    case 'bear':
+      return Math.max(0.55, s * 0.86);
+    case 'wolf':
+    case 'badger':
+      return Math.max(0.45, s * 0.78);
+    default:
+      return Math.max(0.34, s * 0.72);
+  }
 }
 
 /**
@@ -534,6 +562,7 @@ export class CreatureAI {
       creature.sleepPhase !== 'exiting_door'
     ) {
       this.moveCreature(creature, world, dt);
+      this.updateSportWatchFacing(creature, world, dt);
     }
   }
 
@@ -936,6 +965,7 @@ export class CreatureAI {
             nearbyTavern.building,
             this.getCreatureRadius(creature) + 0.34,
             nearbyTavern.settlement.adaptation,
+            world.obstacles.getStairForBuilding(nearbyTavern.building.id),
           );
           if (world.terrain.canCreatureTraverse(threshold.x, threshold.z, creature.def)) {
             creature.sleepPhase = 'heading_home';
@@ -982,6 +1012,7 @@ export class CreatureAI {
             house,
             this.getCreatureRadius(creature) + 0.34,
             home.adaptation,
+            world.obstacles.getStairForBuilding(house.id),
           );
           if (
             creature.def.aerial ||
@@ -1166,6 +1197,17 @@ export class CreatureAI {
         creature.targetZ = home.center.z + Math.sin(haulAngle) * haulR;
         creature.actionTimer = 14;
         creature.thought = 'Hauling goods to the storehouse';
+        return;
+      }
+    }
+
+    // 2b. Popular woodland sports: free villagers eagerly flock to nearby games as players or cheering fans
+    if (world.sports.activeMatches.length > 0) {
+      const hasActiveBuild =
+        creature.role === 'builder' &&
+        home.buildings.some((b) => !b.completed || b.disassembling);
+      const sportsPriority = hasActiveBuild ? 0.35 : 0.85;
+      if (world.rng.chance(sportsPriority) && world.sports.tryJoinNearbyMatch(creature, world)) {
         return;
       }
     }
@@ -1883,6 +1925,11 @@ export class CreatureAI {
     home: { center: { x: number; z: number }; radius: number; name: string },
     world: WorldState,
   ): void {
+    // Youngsters & juveniles love cheering on the sidelines of village sports matches
+    if (world.sports.activeMatches.length > 0 && world.sports.tryJoinNearbyMatch(creature, world)) {
+      return;
+    }
+
     creature.activity = 'playing';
     creature.actionTimer = world.rng.range(4.5, 8.5);
 
@@ -2145,19 +2192,21 @@ export class CreatureAI {
         return;
       }
 
+      const stair = world.obstacles.getStairForBuilding(found.building.id);
       const threshold = getBuildingDoorThresholdPos(
         found.building,
         this.getCreatureRadius(creature) + 0.34,
         found.settlement.adaptation,
+        stair,
       );
       const distToDoor = Math.hypot(threshold.x - creature.x, threshold.z - creature.z);
-      if (distToDoor <= 1.15) {
-        world.openBuildingDoor(found.building, 1.5);
+      if (distToDoor <= 0.72) {
+        world.openBuildingDoor(found.building, 1.8);
         const interior = getBuildingDoorInteriorPos(found.building);
         creature.sleepPhase = 'entering_door';
         creature.targetX = interior.x;
         creature.targetZ = interior.z;
-        creature.actionTimer = 0.85;
+        creature.actionTimer = stair ? Math.max(2.8, (stair.worldLength + 2.4) / 1.1) : 2.8;
         creature.thought = `Opening the door to the ${BUILDING_CATALOG[found.building.type].displayName}`;
         return;
       }
@@ -2188,40 +2237,90 @@ export class CreatureAI {
         creature.actionTimer = world.rng.range(9, 14) * creature.def.sleep.durationScale;
         return;
       }
-      world.openBuildingDoor(found.building, 0.65);
+      world.openBuildingDoor(found.building, 0.75);
+      const doorSpec = BUILDING_CATALOG[found.building.type].door;
+      const doorT = getBuildingDoorTransform(found.building);
       const interior = getBuildingDoorInteriorPos(found.building);
-      const dx = interior.x - creature.x;
-      const dz = interior.z - creature.z;
-      const dist = Math.hypot(dx, dz);
-      const doorSwingReady = (found.building.doorOpen ?? 0) >= 0.28 || creature.actionTimer < 0.56;
-
-      if (dist > 0.05) {
-        const desiredH = Math.atan2(dx, dz);
-        this.turnCreatureToward(creature, desiredH, dt, 1.3);
+      const stair = world.obstacles.getStairForBuilding(found.building.id);
+      const threshold = getBuildingDoorThresholdPos(
+        found.building,
+        this.getCreatureRadius(creature) + 0.34,
+        found.settlement.adaptation,
+        stair,
+      );
+      const outDist =
+        (creature.x - doorT.doorX) * doorT.normalX + (creature.z - doorT.doorZ) * doorT.normalZ;
+      const doorFrontX = doorT.doorX + doorT.normalX * 0.16;
+      const doorFrontZ = doorT.doorZ + doorT.normalZ * 0.16;
+      let waypointX: number;
+      let waypointZ: number;
+      if (stair) {
+        const alongStair =
+          (creature.x - stair.originX) * stair.dirX + (creature.z - stair.originZ) * stair.dirZ;
+        if (alongStair > 0.14) {
+          waypointX = stair.originX;
+          waypointZ = stair.originZ;
+        } else {
+          waypointX = outDist > 0.22 ? doorFrontX : interior.x;
+          waypointZ = outDist > 0.22 ? doorFrontZ : interior.z;
+        }
+      } else {
+        waypointX = outDist > 0.22 ? doorFrontX : interior.x;
+        waypointZ = outDist > 0.22 ? doorFrontZ : interior.z;
       }
-      if (doorSwingReady && dist > 0.24) {
-        const stepSpeed = Math.max(1.8, creature.def.baseSpeed * 0.62);
-        const step = Math.min(dist, stepSpeed * dt);
-        creature.x += (dx / dist) * step;
-        creature.z += (dz / dist) * step;
+      const dx = waypointX - creature.x;
+      const dz = waypointZ - creature.z;
+      const distToWp = Math.hypot(dx, dz);
+      const distToInterior = Math.hypot(interior.x - creature.x, interior.z - creature.z);
+      const isOpenArch = doorSpec?.style === 'open_arch';
+      const doorSwingReady =
+        isOpenArch ||
+        outDist > 0.36 ||
+        (found.building.doorOpen ?? 0) >= 0.42 ||
+        creature.actionTimer < 1.2;
+
+      if (distToWp > 0.04) {
+        const desiredH = Math.atan2(dx, dz);
+        this.turnCreatureToward(creature, desiredH, dt, 1.5);
+      } else {
+        this.turnCreatureToward(creature, Math.atan2(-doorT.normalX, -doorT.normalZ), dt, 1.5);
+      }
+      if (doorSwingReady && distToWp > 0.04) {
+        const stepSpeed = Math.min(2.1, Math.max(1.35, creature.def.baseSpeed * 0.52));
+        const step = Math.min(distToWp, stepSpeed * dt);
+        creature.x += (dx / distToWp) * step;
+        creature.z += (dz / distToWp) * step;
         creature.currentSpeed = stepSpeed;
         creature.moveIntensity = 0.65;
         creature.gait = 'stroll';
         creature.gaitEffort = 0.55;
         creature.flightAltitude = Math.max(0, creature.flightAltitude - dt * 5);
         creature.animPhase += dt * 4.2;
-        this.updateCreatureElevation(creature, world);
       } else {
         creature.currentSpeed *= Math.exp(-10 * dt);
         creature.moveIntensity *= Math.exp(-10 * dt);
       }
+      const isAquaticArch = isOpenArch && (creature.def.strictlyAquatic || creature.def.aquatic);
+      if (isAquaticArch) {
+        this.updateCreatureElevation(creature, world);
+      } else {
+        creature.y = computeDoorTransitElevation(
+          creature.x,
+          creature.z,
+          found.building,
+          found.settlement.adaptation,
+          world.terrain,
+          threshold,
+          stair,
+        );
+      }
 
-      if (dist <= 0.26 || creature.actionTimer <= 0) {
+      if (distToInterior <= 0.2 || creature.actionTimer <= 0) {
         creature.insideBuildingId = found.building.id;
         creature.sleepPhase = 'sleeping_indoors';
         creature.x = found.building.position.x;
         creature.z = found.building.position.z;
-        creature.y = found.building.groundY;
+        creature.y = getBuildingDoorFloorY(found.building, found.settlement.adaptation);
         creature.flightAltitude = 0;
         creature.currentSpeed = 0;
         creature.moveIntensity = 0;
@@ -2259,25 +2358,38 @@ export class CreatureAI {
         (creature.actionTimer <= 0 && (!inWindow || fullRest));
 
       if (shouldWake) {
-        world.openBuildingDoor(found.building, 1.5);
+        world.openBuildingDoor(found.building, 1.8);
+        const doorSpec = BUILDING_CATALOG[found.building.type].door;
+        const isOpenArch = doorSpec?.style === 'open_arch';
+        // Wait a beat for hinged doors to swing visibly open before stepping into the doorway
+        if (!isOpenArch && (found.building.doorOpen ?? 0) < 0.38) {
+          return;
+        }
         const doorT = getBuildingDoorTransform(found.building);
-        const interior = getBuildingDoorInteriorPos(found.building);
+        const stair = world.obstacles.getStairForBuilding(found.building.id);
         const threshold = getBuildingDoorThresholdPos(
           found.building,
           this.getCreatureRadius(creature) + 0.36,
           found.settlement.adaptation,
+          stair,
         );
         creature.insideBuildingId = null;
-        creature.x = interior.x;
-        creature.z = interior.z;
-        creature.y = found.building.groundY;
+        // Emerge cleanly in the open doorway plane so the creature is immediately visible stepping out
+        creature.x = doorT.doorX + doorT.normalX * 0.04;
+        creature.z = doorT.doorZ + doorT.normalZ * 0.04;
+        const isAquaticArch = isOpenArch && (creature.def.strictlyAquatic || creature.def.aquatic);
+        if (isAquaticArch) {
+          this.updateCreatureElevation(creature, world);
+        } else {
+          creature.y = getBuildingDoorFloorY(found.building, found.settlement.adaptation);
+        }
         creature.heading = doorT.outwardHeading;
         creature.steerHeading = doorT.outwardHeading;
         creature.targetX = threshold.x;
         creature.targetZ = threshold.z;
         creature.targetBuildingId = found.building.id;
         creature.sleepPhase = 'exiting_door';
-        creature.actionTimer = 0.85;
+        creature.actionTimer = stair ? Math.max(2.6, (stair.worldLength + 2.4) / 1.1) : 2.6;
         creature.thought = 'Stepping outside, refreshed and ready';
       }
       return;
@@ -2287,33 +2399,66 @@ export class CreatureAI {
       const found = creature.targetBuildingId
         ? world.getBuildingById(creature.targetBuildingId)
         : undefined;
-      if (found) {
-        world.openBuildingDoor(found.building, 0.6);
+      const doorSpec = found ? BUILDING_CATALOG[found.building.type].door : undefined;
+      const isOpenArch = doorSpec?.style === 'open_arch';
+      const doorT = found ? getBuildingDoorTransform(found.building) : undefined;
+      const stair = found ? world.obstacles.getStairForBuilding(found.building.id) : undefined;
+      const outDist = doorT
+        ? (creature.x - doorT.doorX) * doorT.normalX + (creature.z - doorT.doorZ) * doorT.normalZ
+        : 1.0;
+      // Hold the door open while clearing the threshold, then let it swing gently shut behind them
+      if (found && outDist < 0.72) {
+        world.openBuildingDoor(found.building, 0.45);
       }
-      const dx = creature.targetX - creature.x;
-      const dz = creature.targetZ - creature.z;
-      const dist = Math.hypot(dx, dz);
+      const dist = Math.hypot(creature.targetX - creature.x, creature.targetZ - creature.z);
+      let wpX = creature.targetX;
+      let wpZ = creature.targetZ;
+      if (stair && doorT) {
+        const stairOriginOut =
+          (stair.originX - doorT.doorX) * doorT.normalX +
+          (stair.originZ - doorT.doorZ) * doorT.normalZ;
+        if (outDist < stairOriginOut - 0.14) {
+          wpX = stair.originX;
+          wpZ = stair.originZ;
+        }
+      }
+      const dx = wpX - creature.x;
+      const dz = wpZ - creature.z;
+      const distToWp = Math.hypot(dx, dz);
       const doorSwingReady =
-        !found || (found.building.doorOpen ?? 0) >= 0.25 || creature.actionTimer < 0.56;
+        !found || isOpenArch || (found.building.doorOpen ?? 0) >= 0.35 || creature.actionTimer < 1.2;
 
-      if (dist > 0.05) {
+      if (distToWp > 0.05) {
         const desiredH = Math.atan2(dx, dz);
-        this.turnCreatureToward(creature, desiredH, dt, 1.3);
+        this.turnCreatureToward(creature, desiredH, dt, 1.5);
       }
-      if (doorSwingReady && dist > 0.22) {
-        const stepSpeed = Math.max(2.0, creature.def.baseSpeed * 0.68);
-        const step = Math.min(dist, stepSpeed * dt);
-        creature.x += (dx / dist) * step;
-        creature.z += (dz / dist) * step;
+      if (doorSwingReady && distToWp > 0.12 && dist > 0.16) {
+        const stepSpeed = Math.min(2.1, Math.max(1.35, creature.def.baseSpeed * 0.54));
+        const step = Math.min(distToWp, stepSpeed * dt);
+        creature.x += (dx / distToWp) * step;
+        creature.z += (dz / distToWp) * step;
         creature.currentSpeed = stepSpeed;
         creature.moveIntensity = 0.68;
         creature.gait = 'stroll';
         creature.gaitEffort = 0.58;
         creature.animPhase += dt * 4.4;
+      }
+      const isAquaticArch = isOpenArch && (creature.def.strictlyAquatic || creature.def.aquatic);
+      if (!found || isAquaticArch) {
         this.updateCreatureElevation(creature, world);
+      } else {
+        creature.y = computeDoorTransitElevation(
+          creature.x,
+          creature.z,
+          found.building,
+          found.settlement.adaptation,
+          world.terrain,
+          { x: creature.targetX, z: creature.targetZ },
+          stair,
+        );
       }
 
-      if (dist <= 0.26 || creature.actionTimer <= 0) {
+      if (dist <= 0.22 || creature.actionTimer <= 0) {
         creature.x = creature.targetX;
         creature.z = creature.targetZ;
         this.updateCreatureElevation(creature, world);
@@ -2851,6 +2996,63 @@ export class CreatureAI {
     }
   }
 
+  /** True when a spectator is currently standing inside an Acorn-Ball playing pitch. */
+  private isInsideAcornBallPitch(
+    creature: Creature,
+    match: { center: { x: number; z: number }; heading: number; pitchHalfLength: number; pitchHalfWidth: number; discipline: string },
+  ): boolean {
+    if (match.discipline !== 'acorn_ball') return false;
+    const cosH = Math.cos(match.heading);
+    const sinH = Math.sin(match.heading);
+    const dx = creature.x - match.center.x;
+    const dz = creature.z - match.center.z;
+    const lx = dx * cosH + dz * sinH;
+    const lz = -dx * sinH + dz * cosH;
+    return (
+      Math.abs(lx) < match.pitchHalfLength + 0.55 &&
+      Math.abs(lz) < match.pitchHalfWidth + 0.45
+    );
+  }
+
+  /** True when a creature is a sideline spectator or waiting-for-kickoff player who should face the match when settled. */
+  private isSportWatcher(creature: Creature, world: WorldState): boolean {
+    if (creature.activity !== 'playing_sport' || !creature.activeSportId) return false;
+    const match = world.sports.getMatchById(creature.activeSportId);
+    if (!match) return false;
+    if (creature.sportTeam === 'spectator') return true;
+    return (
+      match.discipline === 'acorn_ball' &&
+      (match.acornBallPhase === 'waiting_for_players' ||
+        (match.acornBallPhase === 'returning_ball' && match.ballRetrieverId !== creature.id))
+    );
+  }
+
+  /**
+   * Runs after moveCreature so settled spectators on both sidelines (and players awaiting kickoff)
+   * smoothly turn to face the live ball / venue center without fighting movement steering or
+   * stationary headingVel damping.
+   */
+  private updateSportWatchFacing(creature: Creature, world: WorldState, dt: number): void {
+    if (!this.isSportWatcher(creature, world)) return;
+    const match = world.sports.getMatchById(creature.activeSportId!);
+    if (!match) return;
+    if (creature.sportTeam === 'spectator' && this.isInsideAcornBallPitch(creature, match)) return;
+
+    const distToTarget = Math.hypot(creature.targetX - creature.x, creature.targetZ - creature.z);
+    const stopDist = creature.currentSpeed < 0.18 ? 0.48 : 0.28;
+    if (distToTarget > stopDist) return;
+
+    const lookX = match.discipline === 'acorn_ball' ? match.ballX : match.center.x;
+    const lookZ = match.discipline === 'acorn_ball' ? match.ballZ : match.center.z;
+    const dx = lookX - creature.x;
+    const dz = lookZ - creature.z;
+    if (dx * dx + dz * dz < 1e-4) return;
+
+    const desiredHeading = Math.atan2(dx, dz);
+    this.turnCreatureToward(creature, desiredHeading, dt, 1.15);
+    creature.steerHeading = desiredHeading;
+  }
+
   private handlePlayingSport(creature: Creature, world: WorldState, dt: number): void {
     const match = creature.activeSportId
       ? world.sports.getMatchById(creature.activeSportId)
@@ -2864,22 +3066,68 @@ export class CreatureAI {
       return;
     }
 
-    creature.mood = Math.min(100, creature.mood + dt * 3.8);
-    const target = world.sports.getParticipantTarget(match, creature, world);
-    creature.targetX = target.x;
-    creature.targetZ = target.z;
-
-    // Spectators face the live ball or course center once they reach the sideline
     if (creature.sportTeam === 'spectator') {
+      creature.mood = Math.min(100, creature.mood + dt * 4.4);
+      creature.energy = Math.min(100, creature.energy + dt * 0.55);
+    } else {
+      creature.mood = Math.min(100, creature.mood + dt * 3.8);
+    }
+    const target = world.sports.getParticipantTarget(match, creature, world);
+
+    const isSpectator = creature.sportTeam === 'spectator';
+    const isWaitingForKickoff =
+      match.discipline === 'acorn_ball' &&
+      (match.acornBallPhase === 'waiting_for_players' ||
+        (match.acornBallPhase === 'returning_ball' && match.ballRetrieverId !== creature.id));
+
+    if (isSpectator || isWaitingForKickoff) {
+      const spectatorOnPitch = isSpectator && this.isInsideAcornBallPitch(creature, match);
       const distToStand = Math.hypot(target.x - creature.x, target.z - creature.z);
-      if (distToStand < 1.1) {
-        const lookX = match.discipline === 'acorn_ball' ? match.ballX : match.center.x;
-        const lookZ = match.discipline === 'acorn_ball' ? match.ballZ : match.center.z;
-        const desiredHeading = Math.atan2(lookX - creature.x, lookZ - creature.z);
-        this.turnCreatureToward(creature, desiredHeading, dt, 0.7);
+      const distToCurrTarget = Math.hypot(creature.targetX - creature.x, creature.targetZ - creature.z);
+      const arrivedAtSpot = !spectatorOnPitch && distToStand <= 0.65;
+      let settledNearby =
+        !spectatorOnPitch &&
+        distToStand <= 1.8 &&
+        distToCurrTarget <= 0.5 &&
+        creature.currentSpeed < 0.25;
+      if (
+        !settledNearby &&
+        !spectatorOnPitch &&
+        distToStand <= 3.6 &&
+        distToCurrTarget <= 0.5 &&
+        creature.currentSpeed < 0.25
+      ) {
+        settledNearby =
+          !world.terrain.canCreatureTraverse(target.x, target.z, creature.def) ||
+          world.obstacles.resolveCollisions(
+            target.x,
+            target.z,
+            this.getCreatureRadius(creature),
+            0,
+            creature.heading,
+          ).collided;
       }
+
+      if (arrivedAtSpot || settledNearby) {
+        // Lock destination to current spot so moveCreature stays stationary while updateSportWatchFacing turns toward the game
+        creature.targetX = creature.x;
+        creature.targetZ = creature.z;
+      } else {
+        const targetDrifted = Math.hypot(creature.targetX - target.x, creature.targetZ - target.z) > 4.2;
+        if (targetDrifted || (spectatorOnPitch && distToCurrTarget <= 0.5) || creature.actionTimer <= 0) {
+          creature.targetX = target.x;
+          creature.targetZ = target.z;
+          creature.actionTimer = world.rng.range(0.45, 0.75);
+          if (match.discipline !== 'river_regatta' && !creature.def.aquatic) {
+            this.ensureReachableTarget(creature, world);
+          }
+        }
+      }
+      return;
     }
 
+    creature.targetX = target.x;
+    creature.targetZ = target.z;
     if (creature.actionTimer <= 0) {
       creature.actionTimer = world.rng.range(0.35, 0.65);
       if (match.discipline !== 'river_regatta' && !creature.def.aquatic) {
@@ -3484,18 +3732,42 @@ export class CreatureAI {
       isWarTraveler
         ? world.terrain.waterLevel - 0.06
         : world.terrain.waterLevel;
-    let baseElevation = Math.max(groundY, plazaFloorY, bridgeY ?? -Infinity, waterFloor);
-    if (creature.def.aerial && world.bridges.length > 0) {
-      const aerialBridgeY = world.terrain.getAerialBridgeClearanceY(
-        world.bridges,
-        creature.x,
-        creature.z,
-      );
-      if (aerialBridgeY !== null) {
-        creature.y = Math.max(
-          baseElevation + creature.flightAltitude,
-          aerialBridgeY + Math.max(0.25, creature.flightAltitude * 0.35),
+    world.obstacles.sampleStairElevationForCreature(
+      creature.x,
+      creature.z,
+      creature.y,
+      getCreatureStandingHeight(creature),
+      creature.def.aerial,
+      creature.flightAltitude,
+      world.terrain,
+    );
+    let baseElevation = Math.max(
+      groundY,
+      plazaFloorY,
+      bridgeY ?? -Infinity,
+      world.obstacles.stairSurfaceY,
+      waterFloor,
+    );
+    if (creature.def.aerial) {
+      let minAerialY = -Infinity;
+      if (world.bridges.length > 0) {
+        const aerialBridgeY = world.terrain.getAerialBridgeClearanceY(
+          world.bridges,
+          creature.x,
+          creature.z,
         );
+        if (aerialBridgeY !== null) {
+          minAerialY = Math.max(
+            minAerialY,
+            aerialBridgeY + Math.max(0.25, creature.flightAltitude * 0.35),
+          );
+        }
+      }
+      if (world.obstacles.stairAerialMinY > minAerialY) {
+        minAerialY = world.obstacles.stairAerialMinY;
+      }
+      if (minAerialY > -Infinity) {
+        creature.y = Math.max(baseElevation + creature.flightAltitude, minAerialY);
         return;
       }
     }
@@ -3520,6 +3792,7 @@ export class CreatureAI {
     const startZ = creature.z;
     const creatureR = this.getCreatureRadius(creature);
     const personalR = getCreaturePersonalRadius(creature);
+    const creatureH = getCreatureStandingHeight(creature);
     const altitude = creature.def.aerial ? creature.flightAltitude : 0;
     creature.detourTimer = Math.max(0, creature.detourTimer - dt);
     if (creature.detourTimer <= 0) {
@@ -3570,10 +3843,19 @@ export class CreatureAI {
 
     // Crowd courtesy: if our exact destination spot is already occupied by another creature nearby,
     // settle comfortably beside them instead of orbiting each other over the same square inch.
+    const spectatorCrossingPitch =
+      creature.activity === 'playing_sport' &&
+      creature.sportTeam === 'spectator' &&
+      creature.activeSportId !== null &&
+      (() => {
+        const m = world.sports.getMatchById(creature.activeSportId);
+        return m !== undefined && this.isInsideAcornBallPitch(creature, m);
+      })();
     if (
       dist > stopDist &&
       dist < 1.55 &&
       !isUrgentActivity &&
+      !spectatorCrossingPitch &&
       creature.sleepPhase !== 'heading_home'
     ) {
       for (let i = 0; i < this.nearbyCreatures.length; i++) {
@@ -3606,7 +3888,6 @@ export class CreatureAI {
           : undefined;
       const isTournamentTraveler =
         activeSport !== undefined &&
-        activeSport.isTournament &&
         activeSport.hostSettlementId !== creature.settlementId;
       const canFordWater = isEmigrating || isRegionalFestivalTraveler || isTournamentTraveler || isWarFighter;
       const terrain = world.terrain;
@@ -3639,7 +3920,7 @@ export class CreatureAI {
       } else if (isHungryDash) {
         speedMult = 1.22;
       } else if (creature.activity === 'playing_sport') {
-        speedMult = creature.sportTeam === 'spectator' ? 0.72 : 1.3;
+        speedMult = creature.sportTeam === 'spectator' ? (dist > 2.4 ? 1.08 : 0.72) : 1.32;
       } else if (creature.activity === 'playing') {
         speedMult = playfulBurst && dist > 2.2 ? 1.26 : 0.68;
       } else if (creature.activity === 'trading') {
@@ -3813,6 +4094,43 @@ export class CreatureAI {
         }
       }
 
+      if (!pathBlocked && world.obstacles.getStairs().length > 0 && !(creature.def.aerial && altitude > 0.3)) {
+        const sProbe1 = Math.min(lookahead, 0.9);
+        const sProbe2 = Math.min(lookahead, 1.75);
+        const sp1x = creature.x + baseDirX * sProbe1;
+        const sp1z = creature.z + baseDirZ * sProbe1;
+        const sp2x = creature.x + baseDirX * sProbe2;
+        const sp2z = creature.z + baseDirZ * sProbe2;
+        if (
+          world.obstacles.isStairPointBlocked(
+            sp1x,
+            sp1z,
+            creature.x,
+            creature.z,
+            creature.y,
+            creatureR,
+            creatureH,
+            creature.def.aerial,
+            altitude,
+            terrain,
+          ) ||
+          world.obstacles.isStairPointBlocked(
+            sp2x,
+            sp2z,
+            creature.x,
+            creature.z,
+            creature.y,
+            creatureR,
+            creatureH,
+            creature.def.aerial,
+            altitude,
+            terrain,
+          )
+        ) {
+          pathBlocked = true;
+        }
+      }
+
       if (!pathBlocked) {
         for (let i = 0; i < this.nearbyObstacles.length; i++) {
           const obs = this.nearbyObstacles[i];
@@ -3982,6 +4300,40 @@ export class CreatureAI {
                 hazard += 1.05;
               }
             }
+            if (world.obstacles.getStairs().length > 0) {
+              if (
+                world.obstacles.isStairPointBlocked(
+                  nearProbeX,
+                  nearProbeZ,
+                  creature.x,
+                  creature.z,
+                  creature.y,
+                  creatureR,
+                  creatureH,
+                  creature.def.aerial,
+                  altitude,
+                  terrain,
+                )
+              ) {
+                hazard += 5.5;
+              }
+              if (
+                world.obstacles.isStairPointBlocked(
+                  midProbeX,
+                  midProbeZ,
+                  creature.x,
+                  creature.z,
+                  creature.y,
+                  creatureR,
+                  creatureH,
+                  creature.def.aerial,
+                  altitude,
+                  terrain,
+                )
+              ) {
+                hazard += 2.6;
+              }
+            }
           }
 
           // Evaluate obstacle clearance along this candidate ray
@@ -4134,7 +4486,32 @@ export class CreatureAI {
       );
       nx = world.obstacles.resX;
       nz = world.obstacles.resZ;
-      const primaryCollided = world.obstacles.resCollided;
+      let primaryCollided = world.obstacles.resCollided;
+      if (world.obstacles.getStairs().length > 0) {
+        const preStairX = nx;
+        const preStairZ = nz;
+        world.obstacles.resolveStairCollisionsInto(
+          nx,
+          nz,
+          prevX,
+          prevZ,
+          creature.y,
+          creatureR,
+          creatureH,
+          creature.def.aerial,
+          altitude,
+          terrain,
+        );
+        nx = world.obstacles.resX;
+        nz = world.obstacles.resZ;
+        if (world.obstacles.resCollided) primaryCollided = true;
+        if (nx !== preStairX || nz !== preStairZ) {
+          world.obstacles.resolveCollisionsInto(nx, nz, creatureR, altitude, creature.heading);
+          nx = world.obstacles.resX;
+          nz = world.obstacles.resZ;
+          if (world.obstacles.resCollided) primaryCollided = true;
+        }
+      }
 
       const useEmigrantTraverse =
         canFordWater && !creature.def.aerial && !creature.def.strictlyAquatic;
@@ -4181,8 +4558,24 @@ export class CreatureAI {
               altitude,
               candHeading,
             );
-            const altX = world.obstacles.resX;
-            const altZ = world.obstacles.resZ;
+            let altX = world.obstacles.resX;
+            let altZ = world.obstacles.resZ;
+            if (world.obstacles.getStairs().length > 0) {
+              world.obstacles.resolveStairCollisionsInto(
+                altX,
+                altZ,
+                prevX,
+                prevZ,
+                creature.y,
+                creatureR,
+                creatureH,
+                creature.def.aerial,
+                altitude,
+                terrain,
+              );
+              altX = world.obstacles.resX;
+              altZ = world.obstacles.resZ;
+            }
             const altOk = useEmigrantTraverse
               ? terrain.canEmigrantTraverse(altX, altZ)
               : terrain.canCreatureTraverse(altX, altZ, creature.def);
@@ -4309,22 +4702,26 @@ export class CreatureAI {
       this.updateMovementLoopDetector(creature, world, dt, dist, stopDist);
     } else if (creature.def.aerial) {
       creature.currentSpeed *= Math.exp(-9 * dt);
-      creature.headingVel *= Math.exp(-10 * dt);
+      if (!this.isSportWatcher(creature, world)) {
+        creature.headingVel *= Math.exp(-10 * dt);
+        creature.steerHeading = creature.heading;
+      }
       creature.gaitEffort *= Math.exp(-6.5 * dt);
       creature.moveIntensity *= Math.exp(-6.5 * dt);
       creature.gait = creature.gaitEffort < 0.12 ? 'idle' : 'stroll';
-      creature.steerHeading = creature.heading;
       creature.flightAltitude += (0 - creature.flightAltitude) * (1 - Math.exp(-4.2 * dt));
       creature.navBestGoalDist = Infinity;
       creature.navProgressTimer = 0;
       this.updateMovementLoopDetector(creature, world, dt, dist, stopDist);
     } else {
       creature.currentSpeed *= Math.exp(-9 * dt);
-      creature.headingVel *= Math.exp(-10 * dt);
+      if (!this.isSportWatcher(creature, world)) {
+        creature.headingVel *= Math.exp(-10 * dt);
+        creature.steerHeading = creature.heading;
+      }
       creature.gaitEffort *= Math.exp(-6.5 * dt);
       creature.moveIntensity *= Math.exp(-6.5 * dt);
       creature.gait = creature.gaitEffort < 0.12 ? 'idle' : 'stroll';
-      creature.steerHeading = creature.heading;
       creature.navBestGoalDist = Infinity;
       creature.navProgressTimer = 0;
       this.updateMovementLoopDetector(creature, world, dt, dist, stopDist);
@@ -4332,14 +4729,31 @@ export class CreatureAI {
 
     // Keep stationary/just-landed creatures outside newly placed buildings & obstacles
     if (dist <= stopDist && (obstaclesChanged || creature.def.aerial)) {
+      const stationaryAlt = creature.def.aerial ? creature.flightAltitude : 0;
       world.obstacles.resolveCollisionsInto(
         creature.x,
         creature.z,
         creatureR,
-        creature.def.aerial ? creature.flightAltitude : 0,
+        stationaryAlt,
         creature.heading,
       );
       if (world.obstacles.resCollided) {
+        creature.x = world.obstacles.resX;
+        creature.z = world.obstacles.resZ;
+      }
+      if (world.obstacles.getStairs().length > 0) {
+        world.obstacles.resolveStairCollisionsInto(
+          creature.x,
+          creature.z,
+          startX,
+          startZ,
+          creature.y,
+          creatureR,
+          creatureH,
+          creature.def.aerial,
+          stationaryAlt,
+          world.terrain,
+        );
         creature.x = world.obstacles.resX;
         creature.z = world.obstacles.resZ;
       }
@@ -4374,8 +4788,24 @@ export class CreatureAI {
       alt,
       c.heading,
     );
-    const sx = world.obstacles.resX;
-    const sz = world.obstacles.resZ;
+    let sx = world.obstacles.resX;
+    let sz = world.obstacles.resZ;
+    if (world.obstacles.getStairs().length > 0) {
+      world.obstacles.resolveStairCollisionsInto(
+        sx,
+        sz,
+        c.x,
+        c.z,
+        c.y,
+        getCreatureObstacleRadius(c),
+        getCreatureStandingHeight(c),
+        c.def.aerial,
+        alt,
+        world.terrain,
+      );
+      sx = world.obstacles.resX;
+      sz = world.obstacles.resZ;
+    }
     if (!world.terrain.canCreatureTraverse(sx, sz, c.def)) {
       this.dispApplied = false;
       this.dispX = c.x;
@@ -4454,7 +4884,15 @@ export class CreatureAI {
 
             for (let j = 0; j < bucket.length; j++) {
               const b = bucket[j];
-              if (!b.alive || a.id >= b.id) continue;
+              if (
+                !b.alive ||
+                a.id >= b.id ||
+                b.insideBuildingId !== null ||
+                b.sleepPhase === 'entering_door' ||
+                b.sleepPhase === 'exiting_door'
+              ) {
+                continue;
+              }
 
               const bAlt = b.def.aerial ? b.flightAltitude : 0;
               if (Math.abs(aAlt - bAlt) >= VERTICAL_SEPARATION_BAND) continue;
