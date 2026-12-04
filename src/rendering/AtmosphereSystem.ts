@@ -899,10 +899,18 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
 
     float h = clamp(dir.y, 0.0, 1.0);
 
-    // 1. Rayleigh-like zenith-to-horizon gradient with subtle horizon airglow
-    vec3 sky = mix(uHorizonColor, uTopColor, pow(h, 0.52));
-    float horizonBand = exp(-h * 7.5) * smoothstep(0.0, 0.04, h);
-    sky = mix(sky, uHorizonColor * 1.05, horizonBand * 0.35);
+    // 1. Physically-inspired 3-stop Rayleigh gradient:
+    //    thin horizon mist rim -> luminous cerulean mid-sky -> deep zenith blue
+    float blueSkyPurity = clamp((uTopColor.b - uTopColor.r) * 2.4, 0.0, 1.0);
+    float clearSkyAmt = uDaylight * blueSkyPurity * (1.0 - smoothstep(0.45, 0.88, clamp(uCloudCoverage, 0.0, 1.0)));
+    vec3 clearMidBlue = mix(uHorizonColor * vec3(0.56, 0.80, 1.05), uTopColor * 1.48, 0.52);
+    vec3 midSky = mix(mix(uHorizonColor, uTopColor, 0.45), clearMidBlue, clearSkyAmt);
+    float lowGrad = smoothstep(0.0, 0.16, h);
+    float highGrad = pow(h, 0.62);
+    vec3 sky = mix(uHorizonColor, midSky, lowGrad);
+    sky = mix(sky, uTopColor, smoothstep(0.08, 0.92, highGrad));
+    float horizonBand = exp(-h * 22.0) * smoothstep(0.0, 0.015, h);
+    sky = mix(sky, uHorizonColor * 1.03, horizonBand * 0.22);
 
     // Pre-evaluate cloud deck optical depth so the Sun, Moon, and stars sit physically
     // behind passing cumulus clouds and are fully obscured by heavy rain/storm overcast.
@@ -919,7 +927,8 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
       vec2 windOffset = vec2(uCloudTime * 0.011, uCloudTime * 0.0045);
       vec2 cirrusUv = (dir.xz / (dir.y + 0.24)) * vec2(0.55, 1.35) + windOffset * 0.65;
       float cirrus = fbm5(cirrusUv + vec2(fbm5(cirrusUv * 1.6) * 0.45));
-      cirrusAlpha = smoothstep(0.58, 0.84, cirrus) * 0.26 * cloudFade;
+      float cirrusScale = mix(0.06, 0.26, smoothstep(0.14, 0.52, clamp(uCloudCoverage, 0.0, 1.0)));
+      cirrusAlpha = smoothstep(0.58, 0.84, cirrus) * cirrusScale * cloudFade;
 
       cloudUv = (dir.xz / (dir.y + 0.18)) * 0.42 + windOffset;
       cloudWarp = fbm5(cloudUv * 1.45 + vec2(3.1, -1.7));
@@ -945,8 +954,8 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     float sunElev = clamp(sunDir.y * 2.2 + 0.2, 0.0, 1.0);
     float sunVis = smoothstep(-0.04, 0.06, sunDir.y);
     float sunHigh = smoothstep(0.04, 0.30, sunDir.y);
-    float mieWide = pow(sunDot, 5.0) * 0.20 * (0.4 + 0.6 * (1.0 - h));
-    float mieTight = pow(sunDot, 36.0) * 0.34;
+    float mieWide = pow(sunDot, 9.0) * 0.11 * (0.35 + 0.65 * (1.0 - h));
+    float mieTight = pow(sunDot, 42.0) * 0.26;
     // Tight circumsolar diffraction aureole & dazzling inner corona around the solar disc
     float sunCorona = (pow(sunDot, 180.0) * 1.45 + pow(sunDot, 950.0) * 4.2) * sunVis;
     // Sun and Moon share the same apparent angular diameter (~0.032 rad radius), matching real skies
@@ -1114,9 +1123,16 @@ const ENV_SKY_FRAGMENT_SHADER = /* glsl */ `
     }
 
     float h = clamp(dir.y, 0.0, 1.0);
-    vec3 sky = mix(uHorizonColor, uTopColor, pow(h, 0.52));
-    float horizonBand = exp(-h * 7.5) * smoothstep(0.0, 0.04, h);
-    sky = mix(sky, uHorizonColor * 1.05, horizonBand * 0.35);
+    float blueSkyPurity = clamp((uTopColor.b - uTopColor.r) * 2.4, 0.0, 1.0);
+    float clearSkyAmt = uDaylight * blueSkyPurity * (1.0 - smoothstep(0.45, 0.88, clamp(uCloudCoverage, 0.0, 1.0)));
+    vec3 clearMidBlue = mix(uHorizonColor * vec3(0.56, 0.80, 1.05), uTopColor * 1.48, 0.52);
+    vec3 midSky = mix(mix(uHorizonColor, uTopColor, 0.45), clearMidBlue, clearSkyAmt);
+    float lowGrad = smoothstep(0.0, 0.16, h);
+    float highGrad = pow(h, 0.62);
+    vec3 sky = mix(uHorizonColor, midSky, lowGrad);
+    sky = mix(sky, uTopColor, smoothstep(0.08, 0.92, highGrad));
+    float horizonBand = exp(-h * 22.0) * smoothstep(0.0, 0.015, h);
+    sky = mix(sky, uHorizonColor * 1.03, horizonBand * 0.22);
 
     float envOvercast = smoothstep(0.62, 0.90, clamp(uCloudCoverage, 0.0, 1.0));
     float envCloudDensity = 0.0;
@@ -1133,8 +1149,8 @@ const ENV_SKY_FRAGMENT_SHADER = /* glsl */ `
     float sunCos = dot(dir, sunDir);
     float sunDot = max(sunCos, 0.0);
     float sunElev = clamp(sunDir.y * 2.2 + 0.2, 0.0, 1.0);
-    float mieWide = pow(sunDot, 5.0) * 0.20 * (0.4 + 0.6 * (1.0 - h));
-    float mieTight = pow(sunDot, 36.0) * 0.32;
+    float mieWide = pow(sunDot, 9.0) * 0.11 * (0.35 + 0.65 * (1.0 - h));
+    float mieTight = pow(sunDot, 42.0) * 0.26;
     float sunDisc = smoothstep(0.99946, 0.99968, sunCos) * 2.6 * smoothstep(-0.04, 0.06, sunDir.y);
     float sunAtten = mix(1.0, 0.22, smoothstep(0.55, 0.92, uCloudCoverage));
     sky += uSunColor * (mieWide + mieTight * (0.35 + 0.65 * envCelestialTrans)) * sunElev * sunAtten * smoothstep(0.0, 0.035, h);
@@ -1238,7 +1254,7 @@ export class AtmosphereSystem {
   private currentWindStrength = 0.25;
   private currentIsWinter = false;
   private currentCloudTime = 0;
-  private currentCloudCoverage = 0.38;
+  private currentCloudCoverage = 0.16;
   private currentRainWetness = 0.0;
   private currentFloodSurge = 0.0;
   private currentClimateHeat = 0.0;
@@ -1300,7 +1316,7 @@ export class AtmosphereSystem {
     _softParticleTex?: THREE.Texture,
   ) {
     this.shadowMapSize = Math.max(256, shadowMapSize);
-    this.fog = new THREE.FogExp2(0xc4d3cc, 0.00062);
+    this.fog = new THREE.FogExp2(0xa9cee8, 0.00062);
     this.scene.fog = this.fog;
 
     // 1x1 fallback sampler until the bundled real NASA LRO full-moon photo finishes decoding
@@ -1309,8 +1325,8 @@ export class AtmosphereSystem {
 
     // Infinite-horizon Procedural Sky Dome with drifting clouds & ground bounce
     this.skyUniforms = {
-      uTopColor: { value: new THREE.Color(0x285a94) },
-      uHorizonColor: { value: new THREE.Color(0xc4d3cc) },
+      uTopColor: { value: new THREE.Color(0x1e5cb3) },
+      uHorizonColor: { value: new THREE.Color(0xa9cee8) },
       uGroundColor: { value: new THREE.Color(0x2c3624) },
       uSunDirection: { value: new THREE.Vector3(0.5, 0.7, 0.4).normalize() },
       uSunColor: { value: new THREE.Color(0xfff1d8) },
@@ -1321,7 +1337,7 @@ export class AtmosphereSystem {
       uHasMoonMap: { value: 0.0 },
       uStarIntensity: { value: 0 },
       uCloudTime: { value: 0 },
-      uCloudCoverage: { value: 0.38 },
+      uCloudCoverage: { value: 0.16 },
       uDaylight: { value: 1.0 },
       uGroundHemisphere: { value: 0.0 },
     };
@@ -1645,8 +1661,10 @@ export class AtmosphereSystem {
             : world.weather === 'mist'
               ? 0.58
               : world.weather === 'sunbeams'
-                ? 0.40
-                : 0.36;
+                ? 0.38
+                : world.weather === 'blossom'
+                  ? 0.24
+                  : 0.16;
     this.currentCloudCoverage += (targetCoverage - this.currentCloudCoverage) * Math.min(1, dt * 0.45);
 
     const rawWetness =
@@ -1674,9 +1692,11 @@ export class AtmosphereSystem {
         ? 0x3b4854
         : world.weather === 'rain'
           ? 0x4f6170
-          : world.season === 'winter'
-            ? 0x526e8a
-            : 0x265890,
+          : world.weather === 'mist'
+            ? 0x5b7692
+            : world.season === 'winter'
+              ? 0x3a6fa8
+              : 0x1e5cb3,
     );
     const topNight = this.tmpTopNight;
     const horizDay = this.tmpHorizDay.setHex(
@@ -1684,11 +1704,13 @@ export class AtmosphereSystem {
         ? 0x505b63
         : world.weather === 'rain'
           ? 0x86949c
-          : world.season === 'autumn'
-            ? 0xcfc4b0
-            : world.season === 'winter'
-              ? 0xc8d2da
-              : 0xc2d2cb,
+          : world.weather === 'mist'
+            ? 0xbccad0
+            : world.season === 'autumn'
+              ? 0xb6cfe0
+              : world.season === 'winter'
+                ? 0xb5cfe4
+                : 0xa9cee8,
     );
     const horizGold = this.tmpHorizGold;
     const horizNight = this.tmpHorizNight;

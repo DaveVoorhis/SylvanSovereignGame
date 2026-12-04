@@ -328,7 +328,7 @@ export class DistanceFocusBlurPass extends Pass {
         uHorizonFadeEnd: { value: 5800.0 },
         uWorldHorizonStart: { value: 6260.0 },
         uWorldHorizonEnd: { value: 7060.0 },
-        uHorizonColor: { value: new THREE.Color(0xc4d3cc) },
+        uHorizonColor: { value: new THREE.Color(0xa9cee8) },
         uSunDirection: { value: new THREE.Vector3(0.5, 0.7, 0.4).normalize() },
         uSunColor: { value: new THREE.Color(0xfff1d8) },
         uDaylight: { value: 1.0 },

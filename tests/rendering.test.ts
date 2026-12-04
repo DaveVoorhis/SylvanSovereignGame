@@ -4722,6 +4722,17 @@ describe('High-Resolution Whimsical Procedural Models', () => {
       expect(frag).toContain('sunCorona');
       expect(frag).toContain('sunCoreColor');
       expect(frag).toContain('sunDiscRadiance');
+      expect(frag).toContain('clearMidBlue');
+      expect(frag).toContain('blueSkyPurity');
+
+      // Clear daytime sky uses genuine sky-blue zenith and horizon colors (not washed-out white)
+      // with sparse clear-day cloud coverage
+      const skyState = atmosphere.getSkyLightingState();
+      expect(skyState.skyTopColor.b).toBeGreaterThan(skyState.skyTopColor.g * 2.5);
+      expect(skyState.skyTopColor.b).toBeGreaterThan(skyState.skyTopColor.r * 5.0);
+      expect(skyState.skyHorizonColor.b).toBeGreaterThan(skyState.skyHorizonColor.g * 1.15);
+      expect(skyState.skyHorizonColor.b).toBeGreaterThan(skyState.skyHorizonColor.r * 1.7);
+      expect(skyState.cloudCoverage).toBeLessThan(0.25);
 
       // World direct & hemisphere illumination remain untouched in their balanced physical range
       expect(atmosphere.sunLight.intensity).toBeGreaterThan(2.5);
