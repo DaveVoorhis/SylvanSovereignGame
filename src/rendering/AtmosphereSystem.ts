@@ -773,8 +773,6 @@ const DIVINE_MOTES_FRAGMENT_SHADER = /* glsl */ `
 
 const WEATHER_WRAP_SPAN = 160;
 const WEATHER_WRAP_HALF = WEATHER_WRAP_SPAN * 0.5;
-const FIREFLY_WRAP_SPAN = 128;
-const FIREFLY_WRAP_HALF = FIREFLY_WRAP_SPAN * 0.5;
 
 function wrapAroundCenter(worldCoord: number, center: number, span: number, halfSpan: number): number {
   const delta = worldCoord - center;
@@ -806,7 +804,6 @@ const AMBIENT_MOTE_VERTEX_SHADER = /* glsl */ `
 
 const AMBIENT_MOTE_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uColor;
-  uniform float uIsFirefly;
   varying float vAlpha;
 
   void main() {
@@ -815,16 +812,8 @@ const AMBIENT_MOTE_FRAGMENT_SHADER = /* glsl */ `
     float d = length(p);
     if (d > 0.5) discard;
 
-    if (uIsFirefly > 0.5) {
-      float core = exp(-d * d * 24.0);
-      float halo = smoothstep(0.5, 0.05, d) * 0.55;
-      float shape = clamp(core + halo, 0.0, 1.0);
-      vec3 col = mix(uColor, vec3(1.0, 0.99, 0.88), core * 0.55);
-      gl_FragColor = vec4(col, shape * vAlpha);
-    } else {
-      float softDisc = smoothstep(0.5, 0.08, d);
-      gl_FragColor = vec4(uColor, softDisc * softDisc * vAlpha);
-    }
+    float softDisc = smoothstep(0.5, 0.08, d);
+    gl_FragColor = vec4(uColor, softDisc * softDisc * vAlpha);
   }
 `;
 
@@ -1166,7 +1155,7 @@ const ENV_SKY_FRAGMENT_SHADER = /* glsl */ `
 /**
  * Manages naturalistic photographic atmospheric lighting, infinite-horizon sky dome
  * with drifting clouds, camera-adaptive shadow frustum, seasonal & day/night transitions,
- * weather particles, fireflies, and divine intervention light beams.
+ * weather particles, and divine intervention light beams.
  */
 const DIVINE_LIGHT_POOL_SIZE = 2;
 
@@ -1206,12 +1195,6 @@ export class AtmosphereSystem {
   private weatherOpacity = 0.22;
   private readonly weatherSinPhase: Float32Array;
   private readonly weatherCosPhase: Float32Array;
-
-  private readonly fireflyPoints: THREE.Points;
-  private readonly fireflyBase: Float32Array;
-  private readonly fireflyPositions: Float32Array;
-  private readonly fireflyTrig: Float32Array;
-  private readonly fireflyMat: THREE.ShaderMaterial;
 
   private readonly divineGroup = new THREE.Group();
   private readonly divineLightGroup = new THREE.Group();
@@ -1466,7 +1449,6 @@ export class AtmosphereSystem {
         uNearFadeEnd: { value: 4.2 },
         uHalfSpan: { value: WEATHER_WRAP_HALF },
         uFocusXZ: { value: new THREE.Vector2(0, 0) },
-        uIsFirefly: { value: 0.0 },
       },
       transparent: true,
       depthWrite: false,
@@ -1474,54 +1456,6 @@ export class AtmosphereSystem {
     this.weatherPoints = new THREE.Points(weatherGeo, this.weatherMat);
     this.weatherPoints.frustumCulled = false;
     this.scene.add(this.weatherPoints);
-
-    // Soft glowing golden fireflies anchored in world space above local terrain/water at dusk/night
-    const fireflyCount = 260;
-    this.fireflyBase = new Float32Array(fireflyCount * 3);
-    const fireflyPos = new Float32Array(fireflyCount * 3);
-    this.fireflyPositions = fireflyPos;
-    this.fireflyTrig = new Float32Array(fireflyCount * 6);
-    for (let i = 0; i < fireflyCount; i++) {
-      const fx = (Math.random() - 0.5) * FIREFLY_WRAP_SPAN;
-      const fy = 0.85 + Math.random() * 4.6;
-      const fz = (Math.random() - 0.5) * FIREFLY_WRAP_SPAN;
-      this.fireflyBase[i * 3] = fx;
-      this.fireflyBase[i * 3 + 1] = fy;
-      this.fireflyBase[i * 3 + 2] = fz;
-      fireflyPos[i * 3] = fx;
-      fireflyPos[i * 3 + 1] = fy;
-      fireflyPos[i * 3 + 2] = fz;
-      const k = i * 6;
-      this.fireflyTrig[k] = Math.cos(i);
-      this.fireflyTrig[k + 1] = Math.sin(i);
-      this.fireflyTrig[k + 2] = Math.cos(i * 1.7);
-      this.fireflyTrig[k + 3] = Math.sin(i * 1.7);
-      this.fireflyTrig[k + 4] = Math.cos(i * 1.3);
-      this.fireflyTrig[k + 5] = Math.sin(i * 1.3);
-    }
-    const fireflyGeo = new THREE.BufferGeometry();
-    fireflyGeo.setAttribute('position', new THREE.BufferAttribute(fireflyPos, 3));
-    this.fireflyMat = new THREE.ShaderMaterial({
-      vertexShader: AMBIENT_MOTE_VERTEX_SHADER,
-      fragmentShader: AMBIENT_MOTE_FRAGMENT_SHADER,
-      uniforms: {
-        uColor: { value: new THREE.Color(0xffdf7a) },
-        uSize: { value: 0.34 },
-        uMaxPointSize: { value: 12.5 },
-        uOpacity: { value: 0.0 },
-        uNearFadeStart: { value: 1.4 },
-        uNearFadeEnd: { value: 3.8 },
-        uHalfSpan: { value: FIREFLY_WRAP_HALF },
-        uFocusXZ: { value: new THREE.Vector2(0, 0) },
-        uIsFirefly: { value: 1.0 },
-      },
-      transparent: true,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    this.fireflyPoints = new THREE.Points(fireflyGeo, this.fireflyMat);
-    this.fireflyPoints.frustumCulled = false;
-    this.scene.add(this.fireflyPoints);
 
     // Shared supernatural divine beam geometries stretching high into the heavens
     this.beamOuterGeo = new THREE.CylinderGeometry(3.8, 5.4, DIVINE_BEAM_HEIGHT, 28, 1, true);
@@ -1621,7 +1555,6 @@ export class AtmosphereSystem {
     }
     // Particle clouds remain at world origin; individual motes stay anchored in world space and wrap seamlessly
     this.weatherMat.uniforms.uFocusXZ.value.set(focusX, focusZ);
-    this.fireflyMat.uniforms.uFocusXZ.value.set(focusX, focusZ);
 
     // 1. Sun & Moon orbit (moon arcs opposite the sun across the night sky)
     const angle = (world.timeOfDay - 0.25) * Math.PI * 2;
@@ -1854,44 +1787,7 @@ export class AtmosphereSystem {
     // 2. Weather particles
     this.updateWeatherParticles(world, dt, focusX, focusZ);
 
-    // 3. Soft glowing fireflies (present softly at dusk/golden hour and radiant at night)
-    const nightAmt = Math.max(1 - daylight, goldenHour * 0.25);
-    const twinkle = 0.80 + Math.sin(world.elapsedSeconds * 3.1) * 0.20;
-    const fireflyOpacity = Math.max(0, nightAmt * 0.82 * twinkle - (world.weather === 'storm' ? 0.5 : 0));
-    this.fireflyMat.uniforms.uOpacity.value = fireflyOpacity;
-    if (fireflyOpacity > 0.02) {
-      const posAttr = this.fireflyPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
-      const t = world.elapsedSeconds;
-      const sin07 = Math.sin(t * 0.7);
-      const cos07 = Math.cos(t * 0.7);
-      const sin13 = Math.sin(t * 1.3);
-      const cos13 = Math.cos(t * 1.3);
-      const sin06 = Math.sin(t * 0.6);
-      const cos06 = Math.cos(t * 0.6);
-      const base = this.fireflyBase;
-      const pos = this.fireflyPositions;
-      const trig = this.fireflyTrig;
-      const waterFloor = world.getEffectiveWaterLevel();
-      const count = posAttr.count;
-      for (let i = 0; i < count; i++) {
-        const j = i * 3;
-        const k = i * 6;
-        // World-space wrapped position so fireflies remain fixed in the environment as the camera moves
-        const wx =
-          wrapAroundCenter(base[j], focusX, FIREFLY_WRAP_SPAN, FIREFLY_WRAP_HALF) +
-          (sin07 * trig[k] + cos07 * trig[k + 1]) * 1.6;
-        const wz =
-          wrapAroundCenter(base[j + 2], focusZ, FIREFLY_WRAP_SPAN, FIREFLY_WRAP_HALF) +
-          (cos06 * trig[k + 4] - sin06 * trig[k + 5]) * 1.6;
-        const groundY = Math.max(world.terrain.getHeightAt(wx, wz), waterFloor);
-        pos[j] = wx;
-        pos[j + 1] = groundY + base[j + 1] + (sin13 * trig[k + 2] + cos13 * trig[k + 3]) * 0.55;
-        pos[j + 2] = wz;
-      }
-      posAttr.needsUpdate = true;
-    }
-
-    // 4. Divine beams, celestial mandala shockwaves, aurora curtains, halos & stardust motes
+    // 3. Divine beams, celestial mandala shockwaves, aurora curtains, halos & stardust motes
     for (let i = this.activeBeams.length - 1; i >= 0; i--) {
       const beam = this.activeBeams[i];
       const v = beam.visual;
@@ -2083,8 +1979,6 @@ export class AtmosphereSystem {
     this.envSkyMat.dispose();
     this.weatherPoints.geometry.dispose();
     this.weatherMat.dispose();
-    this.fireflyPoints.geometry.dispose();
-    this.fireflyMat.dispose();
     for (const beam of this.activeBeams) {
       this.divineGroup.remove(beam.visual.group);
       beam.visual.dispose();

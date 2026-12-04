@@ -650,8 +650,15 @@ export class GameEngine {
     const lateralShift = Math.sin(phase);
     const groundY =
       c.def.strictlyAquatic || c.def.aquatic ? this.world.terrain.getHeightAt(c.x, c.z) : 0;
+    const bridgeY =
+      !c.def.strictlyAquatic && c.def.aquatic
+        ? this.world.terrain.getBridgeDeckYForCreature(c.x, c.z, c.y, c.def)
+        : null;
     const isSwimmingInWater =
-      !c.def.strictlyAquatic && Boolean(c.def.aquatic) && groundY < waterLevel - 0.02;
+      !c.def.strictlyAquatic &&
+      Boolean(c.def.aquatic) &&
+      bridgeY === null &&
+      groundY < waterLevel - 0.02;
 
     let bobOffset: number;
     let swayOffset = 0;

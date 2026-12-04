@@ -1830,9 +1830,11 @@ export class CreatureRenderer {
       const isSnake = c.def.locomotion === 'slither';
       const isFish = c.species === 'fish';
       const isAirborne = isBird && c.flightAltitude > 0.3;
-      const bridgeYAtRig = this.world.terrain.getBridgeDeckY(
+      const bridgeYAtRig = this.world.terrain.getBridgeDeckYForCreature(
         rig.root.position.x,
         rig.root.position.z,
+        c.y,
+        c.def,
       );
       const isSwimmingInWater =
         Boolean(c.def.aquatic) &&

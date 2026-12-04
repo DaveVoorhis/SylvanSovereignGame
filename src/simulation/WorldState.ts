@@ -1642,11 +1642,11 @@ export class WorldState {
         terrain.getHeightAt(c.x, c.z),
         terrain.getRenderedSurfaceHeightAt(c.x, c.z),
       );
-      const bridgeY = terrain.getBridgeDeckY(c.x, c.z);
+      const bridgeY = terrain.getBridgeDeckYForCreature(c.x, c.z, c.y, c.def);
       const surfaceY = bridgeY !== null ? Math.max(groundY, bridgeY) : groundY;
       if (c.def.strictlyAquatic) {
         c.y = Math.max(groundY + 0.16, terrain.waterLevel - 0.14);
-      } else if (c.def.aquatic && terrain.isSwimmable(c.x, c.z)) {
+      } else if (c.def.aquatic && bridgeY === null && terrain.isSwimmable(c.x, c.z)) {
         c.y = terrain.waterLevel - 0.04;
       } else if (c.def.aerial) {
         c.y = Math.max(surfaceY, terrain.waterLevel) + Math.max(0, c.flightAltitude);

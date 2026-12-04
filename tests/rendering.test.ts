@@ -1604,7 +1604,7 @@ describe('High-Resolution Whimsical Procedural Models', () => {
     textures.dispose();
   });
 
-  it('renders decorative butterflies, bees, dragonflies, ladybugs, and dusk/night fireflies with seasonal transitions', () => {
+  it('renders decorative butterflies, bees, dragonflies, and ladybugs without fireflies, keeping orbits clear of buildings, structures, and trees', () => {
     const world = new WorldState(new EventBus(), {
       seed: 888444,
       initialSettlements: 1,
@@ -1618,8 +1618,8 @@ describe('High-Resolution Whimsical Procedural Models', () => {
     expect(critters.counts.bees).toBeGreaterThan(20);
     expect(critters.counts.dragonflies).toBeGreaterThan(20);
     expect(critters.counts.ladybugs).toBeGreaterThan(20);
-    expect(critters.counts.fireflies).toBeGreaterThan(20);
-    expect(critters.getWarmupMaterials().length).toBe(5);
+    expect(critters.rootGroup.getObjectByName('ambient_fireflies')).toBeUndefined();
+    expect(critters.getWarmupMaterials().length).toBe(4);
 
     const makeSky = (daylight: number, isWinter = false) => ({
       daylight,
@@ -1635,28 +1635,74 @@ describe('High-Resolution Whimsical Procedural Models', () => {
       isWinter,
     });
 
-    // Bright summer day: butterflies/bees/dragonflies/ladybugs visible, fireflies hidden
+    // Bright summer day: butterflies/bees/dragonflies/ladybugs visible
     world.season = 'summer';
     critters.update(0.1, makeSky(0.95));
     expect(critters.rootGroup.getObjectByName('ambient_butterflies')?.visible).toBe(true);
     expect(critters.rootGroup.getObjectByName('ambient_bees')?.visible).toBe(true);
     expect(critters.rootGroup.getObjectByName('ambient_dragonflies')?.visible).toBe(true);
     expect(critters.rootGroup.getObjectByName('ambient_ladybugs')?.visible).toBe(true);
-    expect(critters.rootGroup.getObjectByName('ambient_fireflies')?.visible).toBe(false);
 
-    // Summer night: fireflies glow while daylight insects rest
+    // Verify butterflies and bees never pass through buildings, structures, or trees across multiple time samples
+    const butterflyMesh = critters.rootGroup.getObjectByName('ambient_butterflies') as THREE.InstancedMesh;
+    const beeMesh = critters.rootGroup.getObjectByName('ambient_bees') as THREE.InstancedMesh;
+    const assertSwarmClearOfObstacles = (mesh: THREE.InstancedMesh) => {
+      const mat = new THREE.Matrix4();
+      const pos = new THREE.Vector3();
+      const quat = new THREE.Quaternion();
+      const scl = new THREE.Vector3();
+      const nearby: ReturnType<typeof world.obstacles.getObstacles>[number][] = [];
+      for (let i = 0; i < mesh.count; i++) {
+        mesh.getMatrixAt(i, mat);
+        mat.decompose(pos, quat, scl);
+        if (scl.x < 1e-3) continue;
+        world.obstacles.queryNearby(pos.x, pos.z, 3.0, nearby);
+        for (const obs of nearby) {
+          if (obs.kind === 'bush') continue;
+          const dist = Math.hypot(pos.x - obs.x, pos.z - obs.z);
+          if (obs.kind === 'building' || obs.kind === 'hearth' || obs.kind === 'tree') {
+            expect(dist).toBeGreaterThan(obs.radius);
+          }
+        }
+      }
+    };
+    for (let step = 0; step < 8; step++) {
+      critters.update(0.75, makeSky(0.95));
+      assertSwarmClearOfObstacles(butterflyMesh);
+      assertSwarmClearOfObstacles(beeMesh);
+    }
+
+    // Dynamically place a new building right onto a live butterfly's position and verify relocation clears it
+    const targetMat = new THREE.Matrix4();
+    const targetPos = new THREE.Vector3();
+    butterflyMesh.getMatrixAt(0, targetMat);
+    targetPos.setFromMatrixPosition(targetMat);
+    world.settlements[0].buildings.push({
+      id: 'b_critter_reloc_test',
+      settlementId: world.settlements[0].id,
+      type: 'timber_house',
+      position: { x: targetPos.x, z: targetPos.z },
+      groundY: world.terrain.getHeightAt(targetPos.x, targetPos.z),
+      rotation: 0,
+      progress: 100,
+      completed: true,
+    });
+    world.structureRevision++;
+    world.obstacles.sync(world.terrain, world.settlements, world.bridges, world.structureRevision);
+    critters.update(0.1, makeSky(0.95));
+    assertSwarmClearOfObstacles(butterflyMesh);
+    assertSwarmClearOfObstacles(beeMesh);
+
+    // Summer night: daylight insects rest and no fireflies appear
     critters.update(0.1, makeSky(0.05));
     expect(critters.rootGroup.getObjectByName('ambient_butterflies')?.visible).toBe(false);
-    expect(critters.rootGroup.getObjectByName('ambient_fireflies')?.visible).toBe(true);
 
     // Winter dormancy: insects tucked away cleanly
     world.season = 'winter';
     critters.update(0.1, makeSky(0.95, true));
     expect(critters.rootGroup.getObjectByName('ambient_butterflies')?.visible).toBe(false);
-    expect(critters.rootGroup.getObjectByName('ambient_fireflies')?.visible).toBe(false);
 
     // Butterflies must fly nose-first (+Z): wider forewing span sits in +Z, narrower hindwing span in -Z
-    const butterflyMesh = critters.rootGroup.getObjectByName('ambient_butterflies') as THREE.InstancedMesh;
     const bPos = butterflyMesh.geometry.attributes.position;
     let maxFrontSpan = 0;
     let maxRearSpan = 0;
@@ -2793,7 +2839,8 @@ describe('High-Resolution Whimsical Procedural Models', () => {
           expect(obj.position.length()).toBeCloseTo(0, 5);
         }
       });
-      expect(pointsCount).toBeGreaterThanOrEqual(2);
+      // Only weather motes remain (fireflies removed)
+      expect(pointsCount).toBe(1);
       atmo.dispose();
     } finally {
       pmremSpy.mockRestore();

@@ -3723,7 +3723,12 @@ export class CreatureAI {
   private updateCreatureElevation(creature: Creature, world: WorldState): void {
     const analyticalGroundY = world.terrain.getHeightAt(creature.x, creature.z);
     const groundY = world.terrain.getRenderedSurfaceHeightAt(creature.x, creature.z);
-    const bridgeY = world.terrain.getBridgeDeckY(creature.x, creature.z);
+    const bridgeY = world.terrain.getBridgeDeckYForCreature(
+      creature.x,
+      creature.z,
+      creature.y,
+      creature.def,
+    );
     if (creature.def.strictlyAquatic) {
       const waterDepth = Math.max(0.28, world.terrain.waterLevel - analyticalGroundY);
       const targetSubmersion = Math.min(0.38, Math.max(0.24, waterDepth * 0.52));
@@ -3934,10 +3939,17 @@ export class CreatureAI {
         activeSport.hostSettlementId !== creature.settlementId;
       const canFordWater = isEmigrating || isRegionalFestivalTraveler || isTournamentTraveler || isWarFighter;
       const terrain = world.terrain;
+      const onBridgeDeck =
+        world.terrain.getBridgeDeckYForCreature(
+          creature.x,
+          creature.z,
+          creature.y,
+          creature.def,
+        ) !== null;
       const isFordingWater =
         canFordWater &&
         !creature.def.aerial &&
-        world.terrain.getBridgeDeckY(creature.x, creature.z) === null &&
+        !onBridgeDeck &&
         world.terrain.getHeightAt(creature.x, creature.z) < world.terrain.waterLevel + 0.05;
 
       // Choose natural pace (slow stroll, steady walk, or energetic run) based on activity, urgency & vitality
@@ -4020,25 +4032,27 @@ export class CreatureAI {
         let guidedZ: number | null = null;
 
         // If currently standing on a completed bridge, guide cleanly toward the exit bank closer to target
-        for (let i = 0; i < world.bridges.length; i++) {
-          const br = world.bridges[i];
-          if (!br.completed) continue;
-          if (getBridgeDeckHeightAt(br, creature.x, creature.z, 0.28, 0.85) !== null) {
-            isOnBridgeDeck = true;
-            const dStartTgt = Math.hypot(br.startX - creature.targetX, br.startZ - creature.targetZ);
-            const dEndTgt = Math.hypot(br.endX - creature.targetX, br.endZ - creature.targetZ);
-            const exitX = dEndTgt <= dStartTgt ? br.endX + br.dirX * 1.1 : br.startX - br.dirX * 1.1;
-            const exitZ = dEndTgt <= dStartTgt ? br.endZ + br.dirZ * 1.1 : br.startZ - br.dirZ * 1.1;
-            if (Math.hypot(exitX - creature.x, exitZ - creature.z) > 0.6) {
-              guidedX = exitX;
-              guidedZ = exitZ;
+        if (onBridgeDeck) {
+          for (let i = 0; i < world.bridges.length; i++) {
+            const br = world.bridges[i];
+            if (!br.completed) continue;
+            if (getBridgeDeckHeightAt(br, creature.x, creature.z, 0.28, 0.85) !== null) {
+              isOnBridgeDeck = true;
+              const dStartTgt = Math.hypot(br.startX - creature.targetX, br.startZ - creature.targetZ);
+              const dEndTgt = Math.hypot(br.endX - creature.targetX, br.endZ - creature.targetZ);
+              const exitX = dEndTgt <= dStartTgt ? br.endX + br.dirX * 1.1 : br.startX - br.dirX * 1.1;
+              const exitZ = dEndTgt <= dStartTgt ? br.endZ + br.dirZ * 1.1 : br.startZ - br.dirZ * 1.1;
+              if (Math.hypot(exitX - creature.x, exitZ - creature.z) > 0.6) {
+                guidedX = exitX;
+                guidedZ = exitZ;
+              }
+              break;
             }
-            break;
           }
         }
 
         // Otherwise, if a waterway lies ahead on our direct line, head to a nearby completed bridge crossing
-        if (guidedX === null) {
+        if (guidedX === null && !isFordingWater) {
           let waterAhead = false;
           const probeSpan = Math.min(dist, 6.8);
           for (let s = 1; s <= 4; s++) {

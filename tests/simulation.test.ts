@@ -4088,4 +4088,188 @@ describe('Forest Procedural God Game — Headless Simulation', () => {
       world.communications.totalInfoExchanges;
     expect(totalStarted).toBeGreaterThanOrEqual(6);
   });
+
+  it('keeps swimming and wading creatures in the water underneath arched bridges instead of hopping onto the deck', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 246810,
+      initialSettlements: 2,
+      initialWaterwaySettlements: 1,
+      initialCreaturesPerSettlement: 6,
+      deityDecisionIntervalSec: 999,
+    });
+
+    // Find an actual river crossing and register a completed arched bridge over it
+    const crossing =
+      world.terrain.findRiverCrossingNear(0, 0, world.rng, [], [], 260) ??
+      world.terrain.findRiverCrossingNear(
+        world.settlements[0].center.x,
+        world.settlements[0].center.z,
+        world.rng,
+        [],
+        [],
+        260,
+      );
+    expect(crossing).not.toBeNull();
+    if (!crossing) return;
+
+    const bridge = {
+      id: 'bridge_underpass_test',
+      settlementId: world.settlements[0].id,
+      style: 'stone_arch' as const,
+      ...crossing,
+      progress: 100,
+      completed: true,
+    };
+    world.bridges.push(bridge);
+    world.terrain.registerCompletedBridge(bridge);
+
+    const midDeckY = world.terrain.getBridgeDeckY(bridge.centerX, bridge.centerZ);
+    expect(midDeckY).not.toBeNull();
+    expect(midDeckY!).toBeGreaterThan(world.terrain.waterLevel + 0.8);
+
+    // Perpendicular direction along the river channel (passing straight underneath the bridge arch)
+    const riverDirX = -bridge.dirZ;
+    const riverDirZ = bridge.dirX;
+
+    // 1. Aquatic swimmer (beaver/otter/duck) swimming in the river underneath the bridge
+    const swimmer = world.creatures.find(
+      (c) => c.alive && c.def.aquatic && !c.def.strictlyAquatic,
+    );
+    expect(swimmer).toBeDefined();
+    if (!swimmer) return;
+
+    world.communications.endConversationForCreature(swimmer, world);
+    swimmer.insideBuildingId = null;
+    swimmer.sleepPhase = 'awake';
+    swimmer.sleepDebt = 0;
+    swimmer.energy = 95;
+    swimmer.hunger = 10;
+    swimmer.activeSportId = null;
+    swimmer.x = bridge.centerX - riverDirX * 3.0;
+    swimmer.z = bridge.centerZ - riverDirZ * 3.0;
+    swimmer.y = world.terrain.waterLevel - 0.44;
+    swimmer.activity = 'foraging';
+    swimmer.actionTimer = 30;
+    swimmer.targetX = bridge.centerX + riverDirX * 3.5;
+    swimmer.targetZ = bridge.centerZ + riverDirZ * 3.5;
+    swimmer.resetNavigationState();
+
+    let enteredBridgeFootprint = false;
+    let maxSwimmerYUnderBridge = -Infinity;
+    for (let i = 0; i < 140; i++) {
+      world.step(0.08);
+      const deckAtSwimmer = world.terrain.getBridgeDeckY(swimmer.x, swimmer.z);
+      if (deckAtSwimmer !== null) {
+        enteredBridgeFootprint = true;
+        if (swimmer.y > maxSwimmerYUnderBridge) maxSwimmerYUnderBridge = swimmer.y;
+        // Must remain in water well below the arched bridge deck — never hop onto it!
+        expect(swimmer.y).toBeLessThan(world.terrain.waterLevel + 0.05);
+        expect(swimmer.y).toBeLessThan(deckAtSwimmer - 0.6);
+        expect(
+          world.terrain.getBridgeDeckYForCreature(swimmer.x, swimmer.z, swimmer.y, swimmer.def),
+        ).toBeNull();
+      }
+      if (Math.hypot(swimmer.x - swimmer.targetX, swimmer.z - swimmer.targetZ) < 1.2) break;
+    }
+    expect(enteredBridgeFootprint).toBe(true);
+    expect(maxSwimmerYUnderBridge).toBeLessThan(world.terrain.waterLevel + 0.05);
+
+    // 2. Strictly aquatic fish swimming underneath the bridge stays underwater
+    const fish = world.creatures.find((c) => c.alive && c.def.strictlyAquatic);
+    if (fish) {
+      expect(
+        world.terrain.getBridgeDeckYForCreature(
+          bridge.centerX,
+          bridge.centerZ,
+          world.terrain.waterLevel - 0.3,
+          fish.def,
+        ),
+      ).toBeNull();
+    }
+
+    // 3. Amphibious wader (frog/turtle) or fording land creature in water under the bridge
+    //    must get null from getBridgeDeckYForCreature and stay in water rather than hopping up
+    const landWalker = world.creatures.find(
+      (c) => c.alive && !c.def.aerial && !c.def.aquatic && !c.def.strictlyAquatic,
+    );
+    expect(landWalker).toBeDefined();
+    if (!landWalker) return;
+
+    // While in water underneath the bridge span, getBridgeDeckYForCreature returns null
+    expect(
+      world.terrain.getBridgeDeckYForCreature(
+        bridge.centerX,
+        bridge.centerZ,
+        world.terrain.waterLevel - 0.06,
+        landWalker.def,
+      ),
+    ).toBeNull();
+    // While stepping onto the dry riverbank abutment, getBridgeDeckYForCreature returns the deck Y
+    expect(
+      world.terrain.getBridgeDeckYForCreature(
+        bridge.startX,
+        bridge.startZ,
+        bridge.startY,
+        landWalker.def,
+      ),
+    ).toBeCloseTo(bridge.startY, 2);
+    // While already elevated on the arched deck over water, getBridgeDeckYForCreature keeps them on deck
+    expect(
+      world.terrain.getBridgeDeckYForCreature(
+        bridge.centerX,
+        bridge.centerZ,
+        midDeckY! - 0.1,
+        landWalker.def,
+      ),
+    ).toBeCloseTo(midDeckY!, 2);
+
+    // Verify a fording land creature wading in the river under the bridge stays in water during live simulation
+    const cel = world.festivals.startRegionalEvent(world, world.settlements[1]);
+    expect(cel).not.toBeNull();
+    if (!cel) return;
+    world.communications.endConversationForCreature(landWalker, world);
+    landWalker.insideBuildingId = null;
+    landWalker.sleepPhase = 'awake';
+    landWalker.sleepDebt = 0;
+    landWalker.energy = 95;
+    landWalker.hunger = 10;
+    landWalker.activeSportId = null;
+    landWalker.settlementId = world.settlements[0].id;
+    landWalker.activity = 'celebrating';
+    landWalker.activeCelebrationId = cel.id;
+    landWalker.celebrationHostSettlementId = world.settlements[1].id;
+    landWalker.isDancingAtCelebration = false;
+    landWalker.actionTimer = 30;
+    landWalker.x = bridge.centerX - riverDirX * 2.4;
+    landWalker.z = bridge.centerZ - riverDirZ * 2.4;
+    landWalker.y = world.terrain.waterLevel - 0.06;
+    landWalker.targetX = bridge.centerX + riverDirX * 3.0;
+    landWalker.targetZ = bridge.centerZ + riverDirZ * 3.0;
+    landWalker.resetNavigationState();
+
+    // Place the festival host target straight downstream so the fording traveler wades right under the bridge
+    const origHostX = world.settlements[1].center.x;
+    const origHostZ = world.settlements[1].center.z;
+    world.settlements[1].center.x = bridge.centerX + riverDirX * 22.0;
+    world.settlements[1].center.z = bridge.centerZ + riverDirZ * 22.0;
+    try {
+      let forderUnderBridge = false;
+      for (let i = 0; i < 120; i++) {
+        world.step(0.08);
+        const deckAtForder = world.terrain.getBridgeDeckY(landWalker.x, landWalker.z);
+        if (deckAtForder !== null) {
+          forderUnderBridge = true;
+          expect(landWalker.y).toBeLessThan(world.terrain.waterLevel + 0.05);
+          expect(landWalker.y).toBeLessThan(deckAtForder - 0.5);
+        }
+        if (Math.hypot(landWalker.x - (bridge.centerX + riverDirX * 3.0), landWalker.z - (bridge.centerZ + riverDirZ * 3.0)) < 1.5) {
+          break;
+        }
+      }
+      expect(forderUnderBridge).toBe(true);
+    } finally {
+      world.settlements[1].center.x = origHostX;
+      world.settlements[1].center.z = origHostZ;
+    }
+  });
 });

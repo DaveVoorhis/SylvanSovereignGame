@@ -2408,6 +2408,35 @@ export class TerrainMap {
   }
 
   /**
+   * Returns the elevated bridge deck height only when a creature is actually walking ON a completed
+   * bridge (approaching via a dry bank abutment or already elevated on the deck), returning `null`
+   * when a creature is in the water (or on low shore) underneath the arch so swimmers and waders
+   * pass smoothly beneath bridges instead of hopping up onto the roadway.
+   */
+  getBridgeDeckYForCreature(
+    x: number,
+    z: number,
+    prevY: number,
+    def: { aerial: boolean; strictlyAquatic?: boolean; aquatic?: boolean },
+  ): number | null {
+    if (def.strictlyAquatic) return null;
+    const bridgeY = this.getBridgeDeckY(x, z);
+    if (bridgeY === null) return null;
+    const groundY = this.getHeightAt(x, z);
+    // On dry riverbank abutments/approaches where the deck meets the bank, creatures step right on
+    if (groundY >= this.waterLevel - 0.02 && bridgeY - groundY <= 0.85) {
+      return bridgeY;
+    }
+    // Over water or high open arch spans: remain on the deck only if already elevated onto the bridge,
+    // never snapping upward from the water or low ground underneath.
+    const floorRef = Math.max(groundY, this.waterLevel);
+    if (prevY >= bridgeY - 1.25 && prevY > floorRef + 0.08) {
+      return bridgeY;
+    }
+    return null;
+  }
+
+  /**
    * Returns smooth aerial clearance elevation above any completed or under-construction bridge
    * so flying birds climb cleanly over bridge arches, parapets, and lanterns.
    */

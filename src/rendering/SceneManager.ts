@@ -623,7 +623,7 @@ export class SceneManager {
 
     let bloom: UnrealBloomPass | null = null;
     if (q.enableBloom) {
-      // Restrained physical HDR bloom so only bright glints, flames, fireflies, and beams glow
+      // Restrained physical HDR bloom so only bright glints, flames, and beams glow
       bloom = new UnrealBloomPass(
         new THREE.Vector2(window.innerWidth, window.innerHeight),
         0.14,
