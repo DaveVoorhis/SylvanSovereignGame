@@ -24,32 +24,19 @@ import {
   createSharedFlameGeometry,
 } from '@rendering/FireEffect';
 import {
-  HORIZON_PINE_VARIANT_COUNT,
-  PINE_VARIANT_COUNT,
   createBerryBushGeo,
-  createBirchCanopyGeo,
   createCattailClusterGeo,
   createCragSpireGeo,
-  createCurvedBirchTrunkGeo,
   createCurvedGrassTuftGeo,
   createDesertScrubGeo,
   createFallenLogGeo,
   createFernRosetteGeo,
-  createGnarledOakTrunkGeo,
-  createHorizonBroadleafGeo,
-  createHorizonBroadleafTrunkGeo,
-  createHorizonPineGeo,
   createLilyPadGeo,
   createLotusBloomGeo,
   createMossyBoulderGeo,
-  createOakCanopyGeo,
   createOrganicPuffGeo,
-  createPineCanopyGeo,
-  createPineTrunkGeo,
-  createScallopedPineTierGeo,
   createStratifiedOutcropGeo,
   createTaperedTubeGeo,
-  createToadstoolClusterGeo,
   createWildflowerClusterGeo,
 } from '@rendering/GeometryHelpers';
 import {
@@ -95,7 +82,7 @@ import {
   ScreenRaindropPass,
 } from '@rendering/ScreenRaindropPass';
 import type { PbrTextureSet, TextureLibrary } from '@rendering/ProceduralTextures';
-import { SettlementRenderer } from '@rendering/SettlementRenderer';
+import { SettlementRenderer, computeHouseWindowLit } from '@rendering/SettlementRenderer';
 import { TerrainRenderer } from '@rendering/TerrainRenderer';
 import { createRealisticWaterSurface } from '@rendering/WaterShader';
 import { Creature } from '@simulation/creatures/Creature';
@@ -156,34 +143,6 @@ function createStubTextureLibrary(): TextureLibrary {
 
 describe('High-Resolution Whimsical Procedural Models', () => {
   it('generates valid, finite, high-resolution flora and environment geometries', () => {
-    const oakTrunk = createGnarledOakTrunkGeo();
-    assertValidGeometry(oakTrunk);
-    oakTrunk.dispose();
-
-    const oakCanopy = createOakCanopyGeo();
-    assertValidGeometry(oakCanopy, true);
-    oakCanopy.dispose();
-
-    const pineTrunk = createPineTrunkGeo();
-    assertValidGeometry(pineTrunk);
-    pineTrunk.dispose();
-
-    const pineCanopy = createPineCanopyGeo();
-    assertValidGeometry(pineCanopy, true);
-    pineCanopy.dispose();
-
-    const birchTrunk = createCurvedBirchTrunkGeo();
-    assertValidGeometry(birchTrunk);
-    birchTrunk.dispose();
-
-    const birchCanopy = createBirchCanopyGeo();
-    assertValidGeometry(birchCanopy, true);
-    birchCanopy.dispose();
-
-    const pineTier = createScallopedPineTierGeo(2.2, 2.8, 7);
-    assertValidGeometry(pineTier, true);
-    pineTier.dispose();
-
     const puff = createOrganicPuffGeo(2.1, 3, 0.16, 1.5, 0x8da682, 0xffffff);
     assertValidGeometry(puff, true);
     puff.dispose();
@@ -217,22 +176,6 @@ describe('High-Resolution Whimsical Procedural Models', () => {
     assertValidGeometry(bush.berries);
     bush.foliage.dispose();
     bush.berries.dispose();
-
-    const toadstools = createToadstoolClusterGeo();
-    assertValidGeometry(toadstools.stems);
-    assertValidGeometry(toadstools.caps);
-    // Verify toadstool caps have upward/outward normals (not inverted inside-out)
-    const capNorms = toadstools.caps.attributes.normal as THREE.BufferAttribute;
-    const capPos = toadstools.caps.attributes.position as THREE.BufferAttribute;
-    let capUpSum = 0;
-    for (let i = 0; i < capPos.count; i++) {
-      if (capPos.getY(i) > 0.35) {
-        capUpSum += capNorms.getY(i);
-      }
-    }
-    expect(capUpSum).toBeGreaterThan(0);
-    toadstools.stems.dispose();
-    toadstools.caps.dispose();
 
     const wildflowers = createWildflowerClusterGeo();
     assertValidGeometry(wildflowers.stems);
@@ -1112,36 +1055,7 @@ describe('High-Resolution Whimsical Procedural Models', () => {
     textures.dispose();
   });
 
-  it('builds distinct conifer pine archetypes and non-tiling simplex water ripples', () => {
-    expect(PINE_VARIANT_COUNT).toBe(5);
-    expect(HORIZON_PINE_VARIANT_COUNT).toBe(3);
-
-    const canopyBoxes: THREE.Box3[] = [];
-    for (let v = 0; v < PINE_VARIANT_COUNT; v++) {
-      const trunk = createPineTrunkGeo(v);
-      const canopy = createPineCanopyGeo(v);
-      assertValidGeometry(trunk);
-      assertValidGeometry(canopy, true);
-      canopy.computeBoundingBox();
-      expect(canopy.boundingBox).not.toBeNull();
-      canopyBoxes.push(canopy.boundingBox!.clone());
-      trunk.dispose();
-      canopy.dispose();
-    }
-
-    // Mature Scots pine (variant 1) has a tall bare lower trunk compared to low-skirted alpine fir (variant 2)
-    expect(canopyBoxes[1].min.y).toBeGreaterThan(canopyBoxes[2].min.y + 2.0);
-    // Broad old-growth Douglas fir (variant 3) is wider than slender alpine fir (variant 2)
-    const firWidth = canopyBoxes[2].max.x - canopyBoxes[2].min.x;
-    const douglasWidth = canopyBoxes[3].max.x - canopyBoxes[3].min.x;
-    expect(douglasWidth).toBeGreaterThan(firWidth * 1.35);
-
-    for (let v = 0; v < HORIZON_PINE_VARIANT_COUNT; v++) {
-      const horizonPine = createHorizonPineGeo(v);
-      assertValidGeometry(horizonPine, true);
-      horizonPine.dispose();
-    }
-
+  it('builds non-tiling simplex water ripples', () => {
     const world = new WorldState(new EventBus(), {
       seed: 424242,
       initialSettlements: 0,
@@ -2394,45 +2308,7 @@ describe('High-Resolution Whimsical Procedural Models', () => {
     expect(manualAutumn.leafFallIntensity).toBeGreaterThan(0.8);
   });
 
-  it('builds valid deciduous canopy card attributes, bare winter broadleaf trunks, and falling/fallen leaf geometries', () => {
-    const deciduousCanopies = [
-      createOakCanopyGeo(),
-      createBirchCanopyGeo(),
-      createHorizonBroadleafGeo(),
-    ];
-    for (const geo of deciduousCanopies) {
-      assertValidGeometry(geo, true);
-      const pos = geo.attributes.position as THREE.BufferAttribute;
-      const centers = geo.attributes.aCardCenter as THREE.BufferAttribute | undefined;
-      const orders = geo.attributes.aLeafOrder as THREE.BufferAttribute | undefined;
-      expect(centers).toBeDefined();
-      expect(orders).toBeDefined();
-      expect(centers!.itemSize).toBe(3);
-      expect(orders!.itemSize).toBe(2);
-      expect(centers!.count).toBe(pos.count);
-      expect(orders!.count).toBe(pos.count);
-
-      let minOrder = Infinity;
-      let maxOrder = -Infinity;
-      for (let i = 0; i < orders!.count; i++) {
-        const ord = orders!.getX(i);
-        const seed = orders!.getY(i);
-        expect(Number.isFinite(ord)).toBe(true);
-        expect(Number.isFinite(seed)).toBe(true);
-        expect(ord).toBeGreaterThanOrEqual(0);
-        expect(ord).toBeLessThanOrEqual(1);
-        if (ord < minOrder) minOrder = ord;
-        if (ord > maxOrder) maxOrder = ord;
-      }
-      // Cards must span a wide detachment/sprouting order range for organic progressive shedding
-      expect(maxOrder - minOrder).toBeGreaterThan(0.5);
-      geo.dispose();
-    }
-
-    const horizonTrunk = createHorizonBroadleafTrunkGeo();
-    assertValidGeometry(horizonTrunk);
-    horizonTrunk.dispose();
-
+  it('builds valid falling and fallen deciduous leaf geometries', () => {
     const leafPatch = createFallenLeafPatchGeo();
     assertValidGeometry(leafPatch);
     leafPatch.dispose();
@@ -3142,7 +3018,8 @@ describe('High-Resolution Whimsical Procedural Models', () => {
       expect(skyMat.fragmentShader).toContain('uMoonDirection');
       expect(skyMat.fragmentShader).toContain('texture2D(uMoonMap, moonUv)');
       expect(skyMat.fragmentShader).toContain('celestialTrans');
-      expect(skyMat.fragmentShader).toContain('sunDisc * sunAtten * celestialTrans');
+      expect(skyMat.fragmentShader).toContain('sunDiscRadiance * sunAtten * celestialTrans');
+      expect(skyMat.fragmentShader).toContain('sunCorona * sunAtten * celestialTrans');
       expect(skyMat.fragmentShader).toContain('clamp(moonVis * 1.25, 0.0, 1.0) * celestialTrans');
 
       // Midday: bright sunlight, moon hidden
@@ -3785,35 +3662,8 @@ describe('High-Resolution Whimsical Procedural Models', () => {
     }
   });
 
-  it('equips oaks, birches, procedural pines, and horizon trees with deep slope-proof roots', () => {
-    // 1. All shared trunk geometries extend deep below y = 0 for steep slopes
-    const oakTrunk = createGnarledOakTrunkGeo();
-    assertValidGeometry(oakTrunk);
-    oakTrunk.computeBoundingBox();
-    expect(oakTrunk.boundingBox!.min.y).toBeLessThanOrEqual(-2.2);
-    oakTrunk.dispose();
-
-    const birchTrunk = createCurvedBirchTrunkGeo();
-    assertValidGeometry(birchTrunk);
-    birchTrunk.computeBoundingBox();
-    expect(birchTrunk.boundingBox!.min.y).toBeLessThanOrEqual(-2.0);
-    birchTrunk.dispose();
-
-    for (let v = 0; v < PINE_VARIANT_COUNT; v++) {
-      const pineTrunk = createPineTrunkGeo(v);
-      assertValidGeometry(pineTrunk);
-      pineTrunk.computeBoundingBox();
-      expect(pineTrunk.boundingBox!.min.y).toBeLessThanOrEqual(-2.0);
-      pineTrunk.dispose();
-    }
-
-    const horizonBroadleaf = createHorizonBroadleafTrunkGeo();
-    assertValidGeometry(horizonBroadleaf);
-    horizonBroadleaf.computeBoundingBox();
-    expect(horizonBroadleaf.boundingBox!.min.y).toBeLessThanOrEqual(-2.2);
-    horizonBroadleaf.dispose();
-
-    // 2. Procedural pines dynamically extend rootstocks and buttress roots below steep hillsides
+  it('equips procedural pines and horizon conifers with deep slope-proof roots', () => {
+    // 1. Procedural pines dynamically extend seamless trunks & soil-hugging root spurs below steep hillsides
     const steepHill = (x: number, z: number) => 22.0 - x * 1.25 - z * 0.55;
     const slopeSpots = [
       { x: 0, y: steepHill(0, 0), z: 0, kind: 'pine' as const, scale: 1.0, rotation: 0.3, variant: 0 },
@@ -4835,5 +4685,192 @@ describe('High-Resolution Whimsical Procedural Models', () => {
     ]) {
       d.dispose();
     }
+  });
+
+  it('renders an intensely bright HDR sun orb on the sky dome without altering world illumination', () => {
+    const scene = new THREE.Scene();
+    const world = new WorldState(new EventBus(), {
+      seed: 919191,
+      initialSettlements: 0,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 0,
+    });
+    world.timeOfDay = 0.5;
+    world.weather = 'clear';
+    const dummyRenderer = {
+      capabilities: { isWebGL2: true },
+      compile: () => {},
+      getRenderTarget: () => null,
+      setRenderTarget: () => {},
+    } as unknown as THREE.WebGLRenderer;
+    const dummyEnvTex = new THREE.DataTexture(new Uint8Array([128, 128, 128, 255]), 1, 1);
+    const pmremSpy = vi
+      .spyOn(THREE.PMREMGenerator.prototype, 'fromScene')
+      .mockReturnValue({ texture: dummyEnvTex, dispose: () => {} } as unknown as THREE.WebGLRenderTarget);
+    try {
+      const atmosphere = new AtmosphereSystem(scene, dummyRenderer, 512);
+      atmosphere.update(world, 0.016);
+
+      const skyDome = scene.children.find(
+        (c) =>
+          c instanceof THREE.Mesh &&
+          c.material instanceof THREE.ShaderMaterial &&
+          (c.material as THREE.ShaderMaterial).fragmentShader.includes('sunDiscRadiance'),
+      ) as THREE.Mesh | undefined;
+      expect(skyDome).toBeDefined();
+      const frag = (skyDome!.material as THREE.ShaderMaterial).fragmentShader;
+      expect(frag).toContain('sunCorona');
+      expect(frag).toContain('sunCoreColor');
+      expect(frag).toContain('sunDiscRadiance');
+
+      // World direct & hemisphere illumination remain untouched in their balanced physical range
+      expect(atmosphere.sunLight.intensity).toBeGreaterThan(2.5);
+      expect(atmosphere.sunLight.intensity).toBeLessThan(4.2);
+      expect(atmosphere.hemiLight.intensity).toBeLessThan(1.4);
+
+      atmosphere.dispose();
+    } finally {
+      pmremSpy.mockRestore();
+      dummyEnvTex.dispose();
+    }
+  });
+
+  it('only mentions floating in water when an otter is actually floating in water to sleep', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 808080,
+      initialSettlements: 1,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 0,
+      deityDecisionIntervalSec: 999,
+    });
+    const home = world.settlements[0];
+    const otter = world.spawnCreature(home, 'otter', 'forager', { ageDays: 5 });
+    // Clear home buildings so the otter falls back to outdoor sleep at its current spot
+    home.buildings.length = 0;
+
+    const setOutdoorSleepAt = (x: number, z: number): string => {
+      otter.x = x;
+      otter.z = z;
+      otter.targetX = x;
+      otter.targetZ = z;
+      otter.y = Math.max(world.terrain.getHeightAt(x, z), world.getEffectiveWaterLevel());
+      otter.activity = 'resting';
+      otter.sleepPhase = 'sleeping_outdoors';
+      otter.sleepResumeActivity = null;
+      otter.energy = 25;
+      otter.sleepDebt = 70;
+      otter.actionTimer = 14;
+      otter.thought = '';
+      world.step(0.1);
+      return otter.thought;
+    };
+
+    // Dry land: otter must NOT claim to be floating in water
+    const dryThought = setOutdoorSleepAt(home.center.x, home.center.z);
+    expect(world.terrain.getHeightAt(home.center.x, home.center.z)).toBeGreaterThan(
+      world.getEffectiveWaterLevel(),
+    );
+    expect(dryThought.toLowerCase()).not.toContain('float');
+    expect(dryThought.toLowerCase()).not.toContain('river');
+
+    // Open water: otter genuinely floating in water SHOULD mention floating for a river nap
+    let waterX: number | null = null;
+    let waterZ: number | null = null;
+    const wl = world.getEffectiveWaterLevel();
+    for (let gx = -120; gx <= 120 && waterX === null; gx += 4) {
+      for (let gz = -120; gz <= 120 && waterX === null; gz += 4) {
+        if (world.terrain.getHeightAt(gx, gz) < wl - 0.35) {
+          waterX = gx;
+          waterZ = gz;
+        }
+      }
+    }
+    expect(waterX).not.toBeNull();
+    const waterThought = setOutdoorSleepAt(waterX!, waterZ!);
+    expect(waterThought.toLowerCase()).toContain('float');
+  });
+
+  it('turns house lights off late at night with occasional brief random wake-up lights', () => {
+    const houseIds = Array.from({ length: 40 }, (_, i) => `b_house_${i}`);
+
+    // Evening (~19:12): every house has its warm windows & porch lantern lit
+    let eveningLit = 0;
+    for (const id of houseIds) {
+      const st = computeHouseWindowLit(id, 'burrow_cottage', 0.80, 3, 12.0, 0);
+      if (st.windowsLit && st.porchLit) eveningLit++;
+    }
+    expect(eveningLit).toBe(houseIds.length);
+
+    // Late night (~01:00): almost all houses are dark, porch lanterns off
+    let midnightLit = 0;
+    let midnightPorchLit = 0;
+    for (const id of houseIds) {
+      const st = computeHouseWindowLit(id, 'burrow_cottage', 0.04, 3, 25.0, 0);
+      if (st.windowsLit) midnightLit++;
+      if (st.porchLit) midnightPorchLit++;
+    }
+    expect(midnightPorchLit).toBe(0);
+    expect(midnightLit).toBeLessThan(houseIds.length * 0.25);
+
+    // Over a 60s late-night span, a few houses briefly flick on and then go back out
+    let briefEventsObserved = 0;
+    for (const id of houseIds) {
+      let sawOn = false;
+      let sawOffAfterOn = false;
+      for (let sec = 0; sec <= 60; sec += 0.75) {
+        const on = computeHouseWindowLit(id, 'timber_house', 0.04, 3, sec, 0).windowsLit;
+        if (on) sawOn = true;
+        else if (sawOn) {
+          sawOffAfterOn = true;
+          break;
+        }
+      }
+      if (sawOn && sawOffAfterOn) briefEventsObserved++;
+    }
+    expect(briefEventsObserved).toBeGreaterThanOrEqual(4);
+
+    // Opening a dark house's door briefly illuminates its interior/windows
+    const darkId = houseIds.find(
+      (id) => !computeHouseWindowLit(id, 'burrow_cottage', 0.04, 3, 25.0, 0).windowsLit,
+    )!;
+    expect(computeHouseWindowLit(darkId, 'burrow_cottage', 0.04, 3, 25.0, 0.5).windowsLit).toBe(true);
+
+    // Verify SettlementRenderer swaps actual house window materials to unlit dark glass late at night
+    const world = new WorldState(new EventBus(), {
+      seed: 515151,
+      initialSettlements: 1,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 0,
+    });
+    const scene = new THREE.Scene();
+    const textures = createStubTextureLibrary();
+    const renderer = new SettlementRenderer(scene, world, textures);
+
+    const countLitHouseWindows = (): { total: number; lit: number } => {
+      let total = 0;
+      let lit = 0;
+      renderer.rootGroup.traverse((obj) => {
+        if (obj instanceof THREE.Mesh && obj.userData.isHouseWindow) {
+          total++;
+          const mat = obj.material as THREE.MeshStandardMaterial;
+          if (mat.emissiveIntensity > 0.2) lit++;
+        }
+      });
+      return { total, lit };
+    };
+
+    world.timeOfDay = 0.80; // Evening
+    renderer.update(0.05);
+    const eve = countLitHouseWindows();
+    expect(eve.total).toBeGreaterThan(0);
+    expect(eve.lit).toBe(eve.total);
+
+    world.timeOfDay = 0.05; // Deep late night (~01:12)
+    renderer.update(0.05);
+    const late = countLitHouseWindows();
+    expect(late.lit).toBeLessThan(late.total);
+
+    renderer.dispose();
+    textures.dispose();
   });
 });

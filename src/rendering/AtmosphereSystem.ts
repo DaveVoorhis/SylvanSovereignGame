@@ -938,18 +938,27 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
       celestialTrans = (1.0 - directCloudExt) * (1.0 - cirrusAlpha * 0.45);
     }
 
-    // 2. Physically-inspired Mie forward scattering & crisp solar disc
+    // 2. Physically-inspired Mie forward scattering & intensely bright HDR solar orb
+    //    (visible sky dome only — ENV_SKY_FRAGMENT_SHADER & DirectionalLight stay unchanged so world lighting is unaffected)
     float sunCos = dot(dir, sunDir);
     float sunDot = max(sunCos, 0.0);
     float sunElev = clamp(sunDir.y * 2.2 + 0.2, 0.0, 1.0);
+    float sunVis = smoothstep(-0.04, 0.06, sunDir.y);
+    float sunHigh = smoothstep(0.04, 0.30, sunDir.y);
     float mieWide = pow(sunDot, 5.0) * 0.20 * (0.4 + 0.6 * (1.0 - h));
-    float mieTight = pow(sunDot, 36.0) * 0.32;
+    float mieTight = pow(sunDot, 36.0) * 0.34;
+    // Tight circumsolar diffraction aureole & dazzling inner corona around the solar disc
+    float sunCorona = (pow(sunDot, 180.0) * 1.45 + pow(sunDot, 950.0) * 4.2) * sunVis;
     // Sun and Moon share the same apparent angular diameter (~0.032 rad radius), matching real skies
-    float sunDisc = smoothstep(0.99946, 0.99968, sunCos) * 2.6 * smoothstep(-0.04, 0.06, sunDir.y);
+    float sunDiscMask = smoothstep(0.99946, 0.99964, sunCos);
+    float sunCoreMask = smoothstep(0.99958, 0.99986, sunCos);
+    vec3 sunCoreColor = mix(uSunColor, vec3(1.0, 0.995, 0.975), 0.35 + 0.55 * sunHigh);
+    float sunDiscRadiance = (sunDiscMask * 9.5 + sunCoreMask * 8.5) * sunVis * mix(0.62, 1.0, sunHigh);
     float sunAtten = mix(1.0, 0.22, smoothstep(0.55, 0.92, uCloudCoverage));
     float horizonClear = smoothstep(0.0, 0.035, h);
     sky += uSunColor * (mieWide + mieTight * (0.35 + 0.65 * celestialTrans)) * sunElev * sunAtten * horizonClear;
-    sky += uSunColor * sunDisc * sunAtten * celestialTrans * smoothstep(0.0, 0.012, h);
+    sky += mix(uSunColor, sunCoreColor, 0.5) * sunCorona * sunAtten * celestialTrans * horizonClear;
+    sky += sunCoreColor * sunDiscRadiance * sunAtten * celestialTrans * smoothstep(0.0, 0.012, h);
 
     // 2b. Photographic full moon disc (NASA LRO nearside mosaic) with limb darkening,
     // twilight foreground sky veiling, harvest horizon warmth & cool atmospheric halo

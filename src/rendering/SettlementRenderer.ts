@@ -243,10 +243,87 @@ interface RenderedBuilding {
   readonly doorPivotRight?: THREE.Object3D;
   readonly doorSwingMax?: number;
   readonly doorSwingSign?: number;
+  readonly windowMeshes?: THREE.Mesh[];
+  readonly porchLanternMeshes?: THREE.Mesh[];
+  readonly doorInteriorMeshes?: THREE.Mesh[];
+  lastWindowLit?: boolean;
+  lastPorchLit?: boolean;
   readonly hasAnimation: boolean;
   lastAppliedProgress: number;
   lastAppliedCompleted: boolean;
   lastAppliedDisassembling: boolean;
+}
+
+/** Deterministic [0, 1) FNV-1a hash from an identifier and integer salt. */
+function hashBuildingUnit(id: string, salt: number): number {
+  let h = (2166136261 ^ Math.imul(salt, 16777619)) >>> 0;
+  for (let i = 0; i < id.length; i++) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  h ^= h >>> 13;
+  h = Math.imul(h, 0x5bd1e995) >>> 0;
+  h ^= h >>> 15;
+  return (h >>> 0) / 4294967296;
+}
+
+export interface HouseNightLightingState {
+  /** Whether the building's interior windows (and door interior) are currently illuminated. */
+  readonly windowsLit: boolean;
+  /** Whether a private house's porch lantern is lit (turned off at bedtime; stays off during brief midnight wake-ups). */
+  readonly porchLit: boolean;
+}
+
+/**
+ * Computes realistic per-house nighttime lighting:
+ * - Evening/dusk: warm interior windows & porch lanterns glow as inhabitants settle indoors.
+ * - Late night (staggered per house from ~20:30–22:40 through ~04:40–05:50): inhabitants go to bed
+ *   and turn out the lights, leaving most houses dark while public street/hearth lanterns stay lit.
+ * - Occasional brief midnight wake-ups: a small fraction of sleeping houses randomly and briefly
+ *   (~2–3.5s) switch an indoor light back on as if someone got up to tend embers or fetch water,
+ *   or whenever a villager opens the house's door.
+ */
+export function computeHouseWindowLit(
+  buildingId: string,
+  buildingType: BuildingType,
+  timeOfDay: number,
+  day: number,
+  elapsedSeconds: number,
+  doorOpen = 0,
+): HouseNightLightingState {
+  if (buildingType === 'watchtower') {
+    return { windowsLit: true, porchLit: true };
+  }
+  const hBed = hashBuildingUnit(buildingId, 11);
+  const hWake = hashBuildingUnit(buildingId, 29);
+  const hPhase = hashBuildingUnit(buildingId, 47);
+  const dayJitter = (hashBuildingUnit(buildingId, 101 + day * 7) - 0.5) * 0.024;
+
+  const bedtimeTod =
+    buildingType === 'tavern'
+      ? 0.92 + hBed * 0.06 + dayJitter * 0.5
+      : 0.855 + hBed * 0.085 + dayJitter;
+  const wakeTod =
+    (buildingType === 'bakery' ? 0.17 + hWake * 0.04 : 0.195 + hWake * 0.05) + dayJitter * 0.4;
+
+  const isPastBedtime = timeOfDay >= bedtimeTod || timeOfDay < wakeTod;
+  if (!isPastBedtime) {
+    return { windowsLit: true, porchLit: true };
+  }
+
+  if (doorOpen > 0.05) {
+    return { windowsLit: true, porchLit: false };
+  }
+
+  const slotPeriodSec = 6.0;
+  const shifted = Math.max(0, elapsedSeconds + hPhase * slotPeriodSec);
+  const slotIdx = Math.floor(shifted / slotPeriodSec);
+  const slotFrac = (shifted % slotPeriodSec) / slotPeriodSec;
+  const roll = hashBuildingUnit(buildingId, 733 + day * 977 + slotIdx * 131);
+  const startFrac = 0.08 + hashBuildingUnit(buildingId, 919 + slotIdx * 53) * 0.34;
+  const durFrac = 0.30 + hashBuildingUnit(buildingId, 1103 + slotIdx * 89) * 0.24;
+  const briefMidnightWakeup = roll < 0.11 && slotFrac >= startFrac && slotFrac <= startFrac + durFrac;
+  return { windowsLit: briefMidnightWakeup, porchLit: false };
 }
 
 /** Fixed count of scene PointLights dedicated to nearby village hearths (keeps NUM_POINT_LIGHTS constant). */
@@ -381,10 +458,13 @@ export class SettlementRenderer {
   private readonly canvasSailMat: THREE.MeshStandardMaterial;
   private readonly stoneMat: THREE.MeshStandardMaterial;
   private readonly windowMat: THREE.MeshStandardMaterial;
+  private readonly houseWindowLitMat: THREE.MeshStandardMaterial;
+  private readonly houseWindowOffMat: THREE.MeshStandardMaterial;
   private readonly shrineCrystalMat: THREE.MeshStandardMaterial;
   private readonly brassMat: THREE.MeshStandardMaterial;
   private readonly doorMat: THREE.MeshStandardMaterial;
   private readonly doorInteriorMat: THREE.MeshStandardMaterial;
+  private readonly doorInteriorOffMat: THREE.MeshStandardMaterial;
   private readonly mossLeafMat: THREE.MeshStandardMaterial;
   private readonly flowerPinkMat: THREE.MeshStandardMaterial;
   private readonly flowerGoldMat: THREE.MeshStandardMaterial;
@@ -434,6 +514,7 @@ export class SettlementRenderer {
   };
   private readonly windowDayColor = new THREE.Color(0x32404a);
   private readonly windowNightColor = new THREE.Color(0xffe094);
+  private readonly windowNightOffColor = new THREE.Color(0x11171f);
   private readonly doorInteriorDayColor = new THREE.Color(0x16110e);
   private readonly doorInteriorNightColor = new THREE.Color(0x3a2410);
   private readonly liveBuildingIdsScratch = new Set<string>();
@@ -549,6 +630,20 @@ export class SettlementRenderer {
       roughness: 0.14,
       metalness: 0.28,
     });
+    this.houseWindowLitMat = new THREE.MeshStandardMaterial({
+      color: 0x32404a,
+      emissive: 0xff9b32,
+      emissiveIntensity: 0.08,
+      roughness: 0.14,
+      metalness: 0.28,
+    });
+    this.houseWindowOffMat = new THREE.MeshStandardMaterial({
+      color: 0x32404a,
+      emissive: 0x000000,
+      emissiveIntensity: 0.0,
+      roughness: 0.14,
+      metalness: 0.34,
+    });
     this.shrineCrystalMat = new THREE.MeshStandardMaterial({
       color: 0x8de0cf,
       emissive: 0x38b89b,
@@ -572,6 +667,13 @@ export class SettlementRenderer {
       color: 0x16110e,
       emissive: 0xffa64d,
       emissiveIntensity: 0.04,
+      roughness: 0.98,
+      metalness: 0.0,
+    });
+    this.doorInteriorOffMat = new THREE.MeshStandardMaterial({
+      color: 0x0c0a09,
+      emissive: 0x000000,
+      emissiveIntensity: 0.0,
       roughness: 0.98,
       metalness: 0.0,
     });
@@ -809,7 +911,12 @@ export class SettlementRenderer {
     const nightGlow = THREE.MathUtils.clamp(1 - (sunY + 0.1) * 2.2, 0.0, 2.2);
     const windowWarmth = THREE.MathUtils.clamp(1 - daylight * 1.15, 0, 1);
     this.windowMat.color.copy(this.windowDayColor).lerp(this.windowNightColor, windowWarmth);
-    this.windowMat.emissiveIntensity = 0.04 + windowWarmth * (0.45 + nightGlow * 0.85);
+    const litEmissive = 0.04 + windowWarmth * (0.45 + nightGlow * 0.85);
+    this.windowMat.emissiveIntensity = litEmissive;
+    this.houseWindowLitMat.color.copy(this.windowMat.color);
+    this.houseWindowLitMat.emissiveIntensity = litEmissive;
+    this.houseWindowOffMat.color.copy(this.windowDayColor).lerp(this.windowNightOffColor, windowWarmth);
+    this.houseWindowOffMat.emissiveIntensity = 0.0;
     this.doorInteriorMat.color.copy(this.doorInteriorDayColor).lerp(this.doorInteriorNightColor, windowWarmth);
     this.doorInteriorMat.emissiveIntensity = 0.03 + windowWarmth * (0.28 + nightGlow * 0.42);
     this.fountainWaterMat.emissiveIntensity = 0.015 * daylight;
@@ -924,6 +1031,39 @@ export class SettlementRenderer {
         if (!entry) continue;
 
         this.applyConstructionStageVisuals(entry, b);
+
+        // Per-house bedtime & occasional brief midnight wake-up lights
+        if (
+          entry.windowMeshes ||
+          entry.porchLanternMeshes ||
+          entry.doorInteriorMeshes
+        ) {
+          const { windowsLit, porchLit } = computeHouseWindowLit(
+            b.id,
+            b.type,
+            this.world.timeOfDay,
+            this.world.day,
+            t,
+            b.doorOpen ?? 0,
+          );
+          if (entry.lastWindowLit !== windowsLit) {
+            entry.lastWindowLit = windowsLit;
+            const winMat = windowsLit ? this.houseWindowLitMat : this.houseWindowOffMat;
+            if (entry.windowMeshes) {
+              for (const wm of entry.windowMeshes) wm.material = winMat;
+            }
+            const doorIntMat = windowsLit ? this.doorInteriorMat : this.doorInteriorOffMat;
+            if (entry.doorInteriorMeshes) {
+              for (const dm of entry.doorInteriorMeshes) dm.material = doorIntMat;
+            }
+          }
+          if (entry.porchLanternMeshes && entry.lastPorchLit !== porchLit) {
+            entry.lastPorchLit = porchLit;
+            const pMat = porchLit ? this.houseWindowLitMat : this.houseWindowOffMat;
+            for (const pm of entry.porchLanternMeshes) pm.material = pMat;
+          }
+        }
+
         if (!entry.hasAnimation) continue;
 
         if (entry.crystalMesh) {
@@ -2016,6 +2156,8 @@ export class SettlementRenderer {
       this.canvasSailMat,
       this.stoneMat,
       this.windowMat,
+      this.houseWindowLitMat,
+      this.houseWindowOffMat,
       this.shrineCrystalMat,
       this.brassMat,
       this.doorMat,
@@ -2138,6 +2280,9 @@ export class SettlementRenderer {
     let doorSwingMax: number | undefined;
     let doorSwingSign: number | undefined;
     const chimneySmokes: THREE.Points[] = [];
+    const windowMeshes: THREE.Mesh[] = [];
+    const porchLanternMeshes: THREE.Mesh[] = [];
+    const doorInteriorMeshes: THREE.Mesh[] = [];
 
     const tag = <T extends THREE.Object3D>(obj: T, parent: THREE.Object3D = finishedGroup): T => {
       obj.userData.selectionTarget = { kind: 'building', id: b.id };
@@ -2182,8 +2327,16 @@ export class SettlementRenderer {
       holder.rotation.y = rotY;
       holder.userData.buildPhase = 'exterior';
 
-      const glass = tag(new THREE.Mesh(new THREE.PlaneGeometry(w, h), this.windowMat), holder);
+      const usesHouseSleepCycle = b.type !== 'watchtower';
+      const glass = tag(
+        new THREE.Mesh(new THREE.PlaneGeometry(w, h), usesHouseSleepCycle ? this.houseWindowLitMat : this.windowMat),
+        holder,
+      );
       glass.position.z = 0.02;
+      if (usesHouseSleepCycle) {
+        glass.userData.isHouseWindow = true;
+        windowMeshes.push(glass);
+      }
 
       const frameH = tag(new THREE.Mesh(new THREE.BoxGeometry(w + 0.12, 0.07, 0.07), this.darkTimberMat), holder);
       frameH.position.set(0, h * 0.5 + 0.02, 0.03);
@@ -2212,10 +2365,18 @@ export class SettlementRenderer {
       finishedGroup.add(holder);
     };
 
-    const addHangingLantern = (x: number, y: number, z: number) => {
-      const glass = tag(new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.08, 0.22, 8), this.windowMat));
+    const addHangingLantern = (x: number, y: number, z: number, isPrivateHousePorch = false) => {
+      const glass = tag(
+        new THREE.Mesh(
+          new THREE.CylinderGeometry(0.1, 0.08, 0.22, 8),
+          isPrivateHousePorch ? this.houseWindowLitMat : this.windowMat,
+        ),
+      );
       glass.position.set(x, y, z);
       glass.userData.buildPhase = 'exterior';
+      if (isPrivateHousePorch) {
+        porchLanternMeshes.push(glass);
+      }
       const cap = tag(new THREE.Mesh(new THREE.ConeGeometry(0.15, 0.1, 8), this.brassMat));
       cap.position.set(x, y + 0.15, z);
       cap.userData.buildPhase = 'exterior';
@@ -2258,6 +2419,7 @@ export class SettlementRenderer {
       const interior = tag(new THREE.Mesh(new THREE.PlaneGeometry(w - 0.04, h - 0.04), this.doorInteriorMat), assembly);
       interior.position.z = backingOffsetZ;
       interior.castShadow = false;
+      doorInteriorMeshes.push(interior);
 
       // Timber doorframe jambs & lintel
       const lintel = tag(new THREE.Mesh(new THREE.BoxGeometry(w + 0.14, 0.08, 0.1), this.darkTimberMat), assembly);
@@ -2305,6 +2467,7 @@ export class SettlementRenderer {
       const interior = tag(new THREE.Mesh(new THREE.PlaneGeometry(totalW - 0.06, h - 0.04), this.doorInteriorMat), assembly);
       interior.position.z = backingOffsetZ;
       interior.castShadow = false;
+      doorInteriorMeshes.push(interior);
 
       const lintel = tag(new THREE.Mesh(new THREE.BoxGeometry(totalW + 0.18, 0.1, 0.12), this.darkTimberMat), assembly);
       lintel.position.set(0, h * 0.5 + 0.04, backingOffsetZ + 0.03);
@@ -2375,6 +2538,7 @@ export class SettlementRenderer {
       const doorInterior = tag(new THREE.Mesh(new THREE.CircleGeometry(0.47, 18), this.doorInteriorMat));
       doorInterior.position.set(0, 0.94, 1.55);
       doorInterior.castShadow = false;
+      doorInteriorMeshes.push(doorInterior);
       const roundPivot = new THREE.Group();
       roundPivot.name = 'door_pivot';
       roundPivot.position.set(-0.48, 0.94, 1.595);
@@ -2395,7 +2559,7 @@ export class SettlementRenderer {
 
       addMullionedWindow(1.36, 1.12, 0.72, Math.PI / 3, 0.44, 0.44);
       addMullionedWindow(-1.36, 1.12, 0.72, -Math.PI / 3, 0.44, 0.44);
-      addHangingLantern(0.68, 1.48, 1.64);
+      addHangingLantern(0.68, 1.48, 1.64, true);
     } else if (type === 'timber_house') {
       const base = tag(new THREE.Mesh(new THREE.BoxGeometry(2.55, 1.4, 2.15), this.stoneMat));
       base.position.y = 0.7;
@@ -2433,7 +2597,7 @@ export class SettlementRenderer {
 
       addMullionedWindow(-0.74, 2.16, 1.24, 0, 0.52, 0.58);
       addMullionedWindow(0.74, 2.16, 1.24, 0, 0.52, 0.58);
-      addHangingLantern(0.66, 1.12, 1.48);
+      addHangingLantern(0.66, 1.12, 1.48, true);
     } else if (type === 'granary') {
       for (const [sx, sz] of [[-0.86, -0.86], [0.86, -0.86], [-0.86, 0.86], [0.86, 0.86]]) {
         const footing = tag(new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.26, 0.24, 8), this.stoneMat));
@@ -3043,9 +3207,11 @@ export class SettlementRenderer {
       const portRing = tag(new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.055, 8, 16), this.brassMat));
       portRing.position.set(0.88, 1.06, 1.08);
       portRing.rotation.y = 0.66;
-      const portGlass = tag(new THREE.Mesh(new THREE.CircleGeometry(0.24, 14), this.windowMat));
+      const portGlass = tag(new THREE.Mesh(new THREE.CircleGeometry(0.24, 14), this.houseWindowLitMat));
       portGlass.position.set(0.89, 1.06, 1.09);
       portGlass.rotation.y = 0.66;
+      portGlass.userData.isHouseWindow = true;
+      windowMeshes.push(portGlass);
       // Stone chimney puffing cozy smoke
       const lodgeChimney = tag(new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.26, 1.05, 8), this.stoneMat));
       lodgeChimney.position.set(-0.56, 1.92, -0.42);
@@ -3102,9 +3268,11 @@ export class SettlementRenderer {
           const rim = tag(new THREE.Mesh(new THREE.TorusGeometry(0.21, 0.04, 8, 14), this.brassMat), boatGroup);
           rim.rotation.y = Math.PI / 2;
           rim.position.set(side * 0.95, 1.2, pz);
-          const pane = tag(new THREE.Mesh(new THREE.CircleGeometry(0.18, 12), this.windowMat), boatGroup);
+          const pane = tag(new THREE.Mesh(new THREE.CircleGeometry(0.18, 12), this.houseWindowLitMat), boatGroup);
           pane.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
           pane.position.set(side * 0.96, 1.2, pz);
+          pane.userData.isHouseWindow = true;
+          windowMeshes.push(pane);
         }
       }
       // Bow river-lantern & stern steering oar
@@ -3772,7 +3940,10 @@ export class SettlementRenderer {
     const exteriorMaterials = new Set<THREE.Material>([
       this.doorMat,
       this.doorInteriorMat,
+      this.doorInteriorOffMat,
       this.windowMat,
+      this.houseWindowLitMat,
+      this.houseWindowOffMat,
       this.brassMat,
       this.flowerPinkMat,
       this.flowerGoldMat,
@@ -3891,6 +4062,9 @@ export class SettlementRenderer {
       doorPivotRight,
       doorSwingMax,
       doorSwingSign,
+      windowMeshes: windowMeshes.length > 0 ? windowMeshes : undefined,
+      porchLanternMeshes: porchLanternMeshes.length > 0 ? porchLanternMeshes : undefined,
+      doorInteriorMeshes: doorInteriorMeshes.length > 0 ? doorInteriorMeshes : undefined,
       hasAnimation,
       lastAppliedProgress: -1,
       lastAppliedCompleted: false,
@@ -4480,10 +4654,13 @@ export class SettlementRenderer {
     this.canvasSailMat.dispose();
     this.stoneMat.dispose();
     this.windowMat.dispose();
+    this.houseWindowLitMat.dispose();
+    this.houseWindowOffMat.dispose();
     this.shrineCrystalMat.dispose();
     this.brassMat.dispose();
     this.doorMat.dispose();
     this.doorInteriorMat.dispose();
+    this.doorInteriorOffMat.dispose();
     this.mossLeafMat.dispose();
     this.flowerPinkMat.dispose();
     this.flowerGoldMat.dispose();

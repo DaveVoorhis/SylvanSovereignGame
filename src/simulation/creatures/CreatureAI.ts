@@ -920,8 +920,19 @@ export class CreatureAI {
     return best;
   }
 
+  /** True when an aquatic creature is genuinely floating/swimming in open water (not on land or a bridge). */
+  private isFloatingInWater(creature: Creature, world: WorldState): boolean {
+    if (!creature.def.aquatic) return false;
+    if (
+      world.terrain.getBridgeDeckYForCreature(creature.x, creature.z, creature.y, creature.def) !== null
+    ) {
+      return false;
+    }
+    return world.terrain.getHeightAt(creature.x, creature.z) < world.getEffectiveWaterLevel() - 0.05;
+  }
+
   /** Returns a species-natural thought string for outdoor sleeping. */
-  private getOutdoorSleepThought(creature: Creature, isTraveling: boolean): string {
+  private getOutdoorSleepThought(creature: Creature, world: WorldState, isTraveling: boolean): string {
     if (isTraveling) {
       return creature.sleepResumeActivity === 'emigrating'
         ? 'Making camp beneath the canopy on our trek'
@@ -935,7 +946,9 @@ export class CreatureAI {
       case 'shell_tucked':
         return 'Tucking safely inside my shell for a nap';
       case 'back_float':
-        return 'Floating gently for a peaceful river nap';
+        return this.isFloatingInWater(creature, world)
+          ? 'Floating gently for a peaceful river nap'
+          : 'Curling up on the mossy bank for a cozy nap';
       case 'hover_calm':
         return 'Drifting calmly in the quiet current';
       case 'amphibious':
@@ -1017,7 +1030,7 @@ export class CreatureAI {
       creature.targetX = creature.x;
       creature.targetZ = creature.z;
       creature.actionTimer = duration;
-      creature.thought = this.getOutdoorSleepThought(creature, true);
+      creature.thought = this.getOutdoorSleepThought(creature, world, true);
       creature.resetNavigationState();
       return;
     }
@@ -1031,7 +1044,7 @@ export class CreatureAI {
       (creature.species === 'cat' && isSunnyDay && world.rng.chance(0.45)) ||
       (creature.species === 'otter' &&
         isSunnyDay &&
-        world.terrain.getHeightAt(creature.x, creature.z) < world.getEffectiveWaterLevel() - 0.05 &&
+        this.isFloatingInWater(creature, world) &&
         world.rng.chance(0.4));
 
     if (home && !prefersOutdoorNapNow) {
@@ -1083,7 +1096,7 @@ export class CreatureAI {
       creature.targetZ = creature.z;
     }
     creature.actionTimer = duration;
-    creature.thought = this.getOutdoorSleepThought(creature, false);
+    creature.thought = this.getOutdoorSleepThought(creature, world, false);
     creature.resetNavigationState();
   }
 
@@ -2226,7 +2239,7 @@ export class CreatureAI {
         creature.targetX = creature.x;
         creature.targetZ = creature.z;
         creature.actionTimer = world.rng.range(9, 15) * creature.def.sleep.durationScale;
-        creature.thought = this.getOutdoorSleepThought(creature, creature.sleepResumeActivity !== null);
+        creature.thought = this.getOutdoorSleepThought(creature, world, creature.sleepResumeActivity !== null);
         return;
       }
 
@@ -2256,7 +2269,7 @@ export class CreatureAI {
         creature.targetX = creature.x;
         creature.targetZ = creature.z;
         creature.actionTimer = world.rng.range(10, 16) * creature.def.sleep.durationScale;
-        creature.thought = this.getOutdoorSleepThought(creature, creature.sleepResumeActivity !== null);
+        creature.thought = this.getOutdoorSleepThought(creature, world, creature.sleepResumeActivity !== null);
         creature.resetNavigationState();
         creature.resetDeadlockState();
       }
@@ -2514,6 +2527,7 @@ export class CreatureAI {
     if (dist < 1.35) {
       creature.targetX = creature.x;
       creature.targetZ = creature.z;
+      creature.thought = this.getOutdoorSleepThought(creature, world, creature.sleepResumeActivity !== null);
       if (creature.def.aerial && creature.flightAltitude > 0) {
         creature.flightAltitude = Math.max(0, creature.flightAltitude - dt * 3.8);
       }
