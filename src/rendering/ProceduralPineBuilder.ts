@@ -622,12 +622,22 @@ class DirectMeshWriter {
         tangent.normalize();
       }
 
-      if (Math.abs(tangent.y) < 0.92) {
-        upRef.set(0, 1, 0);
+      if (i === 0) {
+        if (Math.abs(tangent.y) < 0.92) {
+          upRef.set(0, 1, 0);
+        } else {
+          upRef.set(1, 0, 0);
+        }
+        right.crossVectors(upRef, tangent).normalize();
       } else {
-        upRef.set(1, 0, 0);
+        // Parallel-transport the frame along the curve so leaning trunks/roots never twist
+        right.addScaledVector(tangent, -right.dot(tangent));
+        if (right.lengthSq() < 1e-6) {
+          upRef.set(Math.abs(tangent.y) < 0.92 ? 0 : 1, Math.abs(tangent.y) < 0.92 ? 1 : 0, 0);
+          right.crossVectors(upRef, tangent);
+        }
+        right.normalize();
       }
-      right.crossVectors(upRef, tangent).normalize();
       forward.crossVectors(tangent, right).normalize();
 
       for (let j = 0; j <= radialSegs; j++) {
@@ -809,10 +819,9 @@ export function buildProceduralPineForest(
   const pt = new THREE.Vector3();
   const bMid = new THREE.Vector3();
   const bEnd = new THREE.Vector3();
-  const trunkPts = Array.from({ length: 7 }, () => new THREE.Vector3());
+  const trunkPts = Array.from({ length: 10 }, () => new THREE.Vector3());
   const forkPts = Array.from({ length: 5 }, () => new THREE.Vector3());
-  const rootstockPts = Array.from({ length: 4 }, () => new THREE.Vector3());
-  const rootPts = Array.from({ length: 4 }, () => new THREE.Vector3());
+  const rootPts = Array.from({ length: 5 }, () => new THREE.Vector3());
   const branchPts = [pt, bMid, bEnd];
 
   for (let i = 0; i < count; i++) {
@@ -827,7 +836,8 @@ export function buildProceduralPineForest(
     const sY = spot.scale * (0.90 + rng() * 0.22);
     const sXZ = spot.scale * (0.88 + rng() * 0.24);
     const baseX = spot.x;
-    const baseY = spot.y - 0.18;
+    const centerGroundY = getTerrainHeightAt ? getTerrainHeightAt(baseX, spot.z) : spot.y;
+    const baseY = Math.min(spot.y, centerGroundY) - 0.12;
     const baseZ = spot.z;
 
     const toWorld = (out: THREE.Vector3, lx: number, ly: number, lz: number): THREE.Vector3 => {
@@ -836,7 +846,7 @@ export function buildProceduralPineForest(
       return out.set(baseX + rx, baseY + ly * sY, baseZ + rz);
     };
 
-    toWorld(p0, 0, -0.25, 0);
+    toWorld(p0, 0, 0.0, 0);
     toWorld(p1, spec.midBendX, spec.height * 0.34, spec.midBendZ);
     toWorld(p2, spec.upperBendX, spec.height * 0.70, spec.upperBendZ);
     toWorld(p3, spec.leanX, spec.height, spec.leanZ);
@@ -848,89 +858,99 @@ export function buildProceduralPineForest(
       buckets[2].count,
     ];
 
-    // 1. Unique curved tapered trunk with natural flared buttress roots
-    const trunkRingCount = 7;
-    for (let r = 0; r < trunkRingCount; r++) {
-      sampleTrunkPoint(trunkPts[r], p0, p1, p2, p3, r / (trunkRingCount - 1));
-    }
+    // 1. Measure surrounding hillside drop so the seamless trunk base embeds solidly on any slope
     const baseRadWorld = spec.baseRadius * sXZ;
-    writer.appendTube(
-      trunkPts,
-      6,
-      (t, angle) => {
-        const taper = lerp(baseRadWorld, 0.055 * sXZ, Math.pow(t, 0.84));
-        const flare =
-          Math.pow(Math.max(0, 1 - t * 3.8), 2.1) *
-          (baseRadWorld * 0.46 + 0.065 * sXZ * Math.sin(angle * spec.rootLobes + spec.rootPhase));
-        return taper + flare;
-      },
-      spec.height * sY * 0.28,
-    );
-
-    // 1b. Deep slope-aware rootstock & hillside-gripping buttress roots so pines stand solidly on any incline
-    const rootSpread = baseRadWorld * 2.4 + 0.35 * sXZ;
-    let minAroundGroundY = spot.y;
+    const rootSpread = Math.max(0.92, baseRadWorld * 1.95 + 0.24 * sXZ);
+    let minAroundGroundY = Math.min(spot.y, centerGroundY);
     if (getTerrainHeightAt) {
-      const centerGroundY = getTerrainHeightAt(baseX, baseZ);
-      if (centerGroundY < minAroundGroundY) minAroundGroundY = centerGroundY;
-      for (let sIdx = 0; sIdx < 6; sIdx++) {
-        const sa = (sIdx / 6) * Math.PI * 2;
+      for (let sIdx = 0; sIdx < 8; sIdx++) {
+        const sa = (sIdx / 8) * Math.PI * 2;
         const ca = Math.cos(sa);
         const sn = Math.sin(sa);
         const yOuter = getTerrainHeightAt(baseX + ca * rootSpread, baseZ + sn * rootSpread);
         if (yOuter < minAroundGroundY) minAroundGroundY = yOuter;
-        const yMid = getTerrainHeightAt(baseX + ca * rootSpread * 0.5, baseZ + sn * rootSpread * 0.5);
+        const yMid = getTerrainHeightAt(baseX + ca * rootSpread * 0.52, baseZ + sn * rootSpread * 0.52);
         if (yMid < minAroundGroundY) minAroundGroundY = yMid;
       }
     }
     const maxSlopeDrop = Math.max(0, spot.y - minAroundGroundY);
-    const rootstockDepth = Math.max(1.85 * sY, maxSlopeDrop + 0.95);
-    rootstockPts[0].set(baseX, baseY + 0.38 * sY, baseZ);
-    rootstockPts[1].set(baseX, baseY - 0.22 * sY, baseZ);
-    rootstockPts[2].set(baseX, baseY - rootstockDepth * 0.52, baseZ);
-    rootstockPts[3].set(baseX, baseY - rootstockDepth, baseZ);
+    const embedDepth = Math.max(1.95 * sY, maxSlopeDrop + 1.25);
+
+    // Single seamless trunk descending continuously into the earth (no bulging collar pedestal)
+    trunkPts[0].set(baseX, baseY - embedDepth, baseZ);
+    trunkPts[1].set(baseX, baseY - embedDepth * 0.46, baseZ);
+    trunkPts[2].set(baseX, baseY - 0.16 * sY, baseZ);
+    for (let r = 0; r < 7; r++) {
+      sampleTrunkPoint(trunkPts[3 + r], p0, p1, p2, p3, r / 6);
+    }
+    const groundRingT = 3 / 9;
+    const collarBoost = spec.habit === 'old_growth' || spec.habit === 'scots' ? 0.24 : 0.18;
+    const fluteAmp = baseRadWorld * (spec.habit === 'old_growth' ? 0.13 : 0.09);
     writer.appendTube(
-      rootstockPts,
-      6,
+      trunkPts,
+      7,
       (t, angle) => {
-        const r =
-          t < 0.35
-            ? lerp(baseRadWorld * 1.12, baseRadWorld * 1.44, t / 0.35)
-            : lerp(baseRadWorld * 1.44, baseRadWorld * 0.88, (t - 0.35) / 0.65);
-        return r + (1 - t * 0.45) * 0.065 * sXZ * Math.sin(angle * spec.rootLobes + spec.rootPhase);
+        const flute = fluteAmp * Math.sin(angle * spec.rootLobes + spec.rootPhase);
+        if (t < groundRingT) {
+          // Seamless subterranean continuation holding natural collar girth down into steep hillsides
+          const belowT = (groundRingT - t) / groundRingT;
+          return baseRadWorld * (1 + collarBoost + belowT * 0.10) + flute * (1 - belowT * 0.35);
+        }
+        const aboveT = (t - groundRingT) / (1 - groundRingT);
+        const taper = lerp(baseRadWorld, 0.055 * sXZ, Math.pow(aboveT, 0.84));
+        const collarMask = Math.pow(Math.max(0, 1 - aboveT * 5.2), 2.3);
+        return taper + collarMask * (baseRadWorld * collarBoost + flute);
       },
-      rootstockDepth * 0.5,
+      (spec.height * sY + embedDepth) * 0.28,
     );
 
+    // 1b. Subtle, low-slung soil-hugging root spurs aligned with trunk collar flutes (no exposed spider legs)
     const rootCount = Math.max(3, Math.min(5, spec.rootLobes));
     for (let rl = 0; rl < rootCount; rl++) {
-      const jitter = (Math.sin(spec.seed * 0.17 + rl * 4.13) * 0.5) * 0.36;
-      const ra = (rl / rootCount) * Math.PI * 2 + spec.rootPhase + spot.rotation + jitter;
-      const ca = Math.cos(ra);
-      const sa = Math.sin(ra);
-      const kneeDist = rootSpread * 0.55;
-      const outerDist = rootSpread * 0.95;
-      const deepDist = rootSpread * 1.12;
-      const kneeX = baseX + ca * kneeDist;
-      const kneeZ = baseZ + sa * kneeDist;
-      const outerX = baseX + ca * outerDist;
-      const outerZ = baseZ + sa * outerDist;
-      const deepX = baseX + ca * deepDist;
-      const deepZ = baseZ + sa * deepDist;
-      const kneeGroundY = getTerrainHeightAt ? getTerrainHeightAt(kneeX, kneeZ) : spot.y;
-      const outerGroundY = getTerrainHeightAt ? getTerrainHeightAt(outerX, outerZ) : spot.y;
-      const deepGroundY = getTerrainHeightAt ? getTerrainHeightAt(deepX, deepZ) : outerGroundY;
-      const lowestRootGroundY = Math.min(kneeGroundY, outerGroundY, deepGroundY);
+      const jitter = Math.sin(spec.seed * 0.17 + rl * 4.13) * 0.14;
+      // Peak of sin(angle * rootLobes + rootPhase) in appendTube's (sin, cos) XZ frame
+      const peakAngle = (Math.PI * 0.5 - spec.rootPhase + rl * Math.PI * 2) / spec.rootLobes + jitter;
+      const dx = Math.sin(peakAngle);
+      const dz = Math.cos(peakAngle);
 
-      rootPts[0].set(baseX + ca * baseRadWorld * 0.52, baseY + 0.52 * sY, baseZ + sa * baseRadWorld * 0.52);
-      rootPts[1].set(kneeX, Math.min(baseY + 0.06 * sY, kneeGroundY + 0.08 * sY), kneeZ);
-      rootPts[2].set(outerX, Math.min(baseY - 0.72 * sY, outerGroundY - 0.48), outerZ);
-      rootPts[3].set(deepX, Math.min(baseY - rootstockDepth * 0.92, lowestRootGroundY - 1.15), deepZ);
+      const d0 = baseRadWorld * 0.45;
+      const x0 = baseX + dx * d0;
+      const z0 = baseZ + dz * d0;
+      const d1 = baseRadWorld * 0.85 + rootSpread * 0.24;
+      const d2 = rootSpread * 0.66;
+      const d3 = rootSpread * 0.94;
+      const d4 = Math.max(0.95, rootSpread * 1.04);
+      const x1 = baseX + dx * d1;
+      const z1 = baseZ + dz * d1;
+      const x2 = baseX + dx * d2;
+      const z2 = baseZ + dz * d2;
+      const x3 = baseX + dx * d3;
+      const z3 = baseZ + dz * d3;
+      const x4 = baseX + dx * d4;
+      const z4 = baseZ + dz * d4;
+      const g0 = getTerrainHeightAt ? getTerrainHeightAt(x0, z0) : spot.y;
+      const g1 = getTerrainHeightAt ? getTerrainHeightAt(x1, z1) : spot.y;
+      const g2 = getTerrainHeightAt ? getTerrainHeightAt(x2, z2) : spot.y;
+      const g3 = getTerrainHeightAt ? getTerrainHeightAt(x3, z3) : spot.y;
+      const g4 = getTerrainHeightAt ? getTerrainHeightAt(x4, z4) : g3;
+      const lowestGround = Math.min(g1, g2, g3, g4);
+
+      const y0 = Math.min(baseY + 0.07 * sY, g0 + 0.04 * sY);
+      const y1 = Math.min(y0 - 0.05, g1 - 0.03);
+      const y2 = Math.min(y1 - 0.06, g2 - 0.14);
+      const y3 = Math.min(y2 - 0.20, g3 - 0.46);
+      const y4 = Math.min(baseY - embedDepth * 0.95, lowestGround - 1.15);
+
+      rootPts[0].set(x0, y0, z0);
+      rootPts[1].set(x1, y1, z1);
+      rootPts[2].set(x2, y2, z2);
+      rootPts[3].set(x3, y3, z3);
+      rootPts[4].set(x4, y4, z4);
       writer.appendTube(
         rootPts,
         5,
-        (t) => lerp(baseRadWorld * 0.42, baseRadWorld * 0.1, Math.pow(t, 0.85)),
-        1.4,
+        (t) => lerp(baseRadWorld * 0.20, baseRadWorld * 0.055, Math.pow(t, 0.78)),
+        1.1,
       );
     }
 
@@ -1020,7 +1040,7 @@ export function buildProceduralPineForest(
         spec.crownEnd,
         Math.pow(clamp(wt + wJitter, 0, 1), spec.whorlSpacingPow),
       );
-      const curveT = clamp((yLocal + 0.25) / (spec.height + 0.25), 0.05, 0.98);
+      const curveT = clamp(yLocal / spec.height, 0.05, 0.98);
       sampleTrunkPoint(pt, p0, p1, p2, p3, curveT);
 
       // Continuous blend between pointed conical taper and Scots-pine upper umbrella bulge
@@ -1331,8 +1351,8 @@ export function buildProceduralHorizonPines(
 ): ProceduralHorizonPinesResult {
   const tierGeo0 = createHorizonConiferTierGeo(0);
   const tierGeo1 = createHorizonConiferTierGeo(1);
-  // Deeply rooted tapered trunk (top preserved at y = +3.25, root base down to y = -2.45) for steep mountain ridges
-  const trunkGeo = new THREE.CylinderGeometry(0.22, 0.68, 5.7, 5);
+  // Deeply rooted slender tapered trunk (top preserved at y = +3.25, root base down to y = -2.45) for steep mountain ridges
+  const trunkGeo = new THREE.CylinderGeometry(0.20, 0.44, 5.7, 5);
   trunkGeo.translate(0, 0.4, 0);
 
   const tierBuckets: [

@@ -15,24 +15,25 @@ import {
 } from './DeciduousPhenology';
 import {
   createBerryBushGeo,
-  createBirchCanopyGeo,
   createCattailClusterGeo,
   createCragSpireGeo,
-  createCurvedBirchTrunkGeo,
   createCurvedGrassTuftGeo,
   createDesertScrubGeo,
   createFallenLogGeo,
   createFernRosetteGeo,
-  createGnarledOakTrunkGeo,
-  createHorizonBroadleafGeo,
-  createHorizonBroadleafTrunkGeo,
   createLilyPadGeo,
   createLotusBloomGeo,
   createMossyBoulderGeo,
-  createOakCanopyGeo,
   createStratifiedOutcropGeo,
   createWildflowerClusterGeo,
 } from './GeometryHelpers';
+import {
+  buildProceduralBirchForest,
+  buildProceduralHorizonBroadleaves,
+  buildProceduralOakForest,
+  type HorizonBroadleafPlacement,
+  type ProceduralDeciduousForestResult,
+} from './ProceduralDeciduousBuilder';
 import {
   ALL_MUSHROOM_ARCHETYPES,
   MUSHROOM_ARCHETYPE_COUNT,
@@ -66,15 +67,6 @@ interface FoliageUniforms {
   uLeafCoverage: { value: number };
   uAutumnBrown: { value: number };
   uSpringSprout: { value: number };
-}
-
-interface ClearableTreeGroup {
-  readonly spots: TreeSpot[];
-  readonly trunks: THREE.InstancedMesh;
-  readonly crowns: THREE.InstancedMesh;
-  readonly cleared: Uint8Array;
-  readonly savedTrunks: Map<number, THREE.Matrix4>;
-  readonly savedCrowns: Map<number, THREE.Matrix4>;
 }
 
 interface ClearableRockGroup {
@@ -180,42 +172,37 @@ function makeNormalOrBumpProps(
 /**
  * Shared vertex phenology + wind displacement chunk used by both color and shadow-depth
  * deciduous foliage passes so shedding, spring bud sprouting, and dappled leaf shadows
- * stay in exact lockstep.
+ * stay in exact lockstep across per-cluster instanced procedural oaks and birches.
  */
-function buildDeciduousCanopyVertexChunk(windAmp: number, writeColorVaryings: boolean): string {
+function buildDeciduousCanopyBeginVertexChunk(writeColorVaryings: boolean): string {
   return `#include <begin_vertex>
-    vec3 instOrigin = vec3(0.0);
-    #ifdef USE_INSTANCING
-      instOrigin = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
-    #endif
-    float treeSeed = fract(sin(dot(instOrigin.xz, vec2(12.9898, 78.233))) * 43758.5453);
+    float treeSeed = fract(sin(dot(aWindData.xy, vec2(12.9898, 78.233))) * 43758.5453);
     float treeJitter = (treeSeed - 0.5) * 0.16;
     float shedCenter = clamp(aLeafOrder.x * 0.72 + 0.14 + treeJitter * 0.6, 0.08, 0.92);
 
-    float leafScale = 1.0;
-    float leafDroop = 0.0;
+    float dLeafScale = 1.0;
+    float dLeafDroop = 0.0;
     float leafAlphaCut = 0.0;
     float cardBud = 0.0;
     if (uLeafCoverage <= 0.001) {
-      leafScale = 0.0;
+      dLeafScale = 0.0;
       leafAlphaCut = 1.0;
     } else if (uSpringSprout > 0.001) {
       // Spring sprouting: tender buds unfurl together across every branch with organic stagger
       float budStart = clamp(aLeafOrder.x * 0.24 + treeSeed * 0.06, 0.0, 0.30);
       float grow = smoothstep(budStart, budStart + 0.56, uLeafCoverage);
-      leafScale = grow > 0.001 ? mix(0.20, 1.0, pow(grow, 0.72)) : 0.0;
+      dLeafScale = grow > 0.001 ? mix(0.20, 1.0, pow(grow, 0.72)) : 0.0;
       leafAlphaCut = (1.0 - grow) * 0.22;
       cardBud = uSpringSprout * (1.0 - grow * 0.55);
     } else if (uLeafCoverage < 0.999) {
       // Autumn shedding: outer/upper brown leaf sprays droop, thin out, and drop off card by card
       float retain = smoothstep(shedCenter - 0.08, shedCenter + 0.08, uLeafCoverage);
-      leafScale = retain > 0.001 ? mix(0.32, 1.0, retain) : 0.0;
-      leafDroop = (1.0 - retain) * 0.36;
+      dLeafScale = retain > 0.001 ? mix(0.32, 1.0, retain) : 0.0;
+      dLeafDroop = (1.0 - retain) * 0.36;
       leafAlphaCut = (1.0 - retain) * 0.42;
     }
 
-    transformed = aCardCenter + (transformed - aCardCenter) * leafScale;
-    transformed.y -= leafDroop;
+    transformed = aCardCenter + (transformed - aCardCenter) * dLeafScale;
     vLeafAlphaCut = leafAlphaCut;
     ${
       writeColorVaryings
@@ -226,15 +213,31 @@ function buildDeciduousCanopyVertexChunk(windAmp: number, writeColorVaryings: bo
     vCardBud = cardBud;
     vCardSeed = aLeafOrder.y;`
         : ''
-    }
-    float canopyMask = smoothstep(2.0, 6.8, position.y);
-    float phase = uTime * (1.45 + uWindStrength * 1.15) + instOrigin.x * 0.27 + instOrigin.z * 0.21;
-    float gust = sin(phase + position.y * 0.45) * 0.65 + cos(phase * 1.8 + position.x * 1.3 + position.z * 1.1) * 0.35;
-    float flutter = sin(uTime * 4.2 + position.x * 3.1 + position.z * 2.7 + instOrigin.x) * 0.22;
-    float sway = (gust + flutter) * ${windAmp.toFixed(3)} * (0.65 + uWindStrength * 0.95) * canopyMask * leafScale;
-    transformed.x += sway;
-    transformed.z += sway * 0.68;
-    transformed.y += flutter * 0.042 * canopyMask * leafScale;`;
+    }`;
+}
+
+/**
+ * World-aligned autumn droop + coherent tree wind sway & leaf flutter for per-cluster
+ * instanced procedural oaks and birches, driven by `aWindData = vec3(treeOriginX, treeOriginZ, swayWeight)`.
+ */
+function buildDeciduousCanopyProjectVertexChunk(windAmp: number, writeWorldPos: boolean): string {
+  return `vec4 mvPosition = vec4( transformed, 1.0 );
+    #ifdef USE_INSTANCING
+      mvPosition = instanceMatrix * mvPosition;
+    #endif
+    mvPosition.y -= dLeafDroop;
+    float dTip = clamp(length(position.xyz), 0.15, 1.45);
+    float dMask = aWindData.z * (0.54 + 0.46 * dTip) * dLeafScale;
+    float dPhase = uTime * (1.45 + uWindStrength * 1.15) + aWindData.x * 0.27 + aWindData.y * 0.21;
+    float dGust = sin(dPhase + mvPosition.y * 0.36) * 0.65 + cos(dPhase * 1.8 + mvPosition.x * 0.85 + mvPosition.z * 0.72) * 0.35;
+    float dFlutter = sin(uTime * 4.2 + mvPosition.x * 3.1 + mvPosition.z * 2.7 + aWindData.x) * 0.22;
+    float dSway = (dGust + dFlutter) * ${windAmp.toFixed(3)} * (0.65 + uWindStrength * 0.95) * dMask;
+    mvPosition.x += dSway;
+    mvPosition.z += dSway * 0.68;
+    mvPosition.y += dFlutter * 0.042 * dMask;
+    ${writeWorldPos ? 'vec4 fWorldPos = modelMatrix * mvPosition;\n    vFoliageWorldPos = fWorldPos.xyz;' : ''}
+    mvPosition = modelViewMatrix * mvPosition;
+    gl_Position = projectionMatrix * mvPosition;`;
 }
 
 function enhanceFoliageDepthMaterial(
@@ -242,7 +245,7 @@ function enhanceFoliageDepthMaterial(
   uniforms: FoliageUniforms,
   windAmp: number,
 ): void {
-  mat.customProgramCacheKey = () => `forest-deciduous-depth-v2-${windAmp.toFixed(3)}`;
+  mat.customProgramCacheKey = () => `forest-deciduous-depth-v3-${windAmp.toFixed(3)}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = uniforms.uTime;
     shader.uniforms.uWindStrength = uniforms.uWindStrength;
@@ -254,13 +257,15 @@ function enhanceFoliageDepthMaterial(
         `#include <common>
         attribute vec3 aCardCenter;
         attribute vec2 aLeafOrder;
+        attribute vec3 aWindData;
         uniform float uTime;
         uniform float uWindStrength;
         uniform float uLeafCoverage;
         uniform float uSpringSprout;
         varying float vLeafAlphaCut;`,
       )
-      .replace('#include <begin_vertex>', buildDeciduousCanopyVertexChunk(windAmp, false));
+      .replace('#include <begin_vertex>', buildDeciduousCanopyBeginVertexChunk(false))
+      .replace('#include <project_vertex>', buildDeciduousCanopyProjectVertexChunk(windAmp, false));
 
     shader.fragmentShader = shader.fragmentShader
       .replace(
@@ -287,7 +292,7 @@ function enhanceBotanicalFoliageMaterial(
   windAmp: number,
   translucency: number,
 ): void {
-  mat.customProgramCacheKey = () => `forest-deciduous-foliage-v3-${windAmp.toFixed(2)}-${translucency.toFixed(2)}`;
+  mat.customProgramCacheKey = () => `forest-deciduous-foliage-v4-${windAmp.toFixed(2)}-${translucency.toFixed(2)}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = uniforms.uTime;
     shader.uniforms.uWindStrength = uniforms.uWindStrength;
@@ -306,6 +311,7 @@ function enhanceBotanicalFoliageMaterial(
         `#include <common>
         attribute vec3 aCardCenter;
         attribute vec2 aLeafOrder;
+        attribute vec3 aWindData;
         uniform float uTime;
         uniform float uWindStrength;
         uniform float uLeafCoverage;
@@ -317,17 +323,8 @@ function enhanceBotanicalFoliageMaterial(
         varying float vCardBud;
         varying float vCardSeed;`,
       )
-      .replace('#include <begin_vertex>', buildDeciduousCanopyVertexChunk(windAmp, true))
-      .replace(
-        '#include <project_vertex>',
-        `#include <project_vertex>
-        vec4 fWorldPos = vec4(transformed, 1.0);
-        #ifdef USE_INSTANCING
-          fWorldPos = instanceMatrix * fWorldPos;
-        #endif
-        fWorldPos = modelMatrix * fWorldPos;
-        vFoliageWorldPos = fWorldPos.xyz;`,
-      );
+      .replace('#include <begin_vertex>', buildDeciduousCanopyBeginVertexChunk(true))
+      .replace('#include <project_vertex>', buildDeciduousCanopyProjectVertexChunk(windAmp, true));
 
     shader.fragmentShader = shader.fragmentShader
       .replace(
@@ -407,7 +404,7 @@ function enhanceHorizonDeciduousMaterial(
   mat: THREE.MeshStandardMaterial,
   uniforms: FoliageUniforms,
 ): void {
-  mat.customProgramCacheKey = () => 'forest-horizon-deciduous-v1';
+  mat.customProgramCacheKey = () => 'forest-horizon-deciduous-v2';
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uLeafCoverage = uniforms.uLeafCoverage;
     shader.uniforms.uAutumnBrown = uniforms.uAutumnBrown;
@@ -419,6 +416,7 @@ function enhanceHorizonDeciduousMaterial(
         `#include <common>
         attribute vec3 aCardCenter;
         attribute vec2 aLeafOrder;
+        attribute vec3 aWindData;
         uniform float uLeafCoverage;
         uniform float uAutumnBrown;
         uniform float uSpringSprout;
@@ -429,11 +427,7 @@ function enhanceHorizonDeciduousMaterial(
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
-        vec3 hOrigin = vec3(0.0);
-        #ifdef USE_INSTANCING
-          hOrigin = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
-        #endif
-        float hSeed = fract(sin(dot(hOrigin.xz, vec2(12.9898, 78.233))) * 43758.5453);
+        float hSeed = fract(sin(dot(aWindData.xy, vec2(12.9898, 78.233))) * 43758.5453);
         float hShedCenter = clamp(aLeafOrder.x * 0.72 + 0.14 + (hSeed - 0.5) * 0.12, 0.08, 0.92);
         float hScale = 1.0;
         float hCut = 0.0;
@@ -711,15 +705,17 @@ export class FloraRenderer {
   private readonly groundFloraBloomGroup: THREE.Group;
   private readonly groundFloraSeasonalMats: GroundFloraSeasonalMaterials;
   private readonly groundFloraSpeciesCounts: Record<GroundFloraSpeciesId, number>;
+  private readonly groundFloraVariantCounts: Record<GroundFloraSpeciesId, number>;
   private readonly fallenLitterGroup = new THREE.Group();
   private readonly fallenLitterUniform = { value: 0 };
   private readonly deciduousCrownMeshes: THREE.InstancedMesh[] = [];
   private readonly deciduousTreeAnchors: DeciduousTreeAnchor[] = [];
   private readonly fallingLeafSystem: FallingLeafSystem | null = null;
-  private readonly clearableTreeGroups: ClearableTreeGroup[] = [];
   private readonly clearableRockGroups: ClearableRockGroup[] = [];
   private readonly clearableOutcropGroups: ClearableOutcropGroup[] = [];
   private readonly zeroMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
+  private readonly proceduralOakChunks: ProceduralDeciduousForestResult[] = [];
+  private readonly proceduralBirchChunks: ProceduralDeciduousForestResult[] = [];
   private readonly proceduralPineChunks: ProceduralPineForestResult[] = [];
   private readonly foliageMats: THREE.MeshStandardMaterial[];
   private readonly disposables: (THREE.BufferGeometry | THREE.Material)[] = [];
@@ -959,62 +955,42 @@ export class FloraRenderer {
     const dummy = new THREE.Object3D();
     const tint = new THREE.Color();
     const mapHalfExtent = world.terrain.halfSize + 12;
+    const getTreeBiome = (x: number, z: number, y?: number) =>
+      y !== undefined
+        ? world.terrain.getBiomeAtKnownHeight(x, z, y)
+        : world.terrain.getBiomeAt(x, z);
+    const getTreeCoastDist = (x: number, z: number) => world.terrain.getCoastSignedDistance(x, z);
+    const getTreeGroundY = (x: number, z: number) =>
+      Math.min(world.terrain.getHeightAt(x, z), world.terrain.getRenderedSurfaceHeightAt(x, z));
 
-    // 1. Realistic Ancient Oaks
+    // 1. Per-Tree Unique Procedural Ancient Oaks:
+    //    Every single oak is generated individually with its own gnarled trunk spline,
+    //    slope-proof buttress roots, primary limbs, forked boughs, winter twigs, and seasonal leaf clusters.
     if (oaks.length > 0) {
-      const trunkGeo = createGnarledOakTrunkGeo();
-      const crownGeo = createOakCanopyGeo();
-      this.disposables.push(trunkGeo, crownGeo);
-
-      const indexedOaks = oaks.map((spot, origIdx) => ({ spot, origIdx }));
-      const oakChunks = partitionByGrid(indexedOaks, (o) => o.spot.x, (o) => o.spot.z, mapHalfExtent, 5);
-
+      const oakChunks = partitionByGrid(oaks, (o) => o.x, (o) => o.z, mapHalfExtent, 5);
       for (const chunk of oakChunks) {
-        const trunks = new THREE.InstancedMesh(trunkGeo, oakBarkMat, chunk.length);
-        const crowns = new THREE.InstancedMesh(crownGeo, this.oakFoliageMat, chunk.length);
-        crowns.customDepthMaterial = oakDepthMat;
-        trunks.castShadow = true;
-        trunks.receiveShadow = true;
-        crowns.castShadow = true;
-        crowns.receiveShadow = true;
-        const chunkSpots: TreeSpot[] = new Array(chunk.length);
-
-        for (let ci = 0; ci < chunk.length; ci++) {
-          const { spot: t, origIdx: i } = chunk[ci];
-          chunkSpots[ci] = t;
-          const tiltX = ((i * 19) % 11 - 5) * 0.008;
-          const tiltZ = ((i * 31) % 11 - 5) * 0.008;
-          const widthVar = 0.92 + ((i * 13) % 7) * 0.03;
-          const slope = world.terrain.getSlopeAt(t.x, t.z);
-          const slopeSink = Math.min(0.45, Math.max(0, slope - 0.35) * 0.55);
-
-          dummy.position.set(t.x, t.y - 0.14 - slopeSink, t.z);
-          dummy.rotation.set(tiltX, t.rotation, tiltZ);
-          dummy.scale.set(t.scale * widthVar, t.scale, t.scale * widthVar);
-          dummy.updateMatrix();
-          trunks.setMatrixAt(ci, dummy.matrix);
-          crowns.setMatrixAt(ci, dummy.matrix);
-
-          const v = ((i * 17) % 13) / 12 - 0.5;
-          tint.setRGB(1 + v * 0.16, 1 + v * 0.10, 1 - v * 0.10);
-          crowns.setColorAt(ci, tint);
+        const oakResult = buildProceduralOakForest(
+          chunk,
+          getTreeBiome,
+          getTreeCoastDist,
+          oakBarkMat,
+          this.oakFoliageMat,
+          oakDepthMat,
+          getTreeGroundY,
+        );
+        for (const foliageMesh of oakResult.foliageMeshes) {
+          if (foliageMesh.count > 0) finalizeInstancedBounds(foliageMesh, 1.8);
         }
-        finalizeInstancedBounds(trunks, 0.5);
-        finalizeInstancedBounds(crowns, 1.5);
-        this.group.add(trunks, crowns);
-        this.deciduousCrownMeshes.push(crowns);
-        const groupRecord: ClearableTreeGroup = {
-          spots: chunkSpots,
-          trunks,
-          crowns,
-          cleared: new Uint8Array(chunk.length),
-          savedTrunks: new Map(),
-          savedCrowns: new Map(),
-        };
-        this.clearableTreeGroups.push(groupRecord);
-        for (let ci = 0; ci < chunkSpots.length; ci++) {
+        this.proceduralOakChunks.push(oakResult);
+        this.disposables.push(...oakResult.disposables);
+        this.group.add(oakResult.trunksMesh, ...oakResult.foliageMeshes);
+        this.deciduousCrownMeshes.push(...oakResult.foliageMeshes);
+        for (let ci = 0; ci < oakResult.spots.length; ci++) {
           const idx = ci;
-          this.deciduousTreeAnchors.push({ spot: chunkSpots[idx], isCleared: () => groupRecord.cleared[idx] !== 0 });
+          this.deciduousTreeAnchors.push({
+            spot: oakResult.spots[idx],
+            isCleared: () => oakResult.isCleared(idx),
+          });
         }
       }
     }
@@ -1027,15 +1003,12 @@ export class FloraRenderer {
       for (const chunk of pineChunks) {
         const pineResult = buildProceduralPineForest(
           chunk,
-          (x, z, y) =>
-            y !== undefined
-              ? world.terrain.getBiomeAtKnownHeight(x, z, y)
-              : world.terrain.getBiomeAt(x, z),
-          (x, z) => world.terrain.getCoastSignedDistance(x, z),
+          getTreeBiome,
+          getTreeCoastDist,
           pineBarkMat,
           this.pineFoliageMat,
           pineDepthMat,
-          (x, z) => Math.min(world.terrain.getHeightAt(x, z), world.terrain.getRenderedSurfaceHeightAt(x, z)),
+          getTreeGroundY,
         );
         for (const frondMesh of pineResult.frondMeshes) {
           finalizeInstancedBounds(frondMesh, 1.8);
@@ -1046,64 +1019,41 @@ export class FloraRenderer {
       }
     }
 
-    // 3. Realistic Silver Birches
+    // 3. Per-Tree Unique Procedural Silver Birches:
+    //    Every birch is individually grown — from graceful weeping stems and twin/triple-stem clumps
+    //    to slender spires and riverbank leaners — with delicate twigs and hanging leaf clusters.
     if (birches.length > 0) {
-      const trunkGeo = createCurvedBirchTrunkGeo();
-      const crownGeo = createBirchCanopyGeo();
-      this.disposables.push(trunkGeo, crownGeo);
-
-      const indexedBirches = birches.map((spot, origIdx) => ({ spot, origIdx }));
-      const birchChunks = partitionByGrid(indexedBirches, (b) => b.spot.x, (b) => b.spot.z, mapHalfExtent, 5);
+      const birchChunks = partitionByGrid(birches, (b) => b.x, (b) => b.z, mapHalfExtent, 5);
       for (const chunk of birchChunks) {
-        const trunks = new THREE.InstancedMesh(trunkGeo, birchBarkMat, chunk.length);
-        const crowns = new THREE.InstancedMesh(crownGeo, this.birchFoliageMat, chunk.length);
-        crowns.customDepthMaterial = birchDepthMat;
-        trunks.castShadow = true;
-        trunks.receiveShadow = true;
-        crowns.castShadow = true;
-        crowns.receiveShadow = true;
-        const chunkSpots: TreeSpot[] = new Array(chunk.length);
-
-        for (let ci = 0; ci < chunk.length; ci++) {
-          const { spot: t, origIdx: i } = chunk[ci];
-          chunkSpots[ci] = t;
-          const lean = ((i * 13) % 9 - 4) * 0.012;
-          const slope = world.terrain.getSlopeAt(t.x, t.z);
-          const slopeSink = Math.min(0.4, Math.max(0, slope - 0.35) * 0.5);
-          dummy.position.set(t.x, t.y - 0.14 - slopeSink, t.z);
-          dummy.rotation.set(lean, t.rotation, -lean * 0.8);
-          dummy.scale.setScalar(t.scale);
-          dummy.updateMatrix();
-          trunks.setMatrixAt(ci, dummy.matrix);
-          crowns.setMatrixAt(ci, dummy.matrix);
-
-          const v = ((i * 23) % 11) / 10 - 0.5;
-          tint.setRGB(1 + v * 0.14, 1 + v * 0.1, 1 - v * 0.08);
-          crowns.setColorAt(ci, tint);
+        const birchResult = buildProceduralBirchForest(
+          chunk,
+          getTreeBiome,
+          getTreeCoastDist,
+          birchBarkMat,
+          this.birchFoliageMat,
+          birchDepthMat,
+          getTreeGroundY,
+        );
+        for (const foliageMesh of birchResult.foliageMeshes) {
+          if (foliageMesh.count > 0) finalizeInstancedBounds(foliageMesh, 1.8);
         }
-        finalizeInstancedBounds(trunks, 0.5);
-        finalizeInstancedBounds(crowns, 1.5);
-        this.group.add(trunks, crowns);
-        this.deciduousCrownMeshes.push(crowns);
-        const groupRecord: ClearableTreeGroup = {
-          spots: chunkSpots,
-          trunks,
-          crowns,
-          cleared: new Uint8Array(chunk.length),
-          savedTrunks: new Map(),
-          savedCrowns: new Map(),
-        };
-        this.clearableTreeGroups.push(groupRecord);
-        for (let ci = 0; ci < chunkSpots.length; ci++) {
+        this.proceduralBirchChunks.push(birchResult);
+        this.disposables.push(...birchResult.disposables);
+        this.group.add(birchResult.trunksMesh, ...birchResult.foliageMeshes);
+        this.deciduousCrownMeshes.push(...birchResult.foliageMeshes);
+        for (let ci = 0; ci < birchResult.spots.length; ci++) {
           const idx = ci;
-          this.deciduousTreeAnchors.push({ spot: chunkSpots[idx], isCleared: () => groupRecord.cleared[idx] !== 0 });
+          this.deciduousTreeAnchors.push({
+            spot: birchResult.spots[idx],
+            isCleared: () => birchResult.isCleared(idx),
+          });
         }
       }
     }
 
     // 3b. Endless Horizon Woodland Ring — feathery botanical card canopies across distant hills
     const rng = world.rng.fork();
-    this.buildHorizonForestRing(rng, dummy, tint);
+    this.buildHorizonForestRing(rng);
 
     // 3c. Falling Autumn Leaves & Fallen Brown Leaf Litter Beneath Deciduous Trees
     if (this.deciduousTreeAnchors.length > 0) {
@@ -2102,6 +2052,7 @@ export class FloraRenderer {
     this.groundFloraBloomGroup = groundFlora.seasonalBloomGroup;
     this.groundFloraSeasonalMats = groundFlora.seasonalMaterials;
     this.groundFloraSpeciesCounts = groundFlora.speciesCounts;
+    this.groundFloraVariantCounts = groundFlora.variantCounts;
     this.group.add(groundFlora.group);
     this.foliageMats.push(...groundFlora.seasonalMaterials.allFoliageMats);
     this.disposables.push(...groundFlora.disposables);
@@ -2159,6 +2110,37 @@ export class FloraRenderer {
 
   getGroundFloraSpeciesCounts(): Readonly<Record<GroundFloraSpeciesId, number>> {
     return this.groundFloraSpeciesCounts;
+  }
+
+  getGroundFloraVariantCounts(): Readonly<Record<GroundFloraSpeciesId, number>> {
+    return this.groundFloraVariantCounts;
+  }
+
+  getProceduralDeciduousCounts(): Readonly<{
+    oakChunks: number;
+    birchChunks: number;
+    oakTrees: number;
+    birchTrees: number;
+    totalClusterInstances: number;
+  }> {
+    let oakTrees = 0;
+    let birchTrees = 0;
+    let totalClusterInstances = 0;
+    for (const c of this.proceduralOakChunks) {
+      oakTrees += c.spots.length;
+      totalClusterInstances += c.totalClusterInstances;
+    }
+    for (const c of this.proceduralBirchChunks) {
+      birchTrees += c.spots.length;
+      totalClusterInstances += c.totalClusterInstances;
+    }
+    return {
+      oakChunks: this.proceduralOakChunks.length,
+      birchChunks: this.proceduralBirchChunks.length,
+      oakTrees,
+      birchTrees,
+      totalClusterInstances,
+    };
   }
 
   isGroundFloraBloomVisible(): boolean {
@@ -2245,17 +2227,11 @@ export class FloraRenderer {
     this.group.add(this.fallenLitterGroup);
   }
 
-  private buildHorizonForestRing(
-    rng: WorldState['rng'],
-    dummy: THREE.Object3D,
-    tint: THREE.Color,
-  ): void {
+  private buildHorizonForestRing(rng: WorldState['rng']): void {
     // Procedurally unique multi-tier distant conifers + broadleaves across distant hills
-    const distantOakGeo = createHorizonBroadleafGeo();
-    const trunkGeo = createHorizonBroadleafTrunkGeo();
     const trunkMat = new THREE.MeshStandardMaterial({ color: 0x453629, roughness: 0.96 });
 
-    this.disposables.push(distantOakGeo, trunkGeo, trunkMat);
+    this.disposables.push(trunkMat);
 
     const innerR = this.world.terrain.halfSize + 6;
     const outerR = this.world.terrain.halfSize * 3.0;
@@ -2263,21 +2239,13 @@ export class FloraRenderer {
     const oakTarget = 1000;
 
     const pinePlacements: HorizonPinePlacement[] = [];
-    const oakPlacements: Array<{
-      x: number;
-      y: number;
-      z: number;
-      rx: number;
-      ry: number;
-      rz: number;
-      sx: number;
-      sy: number;
-      sz: number;
-      v: number;
-    }> = [];
-    let oakCount = 0;
+    const broadleafPlacements: HorizonBroadleafPlacement[] = [];
 
-    for (let tries = 0; tries < 9600 && (pinePlacements.length < pineTarget || oakCount < oakTarget); tries++) {
+    for (
+      let tries = 0;
+      tries < 9600 && (pinePlacements.length < pineTarget || broadleafPlacements.length < oakTarget);
+      tries++
+    ) {
       const a = rng.range(0, Math.PI * 2);
       const u = Math.pow(rng.next(), 0.78);
       const r = innerR + u * (outerR - innerR);
@@ -2304,7 +2272,8 @@ export class FloraRenderer {
         continue;
       }
 
-      const isPine = pinePlacements.length < pineTarget && (oakCount >= oakTarget || rng.chance(0.6));
+      const isPine =
+        pinePlacements.length < pineTarget && (broadleafPlacements.length >= oakTarget || rng.chance(0.6));
       const distScale = 1.0 + u * 0.85;
       const s = rng.range(0.88, 1.55) * distScale;
 
@@ -2318,15 +2287,14 @@ export class FloraRenderer {
           seed: Math.floor(rng.next() * 0x7fffffff),
         });
       } else {
-        const rx = rng.range(-0.04, 0.04);
-        const ry = rng.range(0, Math.PI * 2);
-        const rz = rng.range(-0.04, 0.04);
-        const sx = s * rng.range(0.88, 1.14);
-        const sy = s * rng.range(0.86, 1.32);
-        const sz = s * rng.range(0.88, 1.14);
-        const v = rng.range(-0.16, 0.16);
-        oakPlacements.push({ x, y: y - 0.35, z, rx, ry, rz, sx, sy, sz, v });
-        oakCount++;
+        broadleafPlacements.push({
+          x,
+          y,
+          z,
+          scale: s,
+          biome: hBiome,
+          seed: Math.floor(rng.next() * 0x7fffffff),
+        });
       }
     }
 
@@ -2343,26 +2311,20 @@ export class FloraRenderer {
       }
     }
 
-    if (oakPlacements.length > 0) {
-      const oakSectors = partitionBySector(oakPlacements, (o) => o.x, (o) => o.z, 8);
+    if (broadleafPlacements.length > 0) {
+      const oakSectors = partitionBySector(broadleafPlacements, (o) => o.x, (o) => o.z, 8);
       for (const sector of oakSectors) {
-        const oakMesh = new THREE.InstancedMesh(distantOakGeo, this.distantBroadleafMat, sector.length);
-        const oakTrunkMesh = new THREE.InstancedMesh(trunkGeo, trunkMat, sector.length);
-        for (let i = 0; i < sector.length; i++) {
-          const o = sector[i];
-          dummy.position.set(o.x, o.y, o.z);
-          dummy.rotation.set(o.rx, o.ry, o.rz);
-          dummy.scale.set(o.sx, o.sy, o.sz);
-          dummy.updateMatrix();
-          oakMesh.setMatrixAt(i, dummy.matrix);
-          tint.setRGB(1 + o.v, 1 + o.v * 0.8, 1 - o.v * 0.5);
-          oakMesh.setColorAt(i, tint);
-          oakTrunkMesh.setMatrixAt(i, dummy.matrix);
+        const horizonBroadleaves = buildProceduralHorizonBroadleaves(
+          sector,
+          this.distantBroadleafMat,
+          trunkMat,
+        );
+        for (const fMesh of horizonBroadleaves.foliageMeshes) {
+          if (fMesh.count > 0) finalizeInstancedBounds(fMesh, 1.5);
         }
-        finalizeInstancedBounds(oakMesh, 1.5);
-        finalizeInstancedBounds(oakTrunkMesh, 0.5);
-        this.group.add(oakTrunkMesh, oakMesh);
-        this.deciduousCrownMeshes.push(oakMesh);
+        this.disposables.push(...horizonBroadleaves.disposables);
+        this.group.add(horizonBroadleaves.trunksMesh, ...horizonBroadleaves.foliageMeshes);
+        this.deciduousCrownMeshes.push(...horizonBroadleaves.foliageMeshes);
       }
     }
   }
@@ -2586,51 +2548,26 @@ export class FloraRenderer {
       return this.world.isPointInHabitatScar(tree.x, tree.z);
     };
 
-    for (const group of this.clearableTreeGroups) {
-      let dirty = false;
-      for (let i = 0; i < group.spots.length; i++) {
-        const blocked = isTreeBlocked(group.spots[i]);
-        if (blocked && !group.cleared[i]) {
-          group.cleared[i] = 1;
-          if (!group.savedTrunks.has(i)) {
-            const tm = new THREE.Matrix4();
-            const cm = new THREE.Matrix4();
-            group.trunks.getMatrixAt(i, tm);
-            group.crowns.getMatrixAt(i, cm);
-            group.savedTrunks.set(i, tm);
-            group.savedCrowns.set(i, cm);
-          }
-          group.trunks.setMatrixAt(i, zeroMatrix);
-          group.crowns.setMatrixAt(i, zeroMatrix);
-          dirty = true;
-        } else if (!blocked && group.cleared[i]) {
-          const tm = group.savedTrunks.get(i);
-          const cm = group.savedCrowns.get(i);
-          if (tm && cm) {
-            group.cleared[i] = 0;
-            group.trunks.setMatrixAt(i, tm);
-            group.crowns.setMatrixAt(i, cm);
-            dirty = true;
+    const clearProceduralTreeChunks = (chunks: readonly {
+      readonly spots: readonly TreeSpot[];
+      readonly clearTree: (index: number) => void;
+      readonly restoreTree: (index: number) => void;
+      readonly flushCleared: () => void;
+    }[]): void => {
+      for (const chunk of chunks) {
+        for (let i = 0; i < chunk.spots.length; i++) {
+          if (isTreeBlocked(chunk.spots[i])) {
+            chunk.clearTree(i);
+          } else {
+            chunk.restoreTree(i);
           }
         }
+        chunk.flushCleared();
       }
-
-      if (dirty) {
-        group.trunks.instanceMatrix.needsUpdate = true;
-        group.crowns.instanceMatrix.needsUpdate = true;
-      }
-    }
-
-    for (const chunk of this.proceduralPineChunks) {
-      for (let i = 0; i < chunk.spots.length; i++) {
-        if (isTreeBlocked(chunk.spots[i])) {
-          chunk.clearTree(i);
-        } else {
-          chunk.restoreTree(i);
-        }
-      }
-      chunk.flushCleared();
-    }
+    };
+    clearProceduralTreeChunks(this.proceduralOakChunks);
+    clearProceduralTreeChunks(this.proceduralBirchChunks);
+    clearProceduralTreeChunks(this.proceduralPineChunks);
 
     // Keep rendered boulders/crags cleared by bridges in exact 1-to-1 sync with ObstacleMap
     for (const group of this.clearableRockGroups) {

@@ -60,7 +60,18 @@ import {
   generateProceduralPineSpec,
 } from '@rendering/ProceduralPineBuilder';
 import {
+  DECIDUOUS_CLUSTER_TYPE_COUNT,
+  buildProceduralBirchForest,
+  buildProceduralHorizonBroadleaves,
+  buildProceduralOakForest,
+  createBirchLeafClusterGeo,
+  createOakLeafClusterGeo,
+  generateProceduralBirchSpec,
+  generateProceduralOakSpec,
+} from '@rendering/ProceduralDeciduousBuilder';
+import {
   ALL_GROUND_FLORA_SPECIES,
+  GROUND_FLORA_VARIANT_COUNT,
   createAlpineCushionGeo,
   createBroadleafHostaGeo,
   createCloverCarpetGeo,
@@ -4399,5 +4410,430 @@ describe('High-Resolution Whimsical Procedural Models', () => {
 
     flora.dispose();
     textures.dispose();
+  });
+
+  it('generates every oak, birch, and horizon broadleaf procedurally with unique limbs, slope-proof roots, phenology attributes, and clearable instances', () => {
+    // 1. Cluster geometries carry per-vertex aCardCenter and vertex colors
+    for (const v of [0, 1] as const) {
+      const oakCluster = createOakLeafClusterGeo(v);
+      const birchCluster = createBirchLeafClusterGeo(v);
+      assertValidGeometry(oakCluster, true);
+      assertValidGeometry(birchCluster, true);
+      expect(oakCluster.attributes.aCardCenter).toBeDefined();
+      expect(birchCluster.attributes.aCardCenter).toBeDefined();
+      oakCluster.dispose();
+      birchCluster.dispose();
+    }
+
+    // 2. Per-tree specs span multiple botanical habits and distinct proportions (including multi-stem birches)
+    const oakHabits = new Set<string>();
+    const oakHeights = new Set<string>();
+    const birchHabits = new Set<string>();
+    const birchStemCounts = new Set<number>();
+    const sampleBiomes: BiomeType[] = ['deep_woods', 'meadow', 'rocky_ridge', 'riverbank', 'moss_hollow', 'seashore'];
+
+    for (let i = 0; i < 36; i++) {
+      const spot = {
+        x: (i - 18) * 7.3,
+        y: 3.5 + (i % 5) * 1.6,
+        z: ((i * 19) % 29 - 14) * 6.1,
+        kind: 'oak' as const,
+        scale: 0.85 + (i % 5) * 0.14,
+        rotation: i * 0.71,
+      };
+      const b = sampleBiomes[i % sampleBiomes.length];
+      const coast = i % 6 === 5 ? 8 : 42;
+      const oakSpec = generateProceduralOakSpec(spot, i, b, coast);
+      oakHabits.add(oakSpec.habit);
+      oakHeights.add(`${oakSpec.trunkHeight.toFixed(2)}:${oakSpec.limbCount}:${oakSpec.limbSpread.toFixed(2)}`);
+
+      const birchSpec = generateProceduralBirchSpec(spot, i, b, coast);
+      birchHabits.add(birchSpec.habit);
+      birchStemCounts.add(birchSpec.stemCount);
+    }
+    expect(oakHabits.size).toBeGreaterThanOrEqual(4);
+    expect(oakHeights.size).toBeGreaterThanOrEqual(24);
+    expect(birchHabits.size).toBeGreaterThanOrEqual(4);
+    expect(birchStemCounts.has(1)).toBe(true);
+    expect([...birchStemCounts].some((n) => n >= 2)).toBe(true);
+
+    // 3. Steep hillside grounding + clearTree / restoreTree / flushCleared for both oaks and birches
+    const steepTerrainY = (x: number, _z: number) => 12.0 - x * 0.65;
+    const oakSpots = [
+      { x: 0, y: steepTerrainY(0, 0), z: 0, kind: 'oak' as const, scale: 1.15, rotation: 0.4 },
+      { x: 10, y: steepTerrainY(10, 4), z: 4, kind: 'oak' as const, scale: 0.95, rotation: 1.9 },
+      { x: -8, y: steepTerrainY(-8, -6), z: -6, kind: 'oak' as const, scale: 1.25, rotation: 3.2 },
+    ];
+    const birchSpots = [
+      { x: 2, y: steepTerrainY(2, 1), z: 1, kind: 'birch' as const, scale: 1.1, rotation: 0.8 },
+      { x: -6, y: steepTerrainY(-6, 5), z: 5, kind: 'birch' as const, scale: 0.92, rotation: 2.4 },
+      { x: 8, y: steepTerrainY(8, -4), z: -4, kind: 'birch' as const, scale: 1.2, rotation: 4.1 },
+    ];
+    const barkMat = new THREE.MeshStandardMaterial();
+    const leafMat = new THREE.MeshStandardMaterial();
+    const depthMat = new THREE.MeshDepthMaterial();
+
+    const oakForest = buildProceduralOakForest(
+      oakSpots,
+      () => 'deep_woods',
+      () => 45,
+      barkMat,
+      leafMat,
+      depthMat,
+      steepTerrainY,
+    );
+    const birchForest = buildProceduralBirchForest(
+      birchSpots,
+      () => 'riverbank',
+      () => 38,
+      barkMat,
+      leafMat,
+      depthMat,
+      steepTerrainY,
+    );
+
+    for (const [label, forest, spots] of [
+      ['oak', oakForest, oakSpots],
+      ['birch', birchForest, birchSpots],
+    ] as const) {
+      assertValidGeometry(forest.trunksMesh.geometry);
+      expect(forest.foliageMeshes.length).toBe(DECIDUOUS_CLUSTER_TYPE_COUNT);
+      expect(forest.totalClusterInstances).toBeGreaterThan(spots.length * 6);
+
+      // Downhill roots must plunge below the downhill ground around the steepest spot
+      forest.trunksMesh.geometry.computeBoundingBox();
+      const lowestSpotY = Math.min(...spots.map((s) => s.y));
+      expect(forest.trunksMesh.geometry.boundingBox!.min.y, `${label} root depth`).toBeLessThan(lowestSpotY - 1.5);
+
+      for (const fm of forest.foliageMeshes) {
+        expect(fm.geometry.attributes.aWindData).toBeDefined();
+        expect(fm.geometry.attributes.aLeafOrder).toBeDefined();
+        expect(fm.geometry.attributes.aCardCenter).toBeDefined();
+      }
+
+      // Clear and restore tree index 1 cleanly
+      expect(forest.isCleared(1)).toBe(false);
+      const posBefore = (forest.trunksMesh.geometry.attributes.position as THREE.BufferAttribute).array.slice();
+      forest.clearTree(1);
+      forest.flushCleared();
+      expect(forest.isCleared(1)).toBe(true);
+      const posCleared = forest.trunksMesh.geometry.attributes.position as THREE.BufferAttribute;
+      let buriedCount = 0;
+      for (let k = 1; k < posCleared.array.length; k += 3) {
+        if (posCleared.array[k] <= -900) buriedCount++;
+      }
+      expect(buriedCount).toBeGreaterThan(20);
+
+      forest.restoreTree(1);
+      forest.flushCleared();
+      expect(forest.isCleared(1)).toBe(false);
+      for (let k = 0; k < posBefore.length; k++) {
+        expect(posCleared.array[k]).toBeCloseTo(posBefore[k], 5);
+      }
+    }
+
+    // 4. Distant horizon broadleaves build procedural trunks + phenology-ready crown clusters
+    const horizon = buildProceduralHorizonBroadleaves(
+      Array.from({ length: 12 }, (_, idx) => ({
+        x: Math.cos(idx) * 260,
+        y: 6 + (idx % 4) * 2,
+        z: Math.sin(idx) * 260,
+        scale: 1.1 + (idx % 3) * 0.25,
+        biome: 'deep_woods' as const,
+        seed: 9001 + idx * 131,
+      })),
+      leafMat,
+      barkMat,
+    );
+    assertValidGeometry(horizon.trunksMesh.geometry);
+    expect(horizon.foliageMeshes.length).toBe(DECIDUOUS_CLUSTER_TYPE_COUNT);
+    const horizonClusters = horizon.foliageMeshes.reduce((acc, m) => acc + m.count, 0);
+    expect(horizonClusters).toBeGreaterThanOrEqual(36);
+    for (const hm of horizon.foliageMeshes) {
+      expect(hm.geometry.attributes.aWindData).toBeDefined();
+      expect(hm.geometry.attributes.aLeafOrder).toBeDefined();
+      expect(hm.geometry.attributes.aCardCenter).toBeDefined();
+    }
+
+    for (const d of [...oakForest.disposables, ...birchForest.disposables, ...horizon.disposables]) {
+      d.dispose();
+    }
+    barkMat.dispose();
+    leafMat.dispose();
+    depthMat.dispose();
+
+    // 5. FloraRenderer wires procedural deciduous forests & reports counts cleanly
+    const world = new WorldState(new EventBus(), { seed: 737373 });
+    const scene = new THREE.Scene();
+    const textures = createStubTextureLibrary();
+    const flora = new FloraRenderer(scene, world, textures, 0.8);
+    const decCounts = flora.getProceduralDeciduousCounts();
+    expect(decCounts.oakTrees + decCounts.birchTrees).toBeGreaterThan(20);
+    expect(decCounts.totalClusterInstances).toBeGreaterThan((decCounts.oakTrees + decCounts.birchTrees) * 6);
+    flora.dispose();
+    textures.dispose();
+  });
+
+  it('procedurally varies all 10 ground-flora species across seeds and wires multi-variant instancing in FloraRenderer', () => {
+    const seeds = [0, 11, 23, 37, 51, 79];
+    const checkVariantSet = (
+      label: string,
+      build: (seed: number) => { base: THREE.BufferGeometry; accent?: THREE.BufferGeometry },
+    ): void => {
+      const sigs = new Set<string>();
+      for (const s of seeds) {
+        const { base, accent } = build(s);
+        assertValidGeometry(base, true);
+        base.computeBoundingBox();
+        const bb = base.boundingBox!;
+        expect(bb.min.y, `${label} seed=${s} grounded`).toBeLessThanOrEqual(0.05);
+        expect(bb.max.y, `${label} seed=${s} height`).toBeGreaterThan(0.10);
+        const bPos = base.attributes.position as THREE.BufferAttribute;
+        let sig = `${bPos.count}:${bb.max.x.toFixed(2)}:${bb.max.y.toFixed(2)}:${bb.min.z.toFixed(2)}`;
+        if (accent) {
+          assertValidGeometry(accent, true);
+          accent.computeBoundingBox();
+          expect(accent.boundingBox!.max.y, `${label} accent seed=${s}`).toBeGreaterThan(0.05);
+          const aPos = accent.attributes.position as THREE.BufferAttribute;
+          sig += `|${aPos.count}:${accent.boundingBox!.max.y.toFixed(2)}`;
+          accent.dispose();
+        }
+        base.dispose();
+        sigs.add(sig);
+      }
+      expect(sigs.size, `${label} distinct variants`).toBeGreaterThanOrEqual(4);
+    };
+
+    checkVariantSet('foxglove_spire', (s) => {
+      const g = createFoxgloveSpireGeo(s);
+      return { base: g.foliage, accent: g.blooms };
+    });
+    checkVariantSet('plumed_prairie_grass', (s) => {
+      const g = createPlumedPrairieGrassGeo(s);
+      return { base: g.blades, accent: g.plumes };
+    });
+    checkVariantSet('broadleaf_hosta', (s) => ({ base: createBroadleafHostaGeo(s) }));
+    checkVariantSet('clover_carpet', (s) => {
+      const g = createCloverCarpetGeo(s);
+      return { base: g.foliage, accent: g.blooms };
+    });
+    checkVariantSet('heather_gorse_shrub', (s) => {
+      const g = createHeatherGorseShrubGeo(s);
+      return { base: g.stems, accent: g.blooms };
+    });
+    checkVariantSet('river_iris', (s) => {
+      const g = createRiverIrisGeo(s);
+      return { base: g.leaves, accent: g.blooms };
+    });
+    checkVariantSet('prickly_pear_cactus', (s) => {
+      const g = createPricklyPearCactusGeo(s);
+      return { base: g.pads, accent: g.buds };
+    });
+    checkVariantSet('desert_yucca', (s) => {
+      const g = createDesertYuccaGeo(s);
+      return { base: g.blades, accent: g.blooms };
+    });
+    checkVariantSet('coastal_sea_oats', (s) => {
+      const g = createSeaOatsGeo(s);
+      return { base: g.blades, accent: g.plumes };
+    });
+    checkVariantSet('alpine_cushion', (s) => {
+      const g = createAlpineCushionGeo(s);
+      return { base: g.cushion, accent: g.blooms };
+    });
+
+    const world = new WorldState(new EventBus(), { seed: 848484 });
+    const scene = new THREE.Scene();
+    const textures = createStubTextureLibrary();
+    const flora = new FloraRenderer(scene, world, textures, 0.85);
+    const gfVariants = flora.getGroundFloraVariantCounts();
+    for (const id of ALL_GROUND_FLORA_SPECIES) {
+      expect(gfVariants[id]).toBe(GROUND_FLORA_VARIANT_COUNT);
+      expect(gfVariants[id]).toBeGreaterThanOrEqual(6);
+    }
+    flora.dispose();
+    textures.dispose();
+  });
+
+  it('keeps pine, oak, and birch trunk bases natural without oversized exposed roots while staying deeply embedded on steep slopes', () => {
+    const barkMat = new THREE.MeshStandardMaterial();
+    const foliageMat = new THREE.MeshStandardMaterial({ vertexColors: true });
+    const depthMat = new THREE.MeshDepthMaterial();
+
+    // 1. Flat ground: verify compact, natural trunk collars with no wide protruding spider-leg root tubes
+    const flatGround = () => 5.0;
+    const makeSpots = (kind: 'pine' | 'oak' | 'birch', count: number, groundFn: (x: number, z: number) => number) =>
+      Array.from({ length: count }, (_, idx) => {
+        const x = idx * 24;
+        const z = (idx % 2) * 18;
+        return {
+          x,
+          y: groundFn(x, z),
+          z,
+          kind,
+          scale: 0.9 + (idx % 3) * 0.18,
+          rotation: idx * 1.1,
+          variant: idx % 3,
+        };
+      });
+
+    const flatPineSpots = makeSpots('pine', 6, flatGround);
+    const flatOakSpots = makeSpots('oak', 6, flatGround);
+    const flatBirchSpots = makeSpots('birch', 6, flatGround);
+
+    const flatPines = buildProceduralPineForest(
+      flatPineSpots,
+      () => 'deep_woods',
+      () => 120,
+      barkMat,
+      foliageMat,
+      depthMat,
+      flatGround,
+    );
+    const flatOaks = buildProceduralOakForest(
+      flatOakSpots,
+      () => 'meadow',
+      () => 120,
+      barkMat,
+      foliageMat,
+      depthMat,
+      flatGround,
+    );
+    const flatBirches = buildProceduralBirchForest(
+      flatBirchSpots,
+      () => 'riverbank',
+      () => 120,
+      barkMat,
+      foliageMat,
+      depthMat,
+      flatGround,
+    );
+
+    const checkFlatTrunkBases = (
+      label: string,
+      mesh: THREE.Mesh,
+      spots: ReturnType<typeof makeSpots>,
+      maxAboveGroundCollarRadiusPerScale: number,
+    ): void => {
+      const pos = mesh.geometry.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < spots.length; i++) {
+        const s = spots[i];
+        let maxBaseBandRadius = 0;
+        let minTreeY = Infinity;
+        for (let v = 0; v < pos.count; v++) {
+          const vx = pos.getX(v);
+          const vy = pos.getY(v);
+          const vz = pos.getZ(v);
+          const d = Math.hypot(vx - s.x, vz - s.z);
+          if (d < 8.0) {
+            if (vy < minTreeY) minTreeY = vy;
+            // Visible lower trunk zone above soil and below lowest branches
+            if (vy >= s.y + 0.14 && vy <= s.y + 1.05 && d > maxBaseBandRadius) {
+              maxBaseBandRadius = d;
+            }
+          }
+        }
+        expect(
+          maxBaseBandRadius,
+          `${label}[${i}] above-ground trunk base radius (${maxBaseBandRadius.toFixed(2)}m) too wide for scale ${s.scale.toFixed(2)}`,
+        ).toBeLessThan(maxAboveGroundCollarRadiusPerScale * s.scale);
+        expect(minTreeY, `${label}[${i}] embedded depth`).toBeLessThanOrEqual(s.y - 1.55 * s.scale);
+      }
+    };
+
+    checkFlatTrunkBases('flat-pine', flatPines.trunksMesh, flatPineSpots, 0.72);
+    checkFlatTrunkBases('flat-oak', flatOaks.trunksMesh, flatOakSpots, 0.92);
+    checkFlatTrunkBases('flat-birch', flatBirches.trunksMesh, flatBirchSpots, 0.65);
+
+    // 2. Steep hillside (~53° slope): trunks stay continuously embedded with zero floating roots
+    const steepSlope = (x: number, z: number) => 22.0 - x * 1.15 - z * 0.65;
+    const slopePineSpots = makeSpots('pine', 4, steepSlope);
+    const slopeOakSpots = makeSpots('oak', 4, steepSlope);
+    const slopeBirchSpots = makeSpots('birch', 4, steepSlope);
+
+    const slopePines = buildProceduralPineForest(
+      slopePineSpots,
+      () => 'rocky_ridge',
+      () => 100,
+      barkMat,
+      foliageMat,
+      depthMat,
+      steepSlope,
+    );
+    const slopeOaks = buildProceduralOakForest(
+      slopeOakSpots,
+      () => 'deep_woods',
+      () => 100,
+      barkMat,
+      foliageMat,
+      depthMat,
+      steepSlope,
+    );
+    const slopeBirches = buildProceduralBirchForest(
+      slopeBirchSpots,
+      () => 'riverbank',
+      () => 100,
+      barkMat,
+      foliageMat,
+      depthMat,
+      steepSlope,
+    );
+
+    const checkSteepSlopeAnchoring = (
+      label: string,
+      mesh: THREE.Mesh,
+      spots: ReturnType<typeof makeSpots>,
+      outerSpurStartRadiusPerScale: number,
+    ): void => {
+      const pos = mesh.geometry.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < spots.length; i++) {
+        const s = spots[i];
+        let minTreeY = Infinity;
+        let worstOuterRootHover = -Infinity;
+        for (let v = 0; v < pos.count; v++) {
+          const vx = pos.getX(v);
+          const vy = pos.getY(v);
+          const vz = pos.getZ(v);
+          const d = Math.hypot(vx - s.x, vz - s.z);
+          if (d < 5.0) {
+            if (vy < minTreeY) minTreeY = vy;
+            // Outer root spurs beyond the trunk cylinder collar must stay tucked into the slope
+            if (d > outerSpurStartRadiusPerScale * s.scale && vy < s.y + 0.5) {
+              const hover = vy - steepSlope(vx, vz);
+              if (hover > worstOuterRootHover) worstOuterRootHover = hover;
+            }
+          }
+        }
+        let minLocalGround = steepSlope(s.x, s.z);
+        for (let k = 0; k < 8; k++) {
+          const a = (k / 8) * Math.PI * 2;
+          const gy = steepSlope(s.x + Math.cos(a) * 1.1, s.z + Math.sin(a) * 1.1);
+          if (gy < minLocalGround) minLocalGround = gy;
+        }
+        expect(minTreeY, `${label}[${i}] steep slope embed`).toBeLessThanOrEqual(minLocalGround - 0.65);
+        expect(
+          worstOuterRootHover,
+          `${label}[${i}] outer root spur hovered ${worstOuterRootHover.toFixed(2)}m above downhill slope`,
+        ).toBeLessThanOrEqual(0.25);
+      }
+    };
+
+    checkSteepSlopeAnchoring('slope-pine', slopePines.trunksMesh, slopePineSpots, 0.72);
+    checkSteepSlopeAnchoring('slope-oak', slopeOaks.trunksMesh, slopeOakSpots, 1.05);
+    checkSteepSlopeAnchoring('slope-birch', slopeBirches.trunksMesh, slopeBirchSpots, 0.65);
+
+    for (const d of [
+      ...flatPines.disposables,
+      ...flatOaks.disposables,
+      ...flatBirches.disposables,
+      ...slopePines.disposables,
+      ...slopeOaks.disposables,
+      ...slopeBirches.disposables,
+      barkMat,
+      foliageMat,
+      depthMat,
+    ]) {
+      d.dispose();
+    }
   });
 });
