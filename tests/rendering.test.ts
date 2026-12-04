@@ -1540,11 +1540,11 @@ describe('High-Resolution Whimsical Procedural Models', () => {
     const critters = new AmbientCritterRenderer(scene, world, 1.0);
 
     expect(critters.counts.butterflies).toBeGreaterThan(20);
-    expect(critters.counts.bees).toBeGreaterThan(20);
+    expect(critters.counts.bees).toBeGreaterThanOrEqual(200);
     expect(critters.counts.dragonflies).toBeGreaterThan(20);
     expect(critters.counts.ladybugs).toBeGreaterThan(20);
     expect(critters.rootGroup.getObjectByName('ambient_fireflies')).toBeUndefined();
-    expect(critters.getWarmupMaterials().length).toBe(4);
+    expect(critters.getWarmupMaterials().length).toBe(5);
 
     const makeSky = (daylight: number, isWinter = false) => ({
       daylight,
@@ -1565,12 +1565,14 @@ describe('High-Resolution Whimsical Procedural Models', () => {
     critters.update(0.1, makeSky(0.95));
     expect(critters.rootGroup.getObjectByName('ambient_butterflies')?.visible).toBe(true);
     expect(critters.rootGroup.getObjectByName('ambient_bees')?.visible).toBe(true);
+    expect(critters.rootGroup.getObjectByName('ambient_bee_wings')?.visible).toBe(true);
     expect(critters.rootGroup.getObjectByName('ambient_dragonflies')?.visible).toBe(true);
     expect(critters.rootGroup.getObjectByName('ambient_ladybugs')?.visible).toBe(true);
 
     // Verify butterflies and bees never pass through buildings, structures, or trees across multiple time samples
     const butterflyMesh = critters.rootGroup.getObjectByName('ambient_butterflies') as THREE.InstancedMesh;
     const beeMesh = critters.rootGroup.getObjectByName('ambient_bees') as THREE.InstancedMesh;
+    const beeWingMesh = critters.rootGroup.getObjectByName('ambient_bee_wings') as THREE.InstancedMesh;
     const assertSwarmClearOfObstacles = (mesh: THREE.InstancedMesh) => {
       const mat = new THREE.Matrix4();
       const pos = new THREE.Vector3();
@@ -1596,6 +1598,11 @@ describe('High-Resolution Whimsical Procedural Models', () => {
       assertSwarmClearOfObstacles(butterflyMesh);
       assertSwarmClearOfObstacles(beeMesh);
     }
+    // Bee wing blur instances stay locked 1:1 to bee bodies
+    expect(beeWingMesh.count).toBe(beeMesh.count);
+    expect(Array.from(beeWingMesh.instanceMatrix.array as Float32Array)).toEqual(
+      Array.from(beeMesh.instanceMatrix.array as Float32Array),
+    );
 
     // Dynamically place a new building right onto a live butterfly's position and verify relocation clears it
     const targetMat = new THREE.Matrix4();
@@ -1621,11 +1628,13 @@ describe('High-Resolution Whimsical Procedural Models', () => {
     // Summer night: daylight insects rest and no fireflies appear
     critters.update(0.1, makeSky(0.05));
     expect(critters.rootGroup.getObjectByName('ambient_butterflies')?.visible).toBe(false);
+    expect(critters.rootGroup.getObjectByName('ambient_bee_wings')?.visible).toBe(false);
 
     // Winter dormancy: insects tucked away cleanly
     world.season = 'winter';
     critters.update(0.1, makeSky(0.95, true));
     expect(critters.rootGroup.getObjectByName('ambient_butterflies')?.visible).toBe(false);
+    expect(critters.rootGroup.getObjectByName('ambient_bee_wings')?.visible).toBe(false);
 
     // Butterflies must fly nose-first (+Z): wider forewing span sits in +Z, narrower hindwing span in -Z
     const bPos = butterflyMesh.geometry.attributes.position;
@@ -1638,6 +1647,38 @@ describe('High-Resolution Whimsical Procedural Models', () => {
       if (z < -0.04) maxRearSpan = Math.max(maxRearSpan, x);
     }
     expect(maxFrontSpan).toBeGreaterThan(maxRearSpan + 0.04);
+
+    // Bees are petite striped bodies paired with translucent, multi-angle motion-blur wings (not slow flapping paddles)
+    beeMesh.geometry.computeBoundingBox();
+    beeWingMesh.geometry.computeBoundingBox();
+    const beeBodySize = new THREE.Vector3();
+    const beeWingSize = new THREE.Vector3();
+    beeMesh.geometry.boundingBox!.getSize(beeBodySize);
+    beeWingMesh.geometry.boundingBox!.getSize(beeWingSize);
+    expect(beeBodySize.z).toBeGreaterThan(0.12);
+    expect(beeBodySize.z).toBeLessThan(0.18);
+    expect(beeBodySize.x).toBeLessThan(0.08);
+    expect(beeWingSize.x).toBeLessThan(0.26);
+    expect(beeWingSize.y).toBeGreaterThan(0.08); // Multi-angle vertical stroke blur fan
+
+    const beeMat = beeMesh.material as THREE.MeshStandardMaterial;
+    const beeWingMat = beeWingMesh.material as THREE.MeshStandardMaterial;
+    expect(beeMat.vertexColors).toBe(true);
+    expect(beeMat.transparent).toBe(false);
+    expect(beeWingMat.transparent).toBe(true);
+    expect(beeWingMat.depthWrite).toBe(false);
+    expect(beeWingMat.opacity).toBeLessThan(0.6);
+    expect(beeWingMat.customProgramCacheKey()).toContain('bee-wing-blur');
+
+    const mockWingShader = {
+      uniforms: {} as Record<string, { value: unknown }>,
+      vertexShader: '#include <common>\n#include <begin_vertex>',
+      fragmentShader: '#include <common>\n#include <opaque_fragment>',
+    };
+    beeWingMat.onBeforeCompile(mockWingShader as never, {} as never);
+    expect(mockWingShader.fragmentShader).toContain('softHalo');
+    expect(mockWingShader.fragmentShader).toContain('vBeeWingDwell');
+    expect(mockWingShader.vertexShader).not.toContain('wingSpan * flap');
 
     // Every instanced geometry has finite vertices
     critters.rootGroup.traverse((obj) => {

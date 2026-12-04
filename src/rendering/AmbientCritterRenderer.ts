@@ -4,7 +4,7 @@ import type { WorldState } from '@simulation/WorldState';
 import { sampleBridgeDeckY } from '@simulation/terrain/Bridge';
 import type { SolidObstacle } from '@simulation/terrain/ObstacleMap';
 import type { SkyLightingState } from './WaterShader';
-import { mergePartGeometries } from './GeometryHelpers';
+import { mergePartGeometries, paintVertexColors } from './GeometryHelpers';
 
 interface CritterOrbit {
   readonly anchorX: number;
@@ -36,7 +36,7 @@ const OBSTACLE_QUERY_RADIUS = 3.4;
 
 /**
  * Adds a lightweight per-vertex wing-flapping deformation driven by `abs(position.x)`
- * so instanced butterflies, bees, and dragonflies flap organically on the GPU with zero
+ * so instanced butterflies and dragonflies flap organically on the GPU with zero
  * geometry updates and a single draw call per critter family.
  */
 function applyWingFlapShader(
@@ -69,6 +69,79 @@ function applyWingFlapShader(
           transformed.y += wingSpan * flap;
           transformed.x *= 1.0 - abs(flap) * 0.22;
         }`,
+      );
+  };
+}
+
+/**
+ * Renders bee wings as a soft, translucent high-frequency motion blur rather than
+ * visibly flapping paddles. Combines soft radial/chord feathering, sinusoidal stroke
+ * turnaround dwell weighting, and subtle high-frequency buzz shimmer.
+ */
+function applyBeeWingBlurShader(
+  mat: THREE.MeshStandardMaterial,
+  uniforms: WingShaderUniforms,
+  cacheKey: string,
+): void {
+  mat.customProgramCacheKey = () => cacheKey;
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uCritterTime = uniforms.uTime;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uCritterTime;
+        varying vec2 vBeeWingUv;
+        varying float vBeeWingDwell;
+        varying float vBeeWingPhase;
+        varying float vBeeWingSeed;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        #ifdef USE_INSTANCING
+          vBeeWingSeed = instanceMatrix[3][0] * 0.73 + instanceMatrix[3][2] * 1.19;
+        #else
+          vBeeWingSeed = 0.0;
+        #endif
+        vBeeWingUv = uv;
+        float wingElev = atan(position.y - 0.027, max(0.001, abs(position.x) - 0.015));
+        float strokePos = clamp((wingElev - 0.227) / 0.646, -1.0, 1.0);
+        vBeeWingDwell = 0.54 + 0.46 * strokePos * strokePos;
+        vBeeWingPhase = strokePos * 3.14159;
+        // Imperceptibly fine high-frequency buzz vibration (no visible flapping)
+        transformed.y += sin(uCritterTime * 145.0 + vBeeWingSeed * 23.0 + vBeeWingPhase) * 0.0016 * uv.x;`,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uCritterTime;
+        varying vec2 vBeeWingUv;
+        varying float vBeeWingDwell;
+        varying float vBeeWingPhase;
+        varying float vBeeWingSeed;`,
+      )
+      .replace(
+        '#include <opaque_fragment>',
+        `float wingU = vBeeWingUv.x;
+        float wingV = abs(vBeeWingUv.y - 0.5) * 2.0;
+
+        // Soft radial + chord feathering so polygon silhouettes dissolve completely into air
+        float rootFade = smoothstep(0.0, 0.20, wingU);
+        float tipFade = smoothstep(1.0, 0.22, wingU);
+        float chordFade = smoothstep(1.0, 0.08, wingV);
+        float softHalo = rootFade * tipFade * chordFade;
+
+        // Fine gossamer motion-blur streaks & rapid buzz shimmer
+        float streakWave = 0.85 + 0.15 * sin(vBeeWingUv.y * 22.0 + wingU * 4.5 + uCritterTime * 110.0 + vBeeWingSeed * 19.0);
+        float buzzShimmer = 0.88 + 0.12 * sin(uCritterTime * 137.0 + vBeeWingPhase * 2.0 + vBeeWingSeed * 13.0);
+
+        outgoingLight *= mix(vec3(0.92, 0.96, 1.0), vec3(1.0, 0.98, 0.92), wingU);
+        diffuseColor.a *= softHalo * vBeeWingDwell * streakWave * buzzShimmer;
+        if (diffuseColor.a < 0.004) discard;
+        #include <opaque_fragment>`,
       );
   };
 }
@@ -114,26 +187,136 @@ function buildButterflyGeo(): THREE.BufferGeometry {
   return mergePartGeometries(parts, false);
 }
 
-function buildBeeGeo(): THREE.BufferGeometry {
+function buildBeeBodyGeo(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
 
-  // Fuzzy plump striped bee body
-  const body = new THREE.SphereGeometry(0.068, 8, 6);
-  body.scale(0.84, 0.82, 1.38);
-  parts.push(body);
+  // Compact plump striped abdomen (poles along Z so latitude rings align crisply with stripes)
+  const abdomen = new THREE.SphereGeometry(0.036, 10, 12);
+  abdomen.rotateX(Math.PI / 2);
+  abdomen.scale(0.94, 0.9, 1.42);
+  abdomen.translate(0, -0.002, -0.025);
+  paintVertexColors(abdomen, (_x, y, z, _nx, _ny, _nz, out) => {
+    const isStripeDark = z < -0.056 || (z >= -0.031 && z < -0.006) || z >= 0.014;
+    if (isStripeDark) {
+      out.setHex(0x1c1510);
+    } else {
+      out.setHex(y < -0.012 ? 0xe5a418 : 0xffcb30);
+    }
+  });
+  parts.push(abdomen);
 
-  // Tiny head bead
-  const head = new THREE.SphereGeometry(0.044, 6, 6);
-  head.translate(0, 0.005, 0.095);
+  // Fuzzy warm golden-ochre thorax where the wing blur attaches
+  const thorax = new THREE.SphereGeometry(0.03, 8, 6);
+  thorax.scale(0.95, 0.92, 1.06);
+  thorax.translate(0, 0.004, 0.032);
+  paintVertexColors(thorax, (_x, y, _z, _nx, _ny, _nz, out) => {
+    out.setHex(y > -0.006 ? 0xf7b924 : 0x2a1f16);
+  });
+  parts.push(thorax);
+
+  // Tiny dark head bead
+  const head = new THREE.SphereGeometry(0.019, 6, 5);
+  head.scale(1.04, 0.96, 0.86);
+  head.translate(0, 0.002, 0.065);
+  paintVertexColors(head, 0x191410);
   parts.push(head);
 
-  // Paired oval buzzing wings
+  return mergePartGeometries(parts, true);
+}
+
+/**
+ * Builds a multi-plane volumetric wing-blur fan representing a bee's ~230 Hz wingbeat:
+ * four angled translucent teardrop lobes per side sweep through the stroke envelope so
+ * the wings read as a soft shimmering motion-blur haze from any camera angle.
+ */
+function buildBeeWingBlurGeo(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const radialSegs = 4;
+  const chordSegs = 4;
+
+  const lobeSpecs: readonly {
+    roll: number;
+    sweepBack: number;
+    pitch: number;
+    length: number;
+    halfChord: number;
+  }[] = [
+    { roll: 0.87, sweepBack: 0.28, pitch: 0.14, length: 0.102, halfChord: 0.042 },
+    { roll: 0.42, sweepBack: 0.16, pitch: 0.04, length: 0.098, halfChord: 0.046 },
+    { roll: 0.0, sweepBack: 0.04, pitch: -0.06, length: 0.092, halfChord: 0.044 },
+    { roll: -0.42, sweepBack: -0.14, pitch: -0.16, length: 0.086, halfChord: 0.039 },
+  ];
+
   for (const side of [-1, 1] as const) {
-    const wing = new THREE.CircleGeometry(0.078, 8);
-    wing.scale(1.45, 0.62, 1.0);
-    wing.rotateX(-Math.PI / 2);
-    wing.translate(side * 0.095, 0.045, 0.01);
-    parts.push(wing);
+    for (const lobe of lobeSpecs) {
+      const positions: number[] = [];
+      const uvs: number[] = [];
+      const indices: number[] = [];
+
+      const cosP = Math.cos(lobe.pitch);
+      const sinP = Math.sin(lobe.pitch);
+      const cosR = Math.cos(lobe.roll);
+      const sinR = Math.sin(lobe.roll);
+      const cosY = Math.cos(lobe.sweepBack);
+      const sinY = Math.sin(lobe.sweepBack);
+
+      for (let iu = 0; iu <= radialSegs; iu++) {
+        const u = iu / radialSegs;
+        const r = u * lobe.length;
+        const profile = 0.16 + 0.84 * Math.sin(Math.pow(u, 1.15) * Math.PI);
+        const halfW = lobe.halfChord * profile;
+        const arch = 0.006 * Math.sin(u * Math.PI);
+
+        for (let iv = 0; iv <= chordSegs; iv++) {
+          const v = iv / chordSegs;
+          const s = (v - 0.5) * 2.0;
+
+          const lx = r;
+          const lz = s * halfW;
+          const ly = (1.0 - s * s) * arch;
+
+          // 1. Pitch around span axis X
+          const x1 = lx;
+          const y1 = ly * cosP - lz * sinP;
+          const z1 = ly * sinP + lz * cosP;
+
+          // 2. Roll (elevation) around forward axis Z
+          const x2 = x1 * cosR - y1 * sinR;
+          const y2 = x1 * sinR + y1 * cosR;
+          const z2 = z1;
+
+          // 3. Sweep backward around up axis Y
+          const x3 = x2 * cosY + z2 * sinY;
+          const y3 = y2;
+          const z3 = -x2 * sinY + z2 * cosY;
+
+          positions.push(side * (0.015 + x3), 0.027 + y3, 0.024 + z3);
+          uvs.push(u, v);
+        }
+      }
+
+      const stride = chordSegs + 1;
+      for (let iu = 0; iu < radialSegs; iu++) {
+        for (let iv = 0; iv < chordSegs; iv++) {
+          const a = iu * stride + iv;
+          const b = (iu + 1) * stride + iv;
+          const c = (iu + 1) * stride + (iv + 1);
+          const d = iu * stride + (iv + 1);
+          if (side === 1) {
+            indices.push(a, c, b, a, d, c);
+          } else {
+            indices.push(a, b, c, a, c, d);
+          }
+        }
+      }
+
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+      geo.setIndex(indices);
+      geo.computeVertexNormals();
+      parts.push(geo);
+    }
   }
 
   return mergePartGeometries(parts, false);
@@ -203,6 +386,7 @@ export class AmbientCritterRenderer {
 
   private readonly butterflyMesh: THREE.InstancedMesh;
   private readonly beeMesh: THREE.InstancedMesh;
+  private readonly beeWingMesh: THREE.InstancedMesh;
   private readonly dragonflyMesh: THREE.InstancedMesh;
   private readonly ladybugMesh: THREE.InstancedMesh;
 
@@ -213,6 +397,7 @@ export class AmbientCritterRenderer {
 
   private readonly butterflyMat: THREE.MeshStandardMaterial;
   private readonly beeMat: THREE.MeshStandardMaterial;
+  private readonly beeWingMat: THREE.MeshStandardMaterial;
   private readonly dragonflyMat: THREE.MeshPhysicalMaterial;
   private readonly ladybugMat: THREE.MeshPhysicalMaterial;
 
@@ -220,6 +405,7 @@ export class AmbientCritterRenderer {
   private readonly shaderUniforms: WingShaderUniforms = { uTime: { value: 0 } };
   private readonly obstacleScratch: SolidObstacle[] = [];
   private readonly rng: SeededRandom;
+  private readonly beePatchCenters: { x: number; y: number; z: number }[] = [];
   private lastObstacleVersion = -1;
   private lastBuildingCount = -1;
   private lastActiveBridgeCount = -1;
@@ -237,7 +423,7 @@ export class AmbientCritterRenderer {
       Math.max(8, Math.round(base * THREE.MathUtils.clamp(densityMultiplier, 0.45, 1.35)));
 
     const butterflyCount = scaleCount(110);
-    const beeCount = scaleCount(90);
+    const beeCount = scaleCount(320);
     const dragonflyCount = scaleCount(75);
     const ladybugCount = scaleCount(65);
 
@@ -246,10 +432,11 @@ export class AmbientCritterRenderer {
 
     // 1. Shared sculpted geometries
     const butterflyGeo = buildButterflyGeo();
-    const beeGeo = buildBeeGeo();
+    const beeBodyGeo = buildBeeBodyGeo();
+    const beeWingGeo = buildBeeWingBlurGeo();
     const dragonflyGeo = buildDragonflyGeo();
     const ladybugGeo = buildLadybugGeo();
-    this.disposables.push(butterflyGeo, beeGeo, dragonflyGeo, ladybugGeo);
+    this.disposables.push(butterflyGeo, beeBodyGeo, beeWingGeo, dragonflyGeo, ladybugGeo);
 
     // 2. Crisp vibrant materials with GPU wing-flap shaders
     this.butterflyMat = new THREE.MeshStandardMaterial({
@@ -262,11 +449,23 @@ export class AmbientCritterRenderer {
 
     this.beeMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      roughness: 0.56,
+      vertexColors: true,
+      roughness: 0.62,
+      metalness: 0.03,
+    });
+
+    this.beeWingMat = new THREE.MeshStandardMaterial({
+      color: 0xf4f8ff,
+      emissive: 0xdce8f5,
+      emissiveIntensity: 0.28,
+      roughness: 0.24,
       metalness: 0.04,
+      opacity: 0.54,
+      transparent: true,
+      depthWrite: false,
       side: THREE.DoubleSide,
     });
-    applyWingFlapShader(this.beeMat, this.shaderUniforms, 32.0, 0.55, 'critter-bee-v1');
+    applyBeeWingBlurShader(this.beeWingMat, this.shaderUniforms, 'critter-bee-wing-blur-v1');
 
     this.dragonflyMat = new THREE.MeshPhysicalMaterial({
       color: 0xffffff,
@@ -290,6 +489,7 @@ export class AmbientCritterRenderer {
     this.disposables.push(
       this.butterflyMat,
       this.beeMat,
+      this.beeWingMat,
       this.dragonflyMat,
       this.ladybugMat,
     );
@@ -317,17 +517,25 @@ export class AmbientCritterRenderer {
     }
     if (this.butterflyMesh.instanceColor) this.butterflyMesh.instanceColor.needsUpdate = true;
 
-    // Bees
-    const beePalette = [0xf5be28, 0xe8a41e, 0xffd247, 0xd99616];
-    this.beeMesh = new THREE.InstancedMesh(beeGeo, this.beeMat, beeCount);
+    // Bees (compact striped bodies + paired translucent motion-blur wing fans)
+    const patchCount = Math.max(12, Math.round(beeCount / 6));
+    for (let p = 0; p < patchCount; p++) {
+      this.beePatchCenters.push(this.pickMeadowSpot(false));
+    }
+    const beePalette = [0xffffff, 0xfff5dc, 0xf7ebd0, 0xffeec8];
+    this.beeMesh = new THREE.InstancedMesh(beeBodyGeo, this.beeMat, beeCount);
     this.beeMesh.name = 'ambient_bees';
     this.beeMesh.frustumCulled = false;
     for (let i = 0; i < beeCount; i++) {
-      this.beeOrbits.push(this.createBeeOrbit(i));
+      this.beeOrbits.push(this.createBeeOrbit(i, beeCount));
       colorScratch.setHex(beePalette[i % beePalette.length]);
       this.beeMesh.setColorAt(i, colorScratch);
     }
     if (this.beeMesh.instanceColor) this.beeMesh.instanceColor.needsUpdate = true;
+
+    this.beeWingMesh = new THREE.InstancedMesh(beeWingGeo, this.beeWingMat, beeCount);
+    this.beeWingMesh.name = 'ambient_bee_wings';
+    this.beeWingMesh.frustumCulled = false;
 
     // Dragonflies (skimming waterways, ponds & aquatic villages!)
     const dragonflyPalette = [
@@ -361,6 +569,7 @@ export class AmbientCritterRenderer {
     this.rootGroup.add(
       this.butterflyMesh,
       this.beeMesh,
+      this.beeWingMesh,
       this.dragonflyMesh,
       this.ladybugMesh,
     );
@@ -381,6 +590,7 @@ export class AmbientCritterRenderer {
     return [
       this.butterflyMat,
       this.beeMat,
+      this.beeWingMat,
       this.dragonflyMat,
       this.ladybugMat,
     ];
@@ -423,6 +633,57 @@ export class AmbientCritterRenderer {
       }
     }
     return { x: 0, y: Math.max(terrain.getHeightAt(0, 0), waterLevel + 0.5), z: 0 };
+  }
+
+  /**
+   * Places bees densely around village gardens, surrounding valley clearings, and small
+   * multi-bee meadow foraging patches so pollinators are regularly spotted in flight.
+   */
+  private pickBeeSpot(
+    index: number,
+    totalBees: number,
+    attempt: number,
+  ): { x: number; y: number; z: number } {
+    const rng = this.rng;
+    const terrain = this.world.terrain;
+    const waterLevel = terrain.waterLevel;
+    const settlements = this.world.settlements;
+    const frac = totalBees > 0 ? index / totalBees : 0;
+
+    if (attempt < 16 && settlements.length > 0) {
+      const villageShare = Math.min(0.55, settlements.length * 0.16);
+      const valleyShare = Math.min(0.28, settlements.length * 0.22);
+      if (frac < villageShare + valleyShare) {
+        const s = settlements[index % settlements.length];
+        const inVillage = frac < villageShare;
+        const minR = inVillage ? 2.2 : Math.max(12, s.radius + 8);
+        const maxR = inVillage ? Math.max(15, s.radius + 12) : Math.max(55, s.radius + 60);
+        for (let tries = 0; tries < 8; tries++) {
+          const ang = rng.range(0, Math.PI * 2);
+          const r = rng.range(minR, maxR);
+          const x = s.center.x + Math.cos(ang) * r;
+          const z = s.center.z + Math.sin(ang) * r;
+          const h = terrain.getHeightAt(x, z);
+          if (terrain.isWithinPlayableArea(x, z) && h > waterLevel + 0.15) {
+            return { x, y: h, z };
+          }
+        }
+      }
+    }
+
+    if (attempt < 14 && this.beePatchCenters.length > 0) {
+      const patch = this.beePatchCenters[Math.floor(index / 3) % this.beePatchCenters.length];
+      const ang = rng.range(0, Math.PI * 2);
+      const r = rng.range(0.6, 4.2);
+      const x = patch.x + Math.cos(ang) * r;
+      const z = patch.z + Math.sin(ang) * r;
+      const h = terrain.getHeightAt(x, z);
+      if (terrain.isWithinPlayableArea(x, z) && h > waterLevel + 0.15) {
+        return { x, y: h, z };
+      }
+    }
+
+    return this.pickMeadowSpot(attempt < 20);
   }
 
   private pickWaterSpot(): { x: number; y: number; z: number } {
@@ -739,17 +1000,17 @@ export class AmbientCritterRenderer {
     });
   }
 
-  private createBeeOrbit(index: number): CritterOrbit {
+  private createBeeOrbit(index: number, totalBees: number): CritterOrbit {
     const rng = this.rng;
     return this.buildClearOrbit({
-      pickSpot: (attempt) => this.pickMeadowSpot(attempt < 20),
-      hoverOffset: rng.range(0.55, 1.55),
-      radiusX: rng.range(0.75, 2.2),
-      radiusZ: rng.range(0.75, 2.2),
+      pickSpot: (attempt) => this.pickBeeSpot(index, totalBees, attempt),
+      hoverOffset: rng.range(0.5, 1.55),
+      radiusX: rng.range(0.85, 2.4),
+      radiusZ: rng.range(0.85, 2.4),
       bobAmp: rng.range(0.14, 0.32),
       speed: rng.range(1.15, 2.05),
       phase: rng.range(0, Math.PI * 2),
-      scale: rng.range(0.78, 1.15),
+      scale: rng.range(0.72, 1.02),
       figureEight: index % 2 === 0,
       groundHugging: false,
       isWaterCritter: false,
@@ -842,7 +1103,7 @@ export class AmbientCritterRenderer {
     }
     for (let i = 0; i < this.beeOrbits.length; i++) {
       if (!this.isOrbitClear(this.beeOrbits[i], false, false)) {
-        this.beeOrbits[i] = this.createBeeOrbit(i);
+        this.beeOrbits[i] = this.createBeeOrbit(i, this.beeOrbits.length);
       }
     }
     for (let i = 0; i < this.dragonflyOrbits.length; i++) {
@@ -875,12 +1136,18 @@ export class AmbientCritterRenderer {
 
     this.butterflyMesh.visible = showDayCritters;
     this.beeMesh.visible = showDayCritters;
+    this.beeWingMesh.visible = showDayCritters;
     this.dragonflyMesh.visible = showDayCritters;
     this.ladybugMesh.visible = showDayCritters;
 
     if (showDayCritters) {
       this.updateOrbitSwarm(this.butterflyMesh, this.butterflyOrbits, t, dayActivity, false);
       this.updateOrbitSwarm(this.beeMesh, this.beeOrbits, t, dayActivity, false);
+      (this.beeWingMesh.instanceMatrix.array as Float32Array).set(
+        this.beeMesh.instanceMatrix.array as Float32Array,
+      );
+      this.beeWingMesh.instanceMatrix.needsUpdate = true;
+      this.beeWingMat.emissiveIntensity = 0.06 + 0.28 * THREE.MathUtils.clamp(daylight, 0, 1);
       this.updateOrbitSwarm(this.dragonflyMesh, this.dragonflyOrbits, t, dayActivity, false);
       this.updateOrbitSwarm(this.ladybugMesh, this.ladybugOrbits, t, dayActivity, true);
     }
