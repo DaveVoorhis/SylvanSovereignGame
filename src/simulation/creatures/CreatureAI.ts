@@ -26,7 +26,7 @@ import {
 import { getWeaponStats } from '@simulation/society/WarSystem';
 import { firstName } from '@simulation/society/DialogueCatalog';
 import type { WorldState } from '@simulation/WorldState';
-import { resolveLifeStage, type Creature } from './Creature';
+import { getCreatureFloatDraft, resolveLifeStage, type Creature } from './Creature';
 import { isInSpeciesSleepWindow } from './SpeciesCatalog';
 import { computeStrideCycleLengthWorld } from './StrideKinematics';
 
@@ -920,15 +920,17 @@ export class CreatureAI {
     return best;
   }
 
-  /** True when an aquatic creature is genuinely floating/swimming in open water (not on land or a bridge). */
+  /** True when a creature is genuinely floating/swimming in open water (not airborne, on land, or on a bridge). */
   private isFloatingInWater(creature: Creature, world: WorldState): boolean {
-    if (!creature.def.aquatic) return false;
+    if (creature.def.aerial && creature.flightAltitude > 0.3) return false;
     if (
       world.terrain.getBridgeDeckYForCreature(creature.x, creature.z, creature.y, creature.def) !== null
     ) {
       return false;
     }
-    return world.terrain.getHeightAt(creature.x, creature.z) < world.getEffectiveWaterLevel() - 0.05;
+    const waterLevel = world.getEffectiveWaterLevel();
+    const groundY = world.terrain.getRenderedSurfaceHeightAt(creature.x, creature.z);
+    return groundY < waterLevel - 0.05 && creature.y <= waterLevel + 0.05;
   }
 
   /** Returns a species-natural thought string for outdoor sleeping. */
@@ -2351,7 +2353,8 @@ export class CreatureAI {
         creature.currentSpeed *= Math.exp(-10 * dt);
         creature.moveIntensity *= Math.exp(-10 * dt);
       }
-      const isAquaticArch = isOpenArch && (creature.def.strictlyAquatic || creature.def.aquatic);
+      const isAquaticArch =
+        creature.def.strictlyAquatic || (isOpenArch && Boolean(creature.def.aquatic));
       if (isAquaticArch) {
         this.updateCreatureElevation(creature, world);
       } else {
@@ -2432,7 +2435,8 @@ export class CreatureAI {
         // Emerge cleanly in the open doorway plane so the creature is immediately visible stepping out
         creature.x = doorT.doorX + doorT.normalX * 0.04;
         creature.z = doorT.doorZ + doorT.normalZ * 0.04;
-        const isAquaticArch = isOpenArch && (creature.def.strictlyAquatic || creature.def.aquatic);
+        const isAquaticArch =
+          creature.def.strictlyAquatic || (isOpenArch && Boolean(creature.def.aquatic));
         if (isAquaticArch) {
           this.updateCreatureElevation(creature, world);
         } else {
@@ -2498,7 +2502,8 @@ export class CreatureAI {
         creature.gaitEffort = 0.58;
         creature.animPhase += dt * 4.4;
       }
-      const isAquaticArch = isOpenArch && (creature.def.strictlyAquatic || creature.def.aquatic);
+      const isAquaticArch =
+        creature.def.strictlyAquatic || (isOpenArch && Boolean(creature.def.aquatic));
       if (!found || isAquaticArch) {
         this.updateCreatureElevation(creature, world);
       } else {
@@ -2527,10 +2532,11 @@ export class CreatureAI {
     if (dist < 1.35) {
       creature.targetX = creature.x;
       creature.targetZ = creature.z;
-      creature.thought = this.getOutdoorSleepThought(creature, world, creature.sleepResumeActivity !== null);
       if (creature.def.aerial && creature.flightAltitude > 0) {
         creature.flightAltitude = Math.max(0, creature.flightAltitude - dt * 3.8);
       }
+      this.updateCreatureElevation(creature, world);
+      creature.thought = this.getOutdoorSleepThought(creature, world, creature.sleepResumeActivity !== null);
       creature.health = Math.min(creature.maxHealth, creature.health + dt * 4.2);
       creature.energy = Math.min(100, creature.energy + dt * 6.5);
       creature.sleepDebt = Math.max(0, creature.sleepDebt - dt * 5.8);
@@ -3735,6 +3741,7 @@ export class CreatureAI {
   }
 
   private updateCreatureElevation(creature: Creature, world: WorldState): void {
+    const waterLevel = world.getEffectiveWaterLevel();
     const analyticalGroundY = world.terrain.getHeightAt(creature.x, creature.z);
     const groundY = world.terrain.getRenderedSurfaceHeightAt(creature.x, creature.z);
     const bridgeY = world.terrain.getBridgeDeckYForCreature(
@@ -3744,14 +3751,10 @@ export class CreatureAI {
       creature.def,
     );
     if (creature.def.strictlyAquatic) {
-      const waterDepth = Math.max(0.28, world.terrain.waterLevel - analyticalGroundY);
+      const waterDepth = Math.max(0.28, waterLevel - analyticalGroundY);
       const targetSubmersion = Math.min(0.38, Math.max(0.24, waterDepth * 0.52));
       const bob = Math.sin(creature.animPhase * 0.7) * 0.03;
-      creature.y = Math.max(analyticalGroundY + 0.1, world.terrain.waterLevel - targetSubmersion + bob);
-      return;
-    }
-    if (creature.def.aquatic && analyticalGroundY < world.terrain.waterLevel - 0.02 && bridgeY === null) {
-      creature.y = Math.max(analyticalGroundY, world.terrain.waterLevel - 0.44);
+      creature.y = Math.max(analyticalGroundY + 0.1, waterLevel - targetSubmersion + bob);
       return;
     }
     // Elevate grounded creatures smoothly onto raised settlement hearth plaza terraces (especially mountain_stone)
@@ -3779,21 +3782,6 @@ export class CreatureAI {
         }
       }
     }
-    const isRegionalFestivalTraveler =
-      creature.activity === 'celebrating' &&
-      !creature.isDancingAtCelebration &&
-      creature.celebrationHostSettlementId !== null &&
-      creature.celebrationHostSettlementId !== creature.settlementId;
-    const isWarTraveler =
-      creature.activeWarId !== null &&
-      (creature.activity === 'marching' || creature.activity === 'fighting');
-    const waterFloor =
-      creature.def.amphibious ||
-      creature.activity === 'emigrating' ||
-      isRegionalFestivalTraveler ||
-      isWarTraveler
-        ? world.terrain.waterLevel - 0.06
-        : world.terrain.waterLevel;
     world.obstacles.sampleStairElevationForCreature(
       creature.x,
       creature.z,
@@ -3803,14 +3791,21 @@ export class CreatureAI {
       creature.flightAltitude,
       world.terrain,
     );
-    let baseElevation = Math.max(
+    const solidFloorY = Math.max(
       groundY,
       plazaFloorY,
       bridgeY ?? -Infinity,
       world.obstacles.stairSurfaceY,
-      waterFloor,
     );
+    const floatDraft = getCreatureFloatDraft(creature);
+    const submergedElevation =
+      solidFloorY < waterLevel - 0.02
+        ? Math.max(solidFloorY, waterLevel - floatDraft)
+        : solidFloorY;
     if (creature.def.aerial) {
+      const airBlend = Math.min(1, Math.max(0, creature.flightAltitude / 0.3));
+      const waterSurfaceRef = Math.max(solidFloorY, waterLevel);
+      const aerialBase = submergedElevation + (waterSurfaceRef - submergedElevation) * airBlend;
       let minAerialY = -Infinity;
       if (world.bridges.length > 0) {
         const aerialBridgeY = world.terrain.getAerialBridgeClearanceY(
@@ -3829,11 +3824,13 @@ export class CreatureAI {
         minAerialY = world.obstacles.stairAerialMinY;
       }
       if (minAerialY > -Infinity) {
-        creature.y = Math.max(baseElevation + creature.flightAltitude, minAerialY);
+        creature.y = Math.max(aerialBase + creature.flightAltitude, minAerialY);
         return;
       }
+      creature.y = aerialBase + creature.flightAltitude;
+      return;
     }
-    creature.y = baseElevation + creature.flightAltitude;
+    creature.y = submergedElevation;
   }
 
   private moveCreature(creature: Creature, world: WorldState, dt: number): void {
@@ -3953,6 +3950,7 @@ export class CreatureAI {
         activeSport.hostSettlementId !== creature.settlementId;
       const canFordWater = isEmigrating || isRegionalFestivalTraveler || isTournamentTraveler || isWarFighter;
       const terrain = world.terrain;
+      const effectiveWaterLevel = world.getEffectiveWaterLevel();
       const onBridgeDeck =
         world.terrain.getBridgeDeckYForCreature(
           creature.x,
@@ -3960,11 +3958,17 @@ export class CreatureAI {
           creature.y,
           creature.def,
         ) !== null;
+      const isInOpenWater =
+        !creature.def.aerial &&
+        !onBridgeDeck &&
+        creature.y < effectiveWaterLevel - 0.02 &&
+        terrain.getRenderedSurfaceHeightAt(creature.x, creature.z) < effectiveWaterLevel - 0.02;
       const isFordingWater =
         canFordWater &&
         !creature.def.aerial &&
         !onBridgeDeck &&
-        world.terrain.getHeightAt(creature.x, creature.z) < world.terrain.waterLevel + 0.05;
+        (isInOpenWater ||
+          world.terrain.getHeightAt(creature.x, creature.z) < effectiveWaterLevel + 0.05);
 
       // Choose natural pace (slow stroll, steady walk, or energetic run) based on activity, urgency & vitality
       const creatureSeed = creature.id.charCodeAt(creature.id.length - 1) * 0.73;
@@ -4028,6 +4032,10 @@ export class CreatureAI {
         if (creature.lifeStage === 'elder') {
           speedMult *= 0.84;
         }
+      }
+      // Non-aquatic creatures swim at a realistic slower pace when in open water
+      if (isInOpenWater && !creature.def.aquatic && !creature.def.amphibious) {
+        speedMult *= 0.72;
       }
 
       const arriveT = Math.min(1, Math.max(0, (dist - stopDist) / 1.75));
@@ -4701,7 +4709,7 @@ export class CreatureAI {
               ? 'walk'
               : 'run';
       const isAirborneBird = creature.def.aerial && creature.flightAltitude > 0.3;
-      if (isAirborneBird || creature.def.strictlyAquatic) {
+      if (isAirborneBird || creature.def.strictlyAquatic || isInOpenWater) {
         const gaitSpeed = Math.min(creature.def.baseSpeed * 1.48, actualSpeed);
         const strideScale = Math.max(0.62, Math.sqrt(creature.getSizeScale()));
         creature.animPhase += dt * ((gaitSpeed * 1.95) / strideScale);
@@ -4720,7 +4728,12 @@ export class CreatureAI {
       }
 
       if (creature.def.aerial) {
-        const targetAlt = dist > 5 ? 2.4 + Math.sin(creature.animPhase * 0.4) * 0.5 : 0.2;
+        const overWater =
+          terrain.getRenderedSurfaceHeightAt(creature.x, creature.z) < effectiveWaterLevel - 0.02;
+        let targetAlt = dist > 5 ? 2.4 + Math.sin(creature.animPhase * 0.4) * 0.5 : 0.2;
+        if (overWater) {
+          targetAlt = Math.max(targetAlt, 1.45);
+        }
         creature.flightAltitude += (targetAlt - creature.flightAltitude) * (1 - Math.exp(-3.2 * dt));
       }
 
@@ -4841,7 +4854,14 @@ export class CreatureAI {
       }
     }
 
-    if (creature.x !== startX || creature.z !== startZ || creature.def.aerial) {
+    if (
+      creature.x !== startX ||
+      creature.z !== startZ ||
+      creature.def.aerial ||
+      creature.def.strictlyAquatic ||
+      world.floodSurge > 0.005 ||
+      creature.y < world.getEffectiveWaterLevel() + 0.1
+    ) {
       this.updateCreatureElevation(creature, world);
     }
   }

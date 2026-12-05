@@ -35,6 +35,28 @@ export function resolveLifeStage(ageDays: number, lifespanDays?: number): LifeSt
   return 'elder';
 }
 
+/**
+ * Natural submerged draft (meters from the water surface down to the feet origin y = 0)
+ * when a non-fish creature swims or floats in open water, scaled to its current world size.
+ * Places the waterline across the lower chest/belly so limbs paddle beneath the surface while
+ * shoulders, neck, and head remain cleanly above water.
+ */
+export function getSpeciesFloatDraft(species: SpeciesId, sizeScale: number): number {
+  const s = Math.max(0.25, sizeScale);
+  if (species === 'duck') return 0.44 * s;
+  if (species === 'beaver' || species === 'otter') return 0.48 * s;
+  if (species === 'frog' || species === 'turtle') return 0.56 * s;
+  if (species === 'snake') return 0.58 * s;
+  return 0.52 * s;
+}
+
+/** Returns the creature's current natural swimming/floating waterline draft in meters. */
+export function getCreatureFloatDraft(
+  creature: Pick<Creature, 'species'> & { getSizeScale(): number },
+): number {
+  return getSpeciesFloatDraft(creature.species, creature.getSizeScale());
+}
+
 export interface CreaturePersonality {
   readonly friendliness: number; // 0..1
   readonly ambition: number; // 0..1

@@ -3,6 +3,7 @@ import { DEFAULT_WORLD_CONFIG } from '@core/Config';
 import { EventBus } from '@core/EventBus';
 import { generateRandomSeed } from '@core/SeededRandom';
 import type { ConstructionStage, ConversationKind, CreatureSpeechEvent } from '@core/Types';
+import { getCreatureFloatDraft } from '@simulation/creatures/Creature';
 import {
   getCreatureObstacleRadius,
   getCreaturePersonalRadius,
@@ -1689,7 +1690,7 @@ describe('Forest Procedural God Game — Headless Simulation', () => {
       expect(world.terrain.isSwimmable(fish.x, fish.z)).toBe(true);
       expect(world.terrain.isDeepSeaAt(fish.x, fish.z)).toBe(false);
       // Fish swim submerged inside the water column (below waterLevel, above the riverbed)
-      expect(fish.y).toBeLessThan(world.terrain.waterLevel - 0.14);
+      expect(fish.y).toBeLessThan(world.getEffectiveWaterLevel() - 0.14);
       expect(fish.y).toBeGreaterThan(world.terrain.getHeightAt(fish.x, fish.z));
     }
   });
@@ -4271,5 +4272,95 @@ describe('Forest Procedural God Game — Headless Simulation', () => {
       world.settlements[1].center.x = origHostX;
       world.settlements[1].center.z = origHostZ;
     }
+  });
+
+  it('submerges all non-airborne creatures to realistic buoyant floating depth in water instead of walking on the surface', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 20261215,
+      initialSettlements: 1,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 0,
+      deityDecisionIntervalSec: 999,
+      diplomacyIntervalSec: 999,
+    });
+    const home = world.settlements[0];
+    home.buildings.length = 0;
+
+    // Locate a deep open-water point far from bridges and village plazas
+    const wl = world.getEffectiveWaterLevel();
+    let waterPt: { x: number; z: number; groundH: number } | null = null;
+    for (let gx = -120; gx <= 120 && !waterPt; gx += 3) {
+      for (let gz = -120; gz <= 120 && !waterPt; gz += 3) {
+        const h = world.terrain.getHeightAt(gx, gz);
+        const rH = world.terrain.getRenderedSurfaceHeightAt(gx, gz);
+        if (
+          h < wl - 0.9 &&
+          rH < wl - 0.9 &&
+          world.terrain.getBridgeDeckY(gx, gz) === null &&
+          Math.hypot(gx - home.center.x, gz - home.center.z) > 10
+        ) {
+          waterPt = { x: gx, z: gz, groundH: Math.max(h, rH) };
+        }
+      }
+    }
+    expect(waterPt).not.toBeNull();
+
+    const testSpecies = [
+      'fox',
+      'rabbit',
+      'frog',
+      'turtle',
+      'badger',
+      'wolf',
+      'bear',
+      'cat',
+      'raccoon',
+      'mouse',
+      'snake',
+      'duck',
+      'beaver',
+      'otter',
+    ] as const;
+
+    const creatures = testSpecies.map((sp) => world.spawnCreature(home, sp, 'forager', { ageDays: 5 }));
+    for (const c of creatures) {
+      c.x = waterPt!.x;
+      c.z = waterPt!.z;
+      c.targetX = waterPt!.x;
+      c.targetZ = waterPt!.z;
+      // Even if a creature starts standing on top of the water surface, simulation settles it to floating draft
+      c.y = wl;
+      c.activity = 'resting';
+      c.sleepPhase = 'sleeping_outdoors';
+      c.energy = 35;
+      c.sleepDebt = 50;
+      c.actionTimer = 10;
+    }
+    world.step(0.1);
+
+    for (const c of creatures) {
+      const draft = getCreatureFloatDraft(c);
+      expect(c.y).toBeLessThan(wl - draft * 0.85);
+      expect(c.y).toBeGreaterThanOrEqual(waterPt!.groundH - 0.02);
+    }
+
+    // Flying birds stay aloft above water when airborne, and float (not walk on surface) if settled on water
+    const owl = world.spawnCreature(home, 'owl', 'forager', { ageDays: 5 });
+    owl.x = waterPt!.x;
+    owl.z = waterPt!.z;
+    owl.targetX = waterPt!.x + 12;
+    owl.targetZ = waterPt!.z;
+    owl.flightAltitude = 1.6;
+    owl.activity = 'foraging';
+    owl.actionTimer = 10;
+    world.step(0.1);
+    expect(owl.y).toBeGreaterThan(wl + 1.0);
+
+    // Rising floodwater also floats low-lying creatures rather than letting them stand on top of the surge
+    const floodFox = creatures[0];
+    world.floodSurge = 0.55;
+    world.step(0.1);
+    const floodWl = world.getEffectiveWaterLevel();
+    expect(floodFox.y).toBeLessThan(floodWl - getCreatureFloatDraft(floodFox) * 0.85);
   });
 });

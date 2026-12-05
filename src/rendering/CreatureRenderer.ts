@@ -6,7 +6,7 @@ import type {
   SpeciesId,
   VillageAdaptationId,
 } from '@core/Types';
-import type { Creature } from '@simulation/creatures/Creature';
+import { getCreatureFloatDraft, type Creature } from '@simulation/creatures/Creature';
 import { SPECIES_CATALOG } from '@simulation/creatures/SpeciesCatalog';
 import {
   computeStrideMetricsInto,
@@ -1830,16 +1830,25 @@ export class CreatureRenderer {
       const isSnake = c.def.locomotion === 'slither';
       const isFish = c.species === 'fish';
       const isAirborne = isBird && c.flightAltitude > 0.3;
+      const effectiveScale = c.getSizeScale();
+      const waterY = this.world.getEffectiveWaterLevel();
       const bridgeYAtRig = this.world.terrain.getBridgeDeckYForCreature(
         rig.root.position.x,
         rig.root.position.z,
         c.y,
         c.def,
       );
-      const isSwimmingInWater =
-        Boolean(c.def.aquatic) &&
+      const terrainAtRig = this.world.terrain.getHeightAt(rig.root.position.x, rig.root.position.z);
+      const floatDraft = getCreatureFloatDraft(c);
+      const waterSubmersion = waterY - rig.root.position.y;
+      const isSubmergedInWater =
+        !isAirborne &&
         bridgeYAtRig === null &&
-        this.world.terrain.getHeightAt(c.x, c.z) < this.world.terrain.waterLevel - 0.02;
+        (isFish || (terrainAtRig < waterY - 0.02 && waterSubmersion > 0.04));
+      // Enter full floating/swimming posture once water reaches roughly mid-shin depth
+      const isSwimmingInWater =
+        isSubmergedInWater && (isFish || waterSubmersion >= floatDraft * 0.35);
+      const isWadingInWater = isSubmergedInWater && !isSwimmingInWater;
 
       // Prevent Y-interpolation lag from slicing grounded creatures through convex mountain crests
       // or letting flying birds dip through bridge arches during rapid lateral flight
@@ -1924,7 +1933,6 @@ export class CreatureRenderer {
       let convEarTilt = 0;
       let convTailMode: 'none' | 'happy_wag' | 'angry_lash' | 'lively' | 'focused' = 'none';
 
-      const effectiveScale = c.getSizeScale();
       const preScaleXZ = effectiveScale / Math.sqrt(Math.max(0.5, rig.squashY));
       const strideMetrics = computeStrideMetricsInto(
         c.def.locomotion,
@@ -1980,7 +1988,50 @@ export class CreatureRenderer {
             )
           : null;
 
-      if (hopSample) {
+      if (isFish) {
+        const swimAmp = 0.32 + 0.68 * move;
+        bobY = Math.sin(phase * 1.2 + t * 0.8 + seed) * 0.042 * swimAmp;
+        tiltZ += Math.sin(phase * 1.6 + seed) * 0.075 * swimAmp;
+        tiltX = Math.sin(phase + seed) * 0.045 * swimAmp;
+        leftArmY = 0.18 + Math.sin(phase * 2.1 + t * 1.2 + seed) * 0.34 * swimAmp;
+        leftArmZ = Math.cos(phase * 2.1 + t * 1.2 + seed) * 0.14 * swimAmp;
+        rightArmY = -0.18 - Math.sin(phase * 2.1 + t * 1.2 + seed) * 0.34 * swimAmp;
+        rightArmZ = -Math.cos(phase * 2.1 + t * 1.2 + seed) * 0.14 * swimAmp;
+      } else if (isSwimmingInWater) {
+        // Buoyant swimming/floating posture for ALL non-fish species in water (never walking on top!)
+        const swimAmp = 0.28 + 0.72 * move;
+        bobY =
+          Math.sin(t * 1.75 + seed) * 0.022 * effectiveScale +
+          Math.sin(phase * 1.25 + seed) * 0.024 * effectiveScale * move;
+        if (isSnake) {
+          tiltX = 0.14 + 0.08 * move;
+          tiltZ += Math.sin(phase * 1.5 + seed) * 0.11 * swimAmp;
+          headPitch -= 0.12;
+        } else if (isDuck || isBird) {
+          // Neatly folded buoyant waterfowl/bird wings above the waterline
+          tiltX = 0.14 + 0.08 * move;
+          tiltZ += Math.sin(phase * 1.25 + seed) * 0.05 * swimAmp;
+          headPitch -= tiltX * 0.72;
+          const wingBob = Math.sin(phase * 1.25 + seed) * 0.04 * swimAmp;
+          leftArmZ = 0.56 + wingBob;
+          leftArmY = 0.24;
+          rightArmZ = -0.56 - wingBob;
+          rightArmY = -0.24;
+        } else if (c.species === 'frog') {
+          tiltX = 0.28 + 0.14 * move;
+          tiltZ += Math.sin(phase * 1.15 + seed) * 0.04 * swimAmp;
+          headPitch -= tiltX * 0.78;
+        } else if (c.species === 'turtle') {
+          tiltX = 0.16 + 0.08 * move;
+          tiltZ += Math.sin(phase * 1.2 + seed) * 0.05 * swimAmp;
+          headPitch -= tiltX * 0.7;
+        } else {
+          // Mammals dog-paddle with torso angled gently forward and head held cleanly above the waterline
+          tiltX = 0.24 + 0.12 * move;
+          tiltZ += Math.sin(phase * 1.3 + seed) * 0.065 * swimAmp;
+          headPitch -= tiltX * 0.74;
+        }
+      } else if (hopSample) {
         bobY = hopSample.bodyHopLocalY * effectiveScale * move;
         tiltX =
           (0.04 + pace * 0.12 + (hopSample.inStance ? 0.08 * hopSample.crouch : -0.05)) * move;
@@ -2005,32 +2056,11 @@ export class CreatureRenderer {
         bobY = strideBounce * (0.022 + pace * 0.052) * effectiveScale * move;
         tiltX = (0.04 + pace * 0.1 + runFactor * 0.1) * move;
         tiltZ += Math.sin(phase) * (0.042 + pace * 0.042) * move;
-      } else if (isFish) {
-        const swimAmp = 0.32 + 0.68 * move;
-        bobY = Math.sin(phase * 1.2 + t * 0.8 + seed) * 0.042 * swimAmp;
-        tiltZ += Math.sin(phase * 1.6 + seed) * 0.075 * swimAmp;
-        tiltX = Math.sin(phase + seed) * 0.045 * swimAmp;
-        leftArmY = 0.18 + Math.sin(phase * 2.1 + t * 1.2 + seed) * 0.34 * swimAmp;
-        leftArmZ = Math.cos(phase * 2.1 + t * 1.2 + seed) * 0.14 * swimAmp;
-        rightArmY = -0.18 - Math.sin(phase * 2.1 + t * 1.2 + seed) * 0.34 * swimAmp;
-        rightArmZ = -Math.cos(phase * 2.1 + t * 1.2 + seed) * 0.14 * swimAmp;
       } else if (isSnake) {
         const slitherAmp = 0.18 + 0.82 * move;
         bobY = Math.sin(phase * 1.2) * 0.024 * slitherAmp;
         tiltZ += Math.sin(phase * 1.45) * (0.09 + pace * 0.06) * slitherAmp;
         tiltX = (0.04 + pace * 0.06) * slitherAmp;
-      } else if (isSwimmingInWater) {
-        bobY = Math.sin(t * 1.7 + seed) * 0.022 + Math.sin(phase * 1.25 + seed) * 0.022 * move;
-        tiltX = 0.2 + 0.1 * move;
-        tiltZ += Math.sin(phase * 1.25 + seed) * 0.06 * (0.3 + 0.7 * move);
-        if (isDuck) {
-          // Neatly folded buoyant waterfowl wings on water
-          const wingBob = Math.sin(phase * 1.25 + seed) * 0.04 * (0.3 + 0.7 * move);
-          leftArmZ = 0.56 + wingBob;
-          leftArmY = 0.24;
-          rightArmZ = -0.56 - wingBob;
-          rightArmY = -0.24;
-        }
       } else {
         // Natural stroll -> steady walk -> athletic run body mechanics
         bobY = strideBounce * (0.022 + pace * 0.058) * effectiveScale * move;
@@ -2054,14 +2084,40 @@ export class CreatureRenderer {
       // Contralateral arm stride animation (grounded feet are solved right after posture damping below)
       if (!hasWings && !isSnake && !isFish) {
         if (isSwimmingInWater) {
-          const pL = phase;
-          const pR = phase + Math.PI;
-          leftFootX = 0.52 + Math.sin(pL * 1.25) * 0.42 * (0.35 + 0.65 * move);
-          rightFootX = 0.52 + Math.sin(pR * 1.25) * 0.42 * (0.35 + 0.65 * move);
-          leftFootY = rig.baseFootY + 0.03;
-          rightFootY = rig.baseFootY + 0.03;
-          leftArmX = -0.35 + Math.sin(pR * 1.25) * 0.32 * (0.3 + 0.7 * move);
-          rightArmX = -0.35 + Math.sin(pL * 1.25) * 0.32 * (0.3 + 0.7 * move);
+          if (c.species === 'frog') {
+            // Synchronous frog breaststroke kicks underwater
+            const kick = Math.sin(phase * 1.35) * (0.35 + 0.65 * move);
+            leftFootX = 0.62 + kick * 0.48;
+            rightFootX = 0.62 + kick * 0.48;
+            leftFootY = rig.baseFootY + 0.04;
+            rightFootY = rig.baseFootY + 0.04;
+            leftArmX = -0.25 + Math.cos(phase * 1.35) * 0.36 * (0.3 + 0.7 * move);
+            rightArmX = leftArmX;
+            leftArmZ = 0.32 + Math.max(0, -kick) * 0.28;
+            rightArmZ = -leftArmZ;
+          } else if (c.species === 'turtle') {
+            // Sweeping flipper strokes beneath the waterline
+            const pL = phase;
+            const pR = phase + Math.PI;
+            leftFootX = 0.54 + Math.sin(pL * 1.2) * 0.38 * (0.35 + 0.65 * move);
+            rightFootX = 0.54 + Math.sin(pR * 1.2) * 0.38 * (0.35 + 0.65 * move);
+            leftFootY = rig.baseFootY + 0.035;
+            rightFootY = rig.baseFootY + 0.035;
+            leftArmX = -0.22 + Math.sin(pR * 1.2) * 0.34 * (0.3 + 0.7 * move);
+            rightArmX = -0.22 + Math.sin(pL * 1.2) * 0.34 * (0.3 + 0.7 * move);
+            leftArmZ = 0.38 + Math.cos(pR * 1.2) * 0.22 * (0.3 + 0.7 * move);
+            rightArmZ = -0.38 - Math.cos(pL * 1.2) * 0.22 * (0.3 + 0.7 * move);
+          } else {
+            // Contralateral mammal dog-paddle & underwater kicking legs
+            const pL = phase;
+            const pR = phase + Math.PI;
+            leftFootX = 0.56 + Math.sin(pL * 1.3) * 0.42 * (0.35 + 0.65 * move);
+            rightFootX = 0.56 + Math.sin(pR * 1.3) * 0.42 * (0.35 + 0.65 * move);
+            leftFootY = rig.baseFootY + 0.035;
+            rightFootY = rig.baseFootY + 0.035;
+            leftArmX = -0.42 + Math.sin(pR * 1.3) * 0.38 * (0.3 + 0.7 * move);
+            rightArmX = -0.42 + Math.sin(pL * 1.3) * 0.38 * (0.3 + 0.7 * move);
+          }
         } else if (hopSample) {
           const airborneArm = hopSample.inStance ? 0 : Math.min(1, hopSample.bodyHopLocalY / 0.16);
           leftArmX = (-0.2 - airborneArm * (0.32 + pace * 0.24)) * move;
@@ -2072,8 +2128,8 @@ export class CreatureRenderer {
           leftArmX = Math.sin(phase) * armSwing - runFactor * 0.22 * move;
           rightArmX = Math.sin(phase + Math.PI) * armSwing - runFactor * 0.22 * move;
         }
-      } else if (isDuck && isSwimmingInWater) {
-        // Webbed duck feet paddle briskly behind the waterline while swimming
+      } else if (hasWings && isSwimmingInWater) {
+        // Webbed duck & floating bird feet paddle briskly beneath the waterline while swimming
         const pL = phase;
         const pR = phase + Math.PI;
         leftFootX = 0.56 + Math.sin(pL * 1.35) * 0.44 * (0.35 + 0.65 * move);
@@ -2129,7 +2185,11 @@ export class CreatureRenderer {
       rig.pioneerPack.visible = c.activity === 'emigrating';
 
       // Expressive activity overrides
-      let bodyYaw = isFish ? Math.sin(phase * 1.9 + seed) * 0.095 * (0.35 + 0.65 * move) : 0;
+      let bodyYaw = isFish
+        ? Math.sin(phase * 1.9 + seed) * 0.095 * (0.35 + 0.65 * move)
+        : isSnake && isSwimmingInWater
+          ? Math.sin(phase * 1.65 + seed) * 0.14 * (0.3 + 0.7 * move)
+          : 0;
 
       if (activeStage) {
         if (activeStage === 'clearing') {
@@ -2658,7 +2718,7 @@ export class CreatureRenderer {
           headPitch = 0.04;
         } else if (posture === 'back_float' && isSwimmingInWater) {
           // Otters drift peacefully on their backs in calm river water with paws folded on their chests
-          bobY = -0.06 + Math.sin(t * 1.3 + seed) * 0.025;
+          bobY = 0.28 * effectiveScale + Math.sin(t * 1.3 + seed) * 0.025 * effectiveScale;
           tiltX = -1.25;
           tiltZ = Math.sin(t * 0.85 + seed) * 0.08;
           squashY = 0.96 + breath * 0.022;
@@ -2670,6 +2730,29 @@ export class CreatureRenderer {
           rightArmZ = 0.22;
           leftFootX = 0.24;
           rightFootX = 0.24;
+        } else if (isSwimmingInWater) {
+          // Any non-fish creature resting in water floats calmly on the surface rather than crouching underwater
+          bobY = Math.sin(t * 1.35 + seed) * 0.025 * effectiveScale;
+          tiltX = isDuck || isBird ? 0.1 : 0.16;
+          tiltZ = Math.sin(t * 0.85 + seed) * 0.045;
+          squashY = 0.96 + breath * 0.02;
+          headPitch = -tiltX * 0.55 + 0.08;
+          headRoll = Math.sin(t * 0.7 + seed) * 0.05;
+          if (hasWings) {
+            leftArmZ = 0.56;
+            leftArmY = 0.24;
+            rightArmZ = -0.56;
+            rightArmY = -0.24;
+          } else if (!isSnake) {
+            leftArmX = -0.28 + Math.sin(t * 1.4 + seed) * 0.08;
+            rightArmX = -0.28 - Math.sin(t * 1.4 + seed) * 0.08;
+          }
+          if (rig.leftFoot && rig.rightFoot) {
+            leftFootX = 0.46 + Math.sin(t * 1.4 + seed) * 0.1;
+            rightFootX = 0.46 - Math.sin(t * 1.4 + seed) * 0.1;
+            leftFootY = rig.baseFootY + 0.03;
+            rightFootY = rig.baseFootY + 0.03;
+          }
         } else if (posture === 'roost') {
           // Birds settle low, fold wings tightly, and tuck their head gently toward one shoulder
           bobY = -0.21 * effectiveScale;
@@ -3071,11 +3154,12 @@ export class CreatureRenderer {
       }
 
       if (rig.swimRipple) {
-        rig.swimRipple.visible = isSwimmingInWater;
-        if (isSwimmingInWater) {
+        const showRipple = isSwimmingInWater || isWadingInWater;
+        rig.swimRipple.visible = showRipple;
+        if (showRipple) {
           const pulse = (t * 0.85 + seed * 0.25) % 1;
-          rig.swimRipple.scale.setScalar(0.84 + pulse * 0.42);
-          rig.swimRipple.position.y = this.world.terrain.waterLevel - rig.root.position.y + 0.025;
+          rig.swimRipple.scale.setScalar((0.78 + pulse * 0.42) * Math.max(0.65, effectiveScale));
+          rig.swimRipple.position.y = waterY - rig.root.position.y + 0.025;
         }
       }
 
@@ -3088,9 +3172,10 @@ export class CreatureRenderer {
         }
         this.sharedSelectionGroup.visible = true;
         this.sharedSelectionGroup.rotation.y += dt * 1.8;
-        this.sharedSelectionGroup.position.y = isFish
-          ? this.world.terrain.waterLevel - rig.root.position.y + 0.06 + Math.sin(t * 4) * 0.025
-          : 0.08 + Math.sin(t * 4) * 0.03;
+        this.sharedSelectionGroup.position.y =
+          isFish || isSwimmingInWater
+            ? waterY - rig.root.position.y + 0.06 + Math.sin(t * 4) * 0.025
+            : 0.08 + Math.sin(t * 4) * 0.03;
       }
     }
     if (!selectedRigAttached && this.sharedSelectionGroup.parent) {
@@ -3991,10 +4076,11 @@ export class CreatureRenderer {
       bodyGroup.add(tailGroup);
       tail = tailGroup;
     } else if (c.species === 'badger') {
-      // Iconic bold black-and-white badger striped head!
-      const blaze = addPart(new THREE.Mesh(this.capsuleGeo(0.068, 0.26, 8, 10), mats.secondary), headGroup);
-      blaze.rotation.x = Math.PI * 0.38;
-      blaze.position.set(0, 0.08, 0.18);
+      // Iconic bold black-and-white badger striped head contoured cleanly along the skull
+      const blaze = addPart(new THREE.Mesh(this.sphereGeo(0.115, 12, 10), mats.secondary), headGroup);
+      blaze.scale.set(0.56, 1.08, 1.05);
+      blaze.rotation.x = -0.35;
+      blaze.position.set(0, 0.115, 0.165);
 
       for (const sx of [-0.145, 0.145]) {
         // Cream cheek stripe
@@ -4002,22 +4088,26 @@ export class CreatureRenderer {
         cheekStripe.scale.set(0.95, 0.8, 1.12);
         cheekStripe.position.set(sx, -0.05, 0.15);
 
-        // Bold charcoal eye-mask band
-        const mask = addPart(new THREE.Mesh(this.capsuleGeo(0.055, 0.16, 6, 8), mats.accent), headGroup);
-        mask.rotation.x = Math.PI * 0.42;
-        mask.position.set(sx * 0.72, 0.06, 0.18);
+        // Bold charcoal eye-mask band hugging the brow & cheek contour
+        const mask = addPart(new THREE.Mesh(this.sphereGeo(0.088, 12, 10), mats.accent), headGroup);
+        mask.scale.set(0.68, 1.18, 0.62);
+        mask.rotation.set(-0.22, sx > 0 ? 0.34 : -0.34, 0);
+        mask.position.set(sx * 0.76, 0.055, 0.205);
       }
 
       const snout = addPart(new THREE.Mesh(this.cylGeo(0.078, 0.125, 0.22, 12), mats.secondary), headGroup);
       snout.rotation.x = Math.PI / 2;
       snout.position.set(0, -0.04, 0.28);
+      const muzzleTip = addPart(new THREE.Mesh(this.sphereGeo(0.078, 10, 8), mats.secondary), headGroup);
+      muzzleTip.scale.set(1.02, 0.92, 0.68);
+      muzzleTip.position.set(0, -0.04, 0.385);
 
       const nose = addPart(new THREE.Mesh(this.geo.nose, this.noseBlackMat), headGroup);
       nose.scale.set(1.25, 0.9, 1.0);
-      nose.position.set(0, -0.02, 0.39);
+      nose.position.set(0, -0.02, 0.425);
 
-      buildCuteEye(-0.115, 0.045, 0.24, 0.96);
-      buildCuteEye(0.115, 0.045, 0.24, 0.96);
+      buildCuteEye(-0.115, 0.045, 0.252, 0.96);
+      buildCuteEye(0.115, 0.045, 0.252, 0.96);
 
       // Rounded dark ears with crisp white rims
       for (const side of [-1, 1] as const) {
@@ -4173,9 +4263,13 @@ export class CreatureRenderer {
       const snout = addPart(new THREE.Mesh(this.cylGeo(0.082, 0.135, 0.3, 14), mats.primary), headGroup);
       snout.rotation.x = Math.PI / 2;
       snout.position.set(0, -0.035, 0.31);
-      const bridge = addPart(new THREE.Mesh(this.capsuleGeo(0.042, 0.18, 6, 8), mats.accent), headGroup);
-      bridge.rotation.x = Math.PI / 2;
-      bridge.position.set(0, 0.025, 0.31);
+      const muzzleTip = addPart(new THREE.Mesh(this.sphereGeo(0.08, 10, 8), mats.primary), headGroup);
+      muzzleTip.scale.set(1.02, 0.92, 0.72);
+      muzzleTip.position.set(0, -0.035, 0.445);
+      const bridge = addPart(new THREE.Mesh(this.capsuleGeo(0.034, 0.17, 6, 8), mats.accent), headGroup);
+      bridge.rotation.x = Math.PI / 2 + 0.175;
+      bridge.scale.set(1.05, 1.0, 0.55);
+      bridge.position.set(0, 0.058, 0.3);
       const jaw = addPart(new THREE.Mesh(this.sphereGeo(0.118, 12, 10), mats.secondary), headGroup);
       jaw.scale.set(1.18, 0.64, 1.32);
       jaw.position.set(0, -0.095, 0.25);
@@ -4188,7 +4282,7 @@ export class CreatureRenderer {
 
       const nose = addPart(new THREE.Mesh(this.geo.nose, this.noseBlackMat), headGroup);
       nose.scale.set(1.3, 1.0, 1.05);
-      nose.position.set(0, -0.02, 0.46);
+      nose.position.set(0, -0.018, 0.475);
 
       // Piercing golden-amber wolf eyes
       buildCuteEye(-0.125, 0.06, 0.24, 1.02, this.owlIrisMat);
@@ -4235,11 +4329,12 @@ export class CreatureRenderer {
       chin.scale.set(1.1, 0.72, 0.9);
       chin.position.set(0, -0.1, 0.21);
 
-      // Three subtle chestnut forehead tabby stripes
+      // Three subtle chestnut forehead tabby stripes hugging the skull contour
       for (const sx of [-0.058, 0, 0.058]) {
-        const stripe = addPart(new THREE.Mesh(this.capsuleGeo(0.014, 0.09, 4, 6), mats.accent), headGroup);
-        stripe.rotation.x = Math.PI * 0.34;
-        stripe.position.set(sx, 0.155, 0.18 - Math.abs(sx) * 0.25);
+        const stripe = addPart(new THREE.Mesh(this.capsuleGeo(0.012, 0.08, 4, 6), mats.accent), headGroup);
+        stripe.rotation.x = -0.68;
+        stripe.rotation.y = sx === 0 ? 0 : sx > 0 ? 0.22 : -0.22;
+        stripe.position.set(sx, 0.155, 0.194 - Math.abs(sx) * 0.12);
       }
 
       const nose = addPart(new THREE.Mesh(this.geo.nose, this.nosePinkMat), headGroup);
@@ -4282,9 +4377,10 @@ export class CreatureRenderer {
       const snout = addPart(new THREE.Mesh(this.coneGeo(0.11, 0.24, 12), mats.secondary), headGroup);
       snout.rotation.x = Math.PI / 2;
       snout.position.set(0, -0.045, 0.28);
-      const noseBridge = addPart(new THREE.Mesh(this.capsuleGeo(0.026, 0.14, 5, 8), mats.accent), headGroup);
-      noseBridge.rotation.x = Math.PI * 0.44;
-      noseBridge.position.set(0, 0.035, 0.26);
+      const noseBridge = addPart(new THREE.Mesh(this.capsuleGeo(0.02, 0.11, 5, 8), mats.accent), headGroup);
+      noseBridge.rotation.x = Math.PI / 2 + 0.43;
+      noseBridge.scale.set(1.0, 1.0, 0.65);
+      noseBridge.position.set(0, 0.002, 0.275);
 
       for (const sx of [-0.125, 0.125]) {
         // Bold dark bandit eye patch
@@ -4296,8 +4392,8 @@ export class CreatureRenderer {
         cheek.scale.set(1.05, 0.75, 0.92);
         cheek.position.set(sx * 1.12, -0.065, 0.16);
         const brow = addPart(new THREE.Mesh(this.capsuleGeo(0.022, 0.09, 4, 6), mats.secondary), headGroup);
-        brow.rotation.z = sx > 0 ? -1.35 : 1.35;
-        brow.position.set(sx * 0.85, 0.125, 0.21);
+        brow.rotation.set(0, sx > 0 ? 0.28 : -0.28, sx > 0 ? -1.35 : 1.35);
+        brow.position.set(sx * 0.85, 0.125, 0.205);
       }
 
       const nose = addPart(new THREE.Mesh(this.geo.nose, this.noseBlackMat), headGroup);
@@ -5028,13 +5124,10 @@ export class CreatureRenderer {
       sportSash.visible = false;
     }
 
-    let swimRipple: THREE.Mesh | undefined;
-    if (def.aquatic) {
-      swimRipple = new THREE.Mesh(this.geo.swimRipple, this.swimRippleMat);
-      swimRipple.position.y = 0.06;
-      swimRipple.visible = false;
-      root.add(swimRipple);
-    }
+    const swimRipple = new THREE.Mesh(this.geo.swimRipple, this.swimRippleMat);
+    swimRipple.position.y = 0.06;
+    swimRipple.visible = false;
+    root.add(swimRipple);
 
     return {
       root,

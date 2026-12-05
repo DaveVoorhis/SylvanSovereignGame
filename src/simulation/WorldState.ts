@@ -17,7 +17,7 @@ import type {
   Vec3,
   WeatherType,
 } from '@core/Types';
-import { Creature, type CreatureSnapshot } from './creatures/Creature';
+import { Creature, getCreatureFloatDraft, type CreatureSnapshot } from './creatures/Creature';
 import { CreatureAI, getCreatureStandingHeight } from './creatures/CreatureAI';
 import {
   SPECIES_CATALOG,
@@ -343,14 +343,10 @@ export class WorldState {
       }
     }
 
+    const waterLevel = this.getEffectiveWaterLevel();
     const groundH = this.terrain.getHeightAt(x, z);
-    const waterDepth = Math.max(0.28, this.terrain.waterLevel - groundH);
+    const waterDepth = Math.max(0.28, waterLevel - groundH);
     const fishSubmersion = Math.min(0.38, Math.max(0.24, waterDepth * 0.52));
-    const y = def.strictlyAquatic
-      ? Math.max(groundH + 0.1, this.terrain.waterLevel - fishSubmersion)
-      : def.aquatic && groundH < this.terrain.waterLevel
-        ? Math.max(groundH, this.terrain.waterLevel - 0.44)
-        : Math.max(groundH, this.terrain.waterLevel);
     const name = options.familySurname
       ? generateOffspringName(() => this.rng.next(), options.familySurname)
       : generateCreatureName(() => this.rng.next());
@@ -363,7 +359,7 @@ export class WorldState {
       settlementId: settlement.id,
       role,
       x,
-      y,
+      y: groundH,
       z,
       animPhase: this.rng.range(0, Math.PI * 2),
       ageDays: options.ageDays ?? this.rng.range(2.4, 5.8),
@@ -380,6 +376,13 @@ export class WorldState {
         curiosity: this.rng.range(0.25, 0.95),
       },
     });
+    if (def.strictlyAquatic) {
+      creature.y = Math.max(groundH + 0.1, waterLevel - fishSubmersion);
+    } else if (groundH < waterLevel - 0.02) {
+      creature.y = Math.max(groundH, waterLevel - getCreatureFloatDraft(creature));
+    } else {
+      creature.y = groundH;
+    }
     this.creatures.push(creature);
     this.aliveCreatures.push(creature);
     this.lastTrackedCreatureLen = this.creatures.length;
@@ -733,8 +736,8 @@ export class WorldState {
         const waterLevel = this.getEffectiveWaterLevel();
         if (creature.def.strictlyAquatic) {
           creature.y = Math.min(waterLevel - 0.28, Math.max(groundY + 0.12, waterLevel - 0.45));
-        } else if (creature.def.aquatic && groundY < waterLevel - 0.02) {
-          creature.y = waterLevel - 0.08 * creature.getSizeScale();
+        } else if (groundY < waterLevel - 0.02) {
+          creature.y = Math.max(groundY, waterLevel - getCreatureFloatDraft(creature));
         } else {
           creature.y = computeDoorTransitElevation(
             creature.x,
@@ -1644,12 +1647,17 @@ export class WorldState {
       );
       const bridgeY = terrain.getBridgeDeckYForCreature(c.x, c.z, c.y, c.def);
       const surfaceY = bridgeY !== null ? Math.max(groundY, bridgeY) : groundY;
+      const waterLevel = this.getEffectiveWaterLevel();
       if (c.def.strictlyAquatic) {
-        c.y = Math.max(groundY + 0.16, terrain.waterLevel - 0.14);
-      } else if (c.def.aquatic && bridgeY === null && terrain.isSwimmable(c.x, c.z)) {
-        c.y = terrain.waterLevel - 0.04;
+        c.y = Math.max(groundY + 0.12, waterLevel - 0.28);
       } else if (c.def.aerial) {
-        c.y = Math.max(surfaceY, terrain.waterLevel) + Math.max(0, c.flightAltitude);
+        const floatY =
+          surfaceY < waterLevel - 0.02
+            ? Math.max(surfaceY, waterLevel - getCreatureFloatDraft(c))
+            : surfaceY;
+        c.y = c.flightAltitude > 0.3 ? Math.max(surfaceY, waterLevel) + c.flightAltitude : floatY;
+      } else if (surfaceY < waterLevel - 0.02) {
+        c.y = Math.max(surfaceY, waterLevel - getCreatureFloatDraft(c));
       } else {
         c.y = surfaceY;
       }

@@ -85,7 +85,7 @@ import type { PbrTextureSet, TextureLibrary } from '@rendering/ProceduralTexture
 import { SettlementRenderer, computeHouseWindowLit } from '@rendering/SettlementRenderer';
 import { TerrainRenderer } from '@rendering/TerrainRenderer';
 import { createRealisticWaterSurface } from '@rendering/WaterShader';
-import { Creature } from '@simulation/creatures/Creature';
+import { Creature, getCreatureFloatDraft } from '@simulation/creatures/Creature';
 import {
   Settlement,
   computeDryStructureGroundY,
@@ -4921,6 +4921,246 @@ describe('High-Resolution Whimsical Procedural Models', () => {
     renderer.update(0.05);
     const late = countLitHouseWindows();
     expect(late.lit).toBeLessThan(late.total);
+
+    renderer.dispose();
+    textures.dispose();
+  });
+
+  it('animates non-aquatic and amphibious creatures swimming and floating realistically in water rather than walking on the surface', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 20261216,
+      initialSettlements: 1,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 0,
+      deityDecisionIntervalSec: 999,
+      diplomacyIntervalSec: 999,
+    });
+    const home = world.settlements[0];
+    home.buildings.length = 0;
+
+    const wl = world.getEffectiveWaterLevel();
+    let waterPt: { x: number; z: number } | null = null;
+    for (let gx = -120; gx <= 120 && !waterPt; gx += 3) {
+      for (let gz = -120; gz <= 120 && !waterPt; gz += 3) {
+        if (
+          world.terrain.getHeightAt(gx, gz) < wl - 0.95 &&
+          world.terrain.getRenderedSurfaceHeightAt(gx, gz) < wl - 0.95 &&
+          world.terrain.getBridgeDeckY(gx, gz) === null &&
+          Math.hypot(gx - home.center.x, gz - home.center.z) > 10
+        ) {
+          waterPt = { x: gx, z: gz };
+        }
+      }
+    }
+    expect(waterPt).not.toBeNull();
+
+    const swimmers = (['fox', 'frog', 'turtle', 'rabbit', 'snake', 'otter'] as const).map((sp) => {
+      const c = world.spawnCreature(home, sp, 'forager', { ageDays: 5 });
+      c.x = waterPt!.x;
+      c.z = waterPt!.z;
+      c.y = wl - getCreatureFloatDraft(c);
+      c.activity = 'foraging';
+      c.moveIntensity = 0.85;
+      c.gaitEffort = 0.72;
+      c.animPhase = 0.6;
+      return c;
+    });
+
+    const scene = new THREE.Scene();
+    const textures = createStubTextureLibrary();
+    const renderer = new CreatureRenderer(scene, world, textures);
+    const rigMap = (
+      renderer as unknown as {
+        rigs: Map<
+          string,
+          {
+            root: THREE.Group;
+            bodyGroup: THREE.Group;
+            headGroup: THREE.Group;
+            leftFoot?: THREE.Object3D;
+            rightFoot?: THREE.Object3D;
+            swimRipple?: THREE.Mesh;
+          }
+        >;
+      }
+    ).rigs;
+
+    for (let f = 0; f < 30; f++) {
+      world.elapsedSeconds += 0.05;
+      renderer.update(0.05, null);
+    }
+
+    const headBox = new THREE.Box3();
+    const footBox = new THREE.Box3();
+    for (const c of swimmers) {
+      const rig = rigMap.get(c.id)!;
+      expect(rig).toBeDefined();
+      rig.root.updateMatrixWorld(true);
+      headBox.setFromObject(rig.headGroup);
+      // Head rides cleanly above the water surface so the creature floats rather than drowning
+      expect(headBox.max.y).toBeGreaterThan(wl + 0.12);
+      // Water ripple ring is visible right on the water surface for EVERY swimming species
+      expect(rig.swimRipple).toBeDefined();
+      expect(rig.swimRipple!.visible).toBe(true);
+      const rippleWorldY = rig.root.position.y + rig.swimRipple!.position.y;
+      expect(Math.abs(rippleWorldY - wl)).toBeLessThan(0.08);
+      if (rig.leftFoot && rig.rightFoot) {
+        footBox.setFromObject(rig.leftFoot);
+        // Feet paddle submerged below the water surface instead of walking on top of it
+        expect(footBox.min.y).toBeLessThan(wl - 0.12);
+        expect(rig.leftFoot.rotation.x).toBeGreaterThan(0.1);
+      }
+    }
+
+    // Resting outdoors in water floats calmly on the surface (including otter back-float) without sinking head underwater
+    for (const c of [swimmers[0], swimmers[5]]) {
+      c.activity = 'resting';
+      c.sleepPhase = 'sleeping_outdoors';
+      c.moveIntensity = 0;
+      c.gaitEffort = 0;
+      c.currentSpeed = 0;
+    }
+    for (let f = 0; f < 30; f++) {
+      world.elapsedSeconds += 0.05;
+      renderer.update(0.05, null);
+    }
+    for (const c of [swimmers[0], swimmers[5]]) {
+      const rig = rigMap.get(c.id)!;
+      rig.root.updateMatrixWorld(true);
+      headBox.setFromObject(rig.headGroup);
+      expect(headBox.max.y).toBeGreaterThan(wl + 0.06);
+    }
+
+    renderer.dispose();
+    textures.dispose();
+  });
+
+  it('sculpts anthropomorphic faces across all 25 species without protruding posts above the nose or forehead', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 20261217,
+      initialSettlements: 1,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 0,
+      deityDecisionIntervalSec: 999,
+      diplomacyIntervalSec: 999,
+    });
+    const home = world.settlements[0];
+    const allCreatures = ALL_SPECIES_IDS.map((sp) =>
+      world.spawnCreature(home, sp, 'forager', { ageDays: 5 }),
+    );
+
+    const scene = new THREE.Scene();
+    const textures = createStubTextureLibrary();
+    const renderer = new CreatureRenderer(scene, world, textures);
+    renderer.update(0.016, null);
+
+    const rigMap = (
+      renderer as unknown as {
+        rigs: Map<string, { headGroup: THREE.Group }>;
+      }
+    ).rigs;
+
+    const v = new THREE.Vector3();
+    const axisDir = new THREE.Vector3();
+    const size = new THREE.Vector3();
+
+    for (const c of allCreatures) {
+      if (c.species === 'fish') continue;
+      const rig = rigMap.get(c.id)!;
+      expect(rig).toBeDefined();
+
+      // Locate base skull sphere at head origin to establish anatomical skull bounds
+      const directMeshes = rig.headGroup.children.filter(
+        (child): child is THREE.Mesh => child instanceof THREE.Mesh && child.visible,
+      );
+      const skullMesh = directMeshes.find(
+        (m) => m.geometry instanceof THREE.SphereGeometry && m.position.length() < 0.02,
+      );
+      expect(skullMesh, `${c.species} missing base skull mesh`).toBeDefined();
+      skullMesh!.updateMatrix();
+      skullMesh!.geometry.computeBoundingBox();
+      const skullBox = skullMesh!.geometry.boundingBox!.clone().applyMatrix4(skullMesh!.matrix);
+      skullBox.getSize(size);
+      const skullRx = Math.max(0.01, size.x * 0.5);
+      const skullRy = Math.max(0.01, size.y * 0.5);
+      const skullRz = Math.max(0.01, size.z * 0.5);
+
+      const skullSurfaceZ = (x: number, y: number): number => {
+        const nx = x / skullRx;
+        const ny = y / skullRy;
+        const r2 = nx * nx + ny * ny;
+        return r2 < 1 ? skullRz * Math.sqrt(1 - r2) : 0;
+      };
+
+      const partBoxes = directMeshes.map((m) => {
+        m.updateMatrix();
+        m.geometry.computeBoundingBox();
+        return { mesh: m, box: m.geometry.boundingBox!.clone().applyMatrix4(m.matrix) };
+      });
+
+      for (const { mesh, box } of partBoxes) {
+        if (mesh === skullMesh) continue;
+        // Ignore delicate whiskers, owl spectacle rings, and biome/role wide-brimmed hats
+        box.getSize(size);
+        if (Math.min(size.x, size.y, size.z) < 0.012) continue;
+        if (mesh.geometry instanceof THREE.TorusGeometry) continue;
+        if (mesh.geometry instanceof THREE.LatheGeometry) continue;
+
+        const pos = mesh.geometry.attributes.position as THREE.BufferAttribute;
+        let maxZ = -Infinity;
+        let fwdX = 0;
+        let fwdY = 0;
+        for (let i = 0; i < pos.count; i++) {
+          v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrix);
+          if (v.z > maxZ) {
+            maxZ = v.z;
+            fwdX = v.x;
+            fwdY = v.y;
+          }
+          // No forehead/upper-face part may jut wildly forward into mid-air above the skull
+          if (v.y > 0.075 && v.z > skullBox.max.z - 0.02) {
+            const surfZ = skullSurfaceZ(v.x, v.y);
+            expect(
+              v.z - surfZ,
+              `${c.species} forehead mesh protrudes above skull at (${v.x.toFixed(3)}, ${v.y.toFixed(3)}, ${v.z.toFixed(3)})`,
+            ).toBeLessThanOrEqual(0.075);
+          }
+        }
+
+        // Capsule markings/bridges on the face must follow the skull or muzzle slope, never jutting out as floating posts
+        if (mesh.geometry instanceof THREE.CapsuleGeometry && maxZ > 0.16) {
+          if (fwdY > 0.07) {
+            const surfZ = skullSurfaceZ(fwdX, fwdY);
+            expect(
+              maxZ - surfZ,
+              `${c.species} facial capsule protrudes like a post at (${fwdX.toFixed(3)}, ${fwdY.toFixed(3)}, ${maxZ.toFixed(3)})`,
+            ).toBeLessThanOrEqual(0.05);
+          }
+          if (maxZ > skullBox.max.z + 0.01) {
+            // Nose bridges extending over a snout must slope downward/level and rest directly on a snout below
+            axisDir.set(0, 1, 0).transformDirection(mesh.matrix);
+            if (axisDir.z < 0) axisDir.negate();
+            expect(
+              axisDir.y,
+              `${c.species} snout bridge tilts upward away from muzzle`,
+            ).toBeLessThanOrEqual(0.05);
+            expect(fwdY, `${c.species} snout bridge rides too high above nose`).toBeLessThanOrEqual(
+              0.065,
+            );
+            const hasSnoutSupport = partBoxes.some(
+              (other) =>
+                other.mesh !== mesh &&
+                other.mesh !== skullMesh &&
+                other.box.max.z >= maxZ - 0.04 &&
+                other.box.max.y >= fwdY - 0.045,
+            );
+            expect(hasSnoutSupport, `${c.species} snout bridge floats without muzzle support`).toBe(
+              true,
+            );
+          }
+        }
+      }
+    }
 
     renderer.dispose();
     textures.dispose();
