@@ -1354,6 +1354,8 @@ export class SettlementManager {
         c.alive &&
         c.settlementId === settlement.id &&
         c.lifeStage === 'adult' &&
+        c.sleepPhase !== 'entering_door' &&
+        c.sleepPhase !== 'exiting_door' &&
         (c.activity === 'idle' ||
           c.activity === 'foraging' ||
           c.activity === 'gathering_timber' ||
@@ -1377,6 +1379,8 @@ export class SettlementManager {
           mate.activity === 'conversing' ||
           mate.activity === 'fleeing' ||
           mate.activity === 'trading' ||
+          mate.sleepPhase === 'entering_door' ||
+          mate.sleepPhase === 'exiting_door' ||
           adult.activeWarId !== null ||
           mate.activeWarId !== null
         ) {
@@ -1402,6 +1406,9 @@ export class SettlementManager {
             nx = settlement.center.x + Math.cos(nestAngle) * nestR;
             nz = settlement.center.z + Math.sin(nestAngle) * nestR;
           }
+          if (adult.insideBuildingId !== null || adult.sleepPhase !== 'awake') {
+            world.wakeCreatureFromShelter(adult, true, false);
+          }
           adult.activity = 'nesting';
           adult.targetCreatureId = mate.id;
           adult.targetX = nx;
@@ -1409,6 +1416,9 @@ export class SettlementManager {
           adult.actionTimer = 5.5;
           adult.thought = `Preparing a cozy nest with ${mate.name}`;
 
+          if (mate.insideBuildingId !== null || mate.sleepPhase !== 'awake') {
+            world.wakeCreatureFromShelter(mate, true, false);
+          }
           mate.activity = 'nesting';
           mate.targetCreatureId = adult.id;
           mate.targetX = nx + 0.65;
@@ -1433,6 +1443,9 @@ export class SettlementManager {
         (b, j) => j > i && b.species === a.species && !a.isCloseKinOf(b),
       );
       if (partner && world.rng.chance(0.55)) {
+        if (a.insideBuildingId !== null || a.sleepPhase !== 'awake') {
+          world.wakeCreatureFromShelter(a, true, false);
+        }
         a.activity = 'courting';
         a.targetCreatureId = partner.id;
         a.targetX = partner.x;
@@ -1440,6 +1453,9 @@ export class SettlementManager {
         a.actionTimer = 16;
         a.thought = `Courting ${partner.name}`;
 
+        if (partner.insideBuildingId !== null || partner.sleepPhase !== 'awake') {
+          world.wakeCreatureFromShelter(partner, true, false);
+        }
         partner.activity = 'courting';
         partner.targetCreatureId = a.id;
         partner.targetX = a.x;

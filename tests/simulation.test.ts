@@ -4441,4 +4441,158 @@ describe('Forest Procedural God Game — Headless Simulation', () => {
     const floodWl = world.getEffectiveWaterLevel();
     expect(floodFox.y).toBeLessThan(floodWl - getCreatureFloatDraft(floodFox) * 0.85);
   });
+
+  it('prevents creatures from stalling on stale sleep phases, doorway thresholds, sports crowds, or deep water', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 424242,
+      initialSettlements: 2,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 8,
+      deityDecisionIntervalSec: 999,
+    });
+    const [home, away] = world.settlements;
+
+    // 1. Stale sleepPhase on a non-resting activity must normalize to awake so movement isn't paralyzed
+    const courter = world.spawnCreature(home, 'fox', 'forager', { ageDays: 4 });
+    const startX = home.center.x;
+    const startZ = home.center.z;
+    let walkableDest: { x: number; z: number } | null = null;
+    for (let a = 0; a < 16; a++) {
+      const ang = (a / 16) * Math.PI * 2;
+      const tx = startX + Math.cos(ang) * 10;
+      const tz = startZ + Math.sin(ang) * 10;
+      if (world.terrain.isWalkable(tx, tz) && world.terrain.getHeightAt(tx, tz) > world.getEffectiveWaterLevel() + 0.5) {
+        walkableDest = { x: tx, z: tz };
+        break;
+      }
+    }
+    expect(walkableDest).not.toBeNull();
+    courter.x = startX;
+    courter.z = startZ;
+    courter.y = world.terrain.getRenderedSurfaceHeightAt(startX, startZ);
+    courter.activity = 'courting';
+    courter.sleepPhase = 'entering_door';
+    courter.insideBuildingId = null;
+    courter.targetX = walkableDest!.x;
+    courter.targetZ = walkableDest!.z;
+    courter.actionTimer = 10;
+    for (let i = 0; i < 20; i++) world.step(0.1);
+    expect(courter.sleepPhase).toBe('awake');
+    expect(Math.hypot(courter.x - startX, courter.z - startZ)).toBeGreaterThan(1.0);
+
+    // 2. Creature heading_home to a doorway must enter or fall back cleanly without stalling at the threshold
+    let house = home.buildings.find((b) => b.completed && BUILDING_CATALOG[b.type].door !== undefined);
+    if (!house) {
+      house = home.buildings.find((b) => BUILDING_CATALOG[b.type].door !== undefined);
+      if (house) {
+        house.progress = 100;
+        house.completed = true;
+      }
+    }
+    expect(house).toBeDefined();
+    const door = getBuildingDoorTransform(house!);
+    const sleeper = world.spawnCreature(home, 'rabbit', 'forager', { ageDays: 4 });
+    sleeper.x = door.doorX + door.normalX * 1.6;
+    sleeper.z = door.doorZ + door.normalZ * 1.6;
+    sleeper.y = world.terrain.getRenderedSurfaceHeightAt(sleeper.x, sleeper.z);
+    sleeper.activity = 'resting';
+    sleeper.sleepPhase = 'heading_home';
+    sleeper.homeBuildingId = house!.id;
+    sleeper.targetX = door.doorX + door.normalX * 0.55;
+    sleeper.targetZ = door.doorZ + door.normalZ * 0.55;
+    sleeper.energy = 15;
+    sleeper.sleepDebt = 85;
+    sleeper.actionTimer = 15;
+    for (let i = 0; i < 60; i++) {
+      world.step(0.1);
+      if (sleeper.sleepPhase !== 'heading_home') break;
+    }
+    expect(sleeper.sleepPhase).not.toBe('heading_home');
+
+    // 3. Acorn-Ball retriever returning ball through a crowded center circle must not freeze from Crowd Courtesy
+    const match = world.sports.startMatch(world, home, 'acorn_ball', away);
+    expect(match).not.toBeNull();
+    const m = match!;
+    const players = world.creatures.filter(
+      (c) => c.alive && c.activity === 'playing_sport' && c.activeSportId === m.id && c.sportTeam !== 'spectator',
+    );
+    expect(players.length).toBeGreaterThanOrEqual(2);
+    const retriever = players[0];
+    // Pack other players right around the center circle inside Crowd Courtesy distance (< 1.55m)
+    for (let i = 1; i < players.length; i++) {
+      const ang = (i / Math.max(1, players.length - 1)) * Math.PI * 2;
+      players[i].x = m.center.x + Math.cos(ang) * 0.45;
+      players[i].z = m.center.z + Math.sin(ang) * 0.45;
+      players[i].y = world.terrain.getRenderedSurfaceHeightAt(players[i].x, players[i].z);
+    }
+    retriever.x = m.center.x + 1.45;
+    retriever.z = m.center.z;
+    retriever.y = world.terrain.getRenderedSurfaceHeightAt(retriever.x, retriever.z);
+    m.acornBallPhase = 'returning_ball';
+    m.ballRetrieverId = retriever.id;
+    m.ballCarrierId = retriever.id;
+    m.ballX = retriever.x;
+    m.ballZ = retriever.z;
+    m.ballY = retriever.y + 0.4;
+
+    let resumedLive = false;
+    for (let i = 0; i < 100; i++) {
+      world.step(0.05);
+      const cur = world.sports.getMatchById(m.id) ?? m;
+      if (cur.acornBallPhase === 'live') {
+        resumedLive = true;
+        break;
+      }
+    }
+    expect(resumedLive).toBe(true);
+
+    // 4. Land creature stranded in deep water must wade/swim toward walkable shore instead of locking in place
+    const wl = world.getEffectiveWaterLevel();
+    let strandedWater: { x: number; z: number } | null = null;
+    let nearbyShore: { x: number; z: number } | null = null;
+    outer: for (let gx = -160; gx <= 160; gx += 4) {
+      for (let gz = -160; gz <= 160; gz += 4) {
+        const h = world.terrain.getHeightAt(gx, gz);
+        if (h < wl - 0.85 && !world.terrain.isWalkable(gx, gz)) {
+          for (let d = 4; d <= 18; d += 2) {
+            for (let a = 0; a < 8; a++) {
+              const ang = (a / 8) * Math.PI * 2;
+              const sx = gx + Math.cos(ang) * d;
+              const sz = gz + Math.sin(ang) * d;
+              if (world.terrain.isWalkable(sx, sz) && world.terrain.getHeightAt(sx, sz) > wl + 0.4) {
+                strandedWater = { x: gx, z: gz };
+                nearbyShore = { x: sx, z: sz };
+                break outer;
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(strandedWater).not.toBeNull();
+    expect(nearbyShore).not.toBeNull();
+    const swimmer = world.spawnCreature(home, 'fox', 'forager', { ageDays: 4 });
+    swimmer.x = strandedWater!.x;
+    swimmer.z = strandedWater!.z;
+    swimmer.y = wl - getCreatureFloatDraft(swimmer);
+    swimmer.activity = 'foraging';
+    swimmer.sleepPhase = 'awake';
+    swimmer.targetX = nearbyShore!.x;
+    swimmer.targetZ = nearbyShore!.z;
+    swimmer.actionTimer = 15;
+    const startDistToShore = Math.hypot(swimmer.x - nearbyShore!.x, swimmer.z - nearbyShore!.z);
+    let reachedWalkableLand = false;
+    let minDistToShore = startDistToShore;
+    for (let i = 0; i < 80; i++) {
+      world.step(0.1);
+      const dShore = Math.hypot(swimmer.x - nearbyShore!.x, swimmer.z - nearbyShore!.z);
+      if (dShore < minDistToShore) minDistToShore = dShore;
+      if (world.terrain.isWalkable(swimmer.x, swimmer.z)) {
+        reachedWalkableLand = true;
+      }
+    }
+    const movedFromWater = Math.hypot(swimmer.x - strandedWater!.x, swimmer.z - strandedWater!.z);
+    expect(movedFromWater).toBeGreaterThan(2.0);
+    expect(reachedWalkableLand || minDistToShore < startDistToShore - 1.5).toBe(true);
+  });
 });

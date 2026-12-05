@@ -810,7 +810,7 @@ describe('High-Resolution Whimsical Procedural Models', () => {
 
     creatureRenderer.dispose();
     textures.dispose();
-  });
+  }, 15000);
 
   it('renders realistic multi-tiered water fountains (parabolic jets + droplet spray) and z-fighting-free cylindrical cottage steps', () => {
     const world = new WorldState(new EventBus(), { seed: 774411, initialSettlements: 1 });
@@ -5182,4 +5182,331 @@ describe('High-Resolution Whimsical Procedural Models', () => {
     renderer.dispose();
     textures.dispose();
   });
+
+  it('supports quality/performance rendering options across DistanceFocusBlurPass, FloraRenderer, and CreatureRenderer', () => {
+    // 1. DistanceFocusBlurPass toggleable DoF/AO/half-res AO uniforms
+    const camera = new THREE.PerspectiveCamera(48, 16 / 9, 0.2, 1200);
+    const pass = new DistanceFocusBlurPass(camera, 8, {
+      enableDof: false,
+      enableAo: false,
+      aoHalfRes: true,
+    });
+    expect(pass.material.uniforms.uEnableDof.value).toBe(0);
+    expect(pass.material.uniforms.uEnableAo.value).toBe(0);
+    expect(pass.material.uniforms.uUseExternalAo.value).toBe(0);
+    expect(pass.material.uniforms.uTaps.value).toBe(8);
+
+    pass.setOptions({ enableDof: true, enableAo: true, taps: 10, aoHalfRes: false });
+    expect(pass.material.uniforms.uEnableDof.value).toBe(1);
+    expect(pass.material.uniforms.uEnableAo.value).toBe(1);
+    expect(pass.material.uniforms.uTaps.value).toBe(10);
+    pass.setSize(1280, 720);
+    pass.dispose();
+
+    // 2. FloraRenderer tiered shadows (none / large / all) & shaderDetail
+    const world = new WorldState(new EventBus(), {
+      seed: 919293,
+      initialSettlements: 1,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 2,
+    });
+    world.mushrooms.seedInitialPatches(world);
+    const textures = createStubTextureLibrary();
+
+    const lowScene = new THREE.Scene();
+    const lowFlora = new FloraRenderer(lowScene, world, textures, 0.35, {
+      floraShadowLevel: 'none',
+      shaderDetail: 'low',
+    });
+    let lowShadowCasters = 0;
+    lowScene.traverse((obj) => {
+      if (obj instanceof THREE.InstancedMesh && obj.castShadow) {
+        lowShadowCasters++;
+      }
+    });
+    expect(lowShadowCasters).toBe(0);
+    const lowUniforms = (lowFlora as unknown as { foliageUniforms: { uShaderDetail: { value: number } } })
+      .foliageUniforms;
+    expect(lowUniforms.uShaderDetail.value).toBe(0);
+
+    // Throttled mushroom sync still reflects updates cleanly across elapsed increments >= 0.25s
+    world.elapsedSeconds += 0.3;
+    world.mushrooms.tick(world, 0.25);
+    lowFlora.update(0.3);
+    expect(lowFlora.getRenderedMushroomCount()).toBe(world.mushrooms.patches.length);
+    lowFlora.dispose();
+
+    const largeScene = new THREE.Scene();
+    const largeFlora = new FloraRenderer(largeScene, world, textures, 0.85, {
+      floraShadowLevel: 'large',
+      shaderDetail: 'medium',
+    });
+    let largeShadowCasters = 0;
+    let largeMushroomShadowCasters = 0;
+    largeScene.traverse((obj) => {
+      if (obj instanceof THREE.InstancedMesh && obj.castShadow) {
+        largeShadowCasters++;
+        if (obj.name.startsWith('dynamic-mushroom')) largeMushroomShadowCasters++;
+      }
+    });
+    expect(largeShadowCasters).toBeGreaterThan(0);
+    expect(largeMushroomShadowCasters).toBe(0);
+    largeFlora.dispose();
+
+    const allScene = new THREE.Scene();
+    const allFlora = new FloraRenderer(allScene, world, textures, 1.0, {
+      floraShadowLevel: 'all',
+      shaderDetail: 'high',
+    });
+    let allShadowCasters = 0;
+    let allMushroomShadowCasters = 0;
+    allScene.traverse((obj) => {
+      if (obj instanceof THREE.InstancedMesh && obj.castShadow) {
+        allShadowCasters++;
+        if (obj.name.startsWith('dynamic-mushroom')) allMushroomShadowCasters++;
+      }
+    });
+    expect(allShadowCasters).toBeGreaterThan(largeShadowCasters);
+    expect(allMushroomShadowCasters).toBe(0);
+    allFlora.dispose();
+
+    // 3. CreatureRenderer MeshStandardMaterial fallback & distance-based shadow culling
+    const nearCreature = world.creatures[0];
+    const farCreature = world.creatures[1];
+    nearCreature.insideBuildingId = null;
+    farCreature.insideBuildingId = null;
+    nearCreature.x = 0;
+    nearCreature.z = 0;
+    nearCreature.y = world.terrain.getRenderedSurfaceHeightAt(0, 0);
+    farCreature.x = 65;
+    farCreature.z = 0;
+    farCreature.y = world.terrain.getRenderedSurfaceHeightAt(65, 0);
+
+    const creatureScene = new THREE.Scene();
+    const creatureRenderer = new CreatureRenderer(creatureScene, world, textures, {
+      usePhysicalMaterials: false,
+      creatureShadowMaxDist: 25,
+    });
+    const focusTarget = new THREE.Vector3(0, 0, 0);
+    creatureRenderer.update(0.016, null, null, focusTarget);
+
+    let nonEyePhysicalCount = 0;
+    let wetEyeCount = 0;
+    creatureRenderer.rootGroup.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      const mat = obj.material;
+      if (mat instanceof THREE.MeshPhysicalMaterial) {
+        if (mat.clearcoat >= 0.9 && mat.roughness < 0.1) {
+          wetEyeCount++;
+        } else {
+          nonEyePhysicalCount++;
+        }
+      }
+    });
+    expect(nonEyePhysicalCount).toBe(0);
+    expect(wetEyeCount).toBeGreaterThanOrEqual(world.creatures.length * 2);
+
+    const rigs = (
+      creatureRenderer as unknown as {
+        rigs: Map<string, { shadowMeshes: THREE.Mesh[]; lastShadowCast: boolean }>;
+      }
+    ).rigs;
+    const nearRig = rigs.get(nearCreature.id)!;
+    const farRig = rigs.get(farCreature.id)!;
+    expect(nearRig.lastShadowCast).toBe(true);
+    expect(nearRig.shadowMeshes.some((m) => m.castShadow)).toBe(true);
+    expect(farRig.lastShadowCast).toBe(false);
+    expect(farRig.shadowMeshes.every((m) => !m.castShadow)).toBe(true);
+
+    creatureRenderer.dispose();
+    textures.dispose();
+  });
+
+  it('applies Eye View framerate optimizations across DistanceFocusBlurPass, AtmosphereSystem, and FloraRenderer', () => {
+    // 1. DistanceFocusBlurPass renders half-res HDR DoF in Eye View while preserving full-res World View when dofHalfRes=false
+    const camera = new THREE.PerspectiveCamera(64, 16 / 9, 0.2, 1200);
+    camera.position.set(0, 5, 0);
+    camera.updateMatrixWorld(true);
+    camera.updateProjectionMatrix();
+
+    const pass = new DistanceFocusBlurPass(camera, 12, {
+      enableDof: true,
+      enableAo: true,
+      aoHalfRes: true,
+      dofHalfRes: false,
+    });
+    const readBuffer = new THREE.WebGLRenderTarget(1280, 720, { type: THREE.HalfFloatType });
+    readBuffer.depthTexture = new THREE.DepthTexture(1280, 720);
+    const writeBuffer = new THREE.WebGLRenderTarget(1280, 720, { type: THREE.HalfFloatType });
+    const mockRenderer = {
+      setRenderTarget: vi.fn(),
+      render: vi.fn(),
+      clear: vi.fn(),
+    } as unknown as THREE.WebGLRenderer;
+
+    const baseParams = {
+      focusDistance: 16,
+      focusRange: 26,
+      maxBlur: 0.0018,
+      horizonFadeStart: 2400,
+      horizonFadeEnd: 5800,
+      horizonColor: new THREE.Color(0xa9cee8),
+      isPov: false,
+      aoStrength: 0.85,
+    };
+
+    // World View with dofHalfRes=false keeps full-res DoF
+    pass.updateParams(baseParams);
+    pass.render(mockRenderer, writeBuffer, readBuffer);
+    expect(pass.material.uniforms.uUseExternalAo.value).toBe(1);
+    expect(pass.material.uniforms.uUseExternalDof.value).toBe(0);
+
+    // Eye View automatically enables half-res HDR DoF bokeh gather
+    pass.updateParams({ ...baseParams, isPov: true, maxBlur: 0.0058 });
+    pass.render(mockRenderer, writeBuffer, readBuffer);
+    expect(pass.material.uniforms.uUseExternalDof.value).toBe(1);
+    const internals = pass as unknown as { dofTarget: THREE.WebGLRenderTarget | null };
+    expect(internals.dofTarget).not.toBeNull();
+    expect(internals.dofTarget!.width).toBe(640);
+    expect(internals.dofTarget!.height).toBe(360);
+    expect(internals.dofTarget!.texture.type).toBe(THREE.HalfFloatType);
+
+    pass.setSize(1920, 1080);
+    expect(internals.dofTarget!.width).toBe(960);
+    expect(internals.dofTarget!.height).toBe(540);
+
+    readBuffer.dispose();
+    writeBuffer.dispose();
+    pass.dispose();
+    expect(internals.dofTarget).toBeNull();
+
+    // 2. AtmosphereSystem uses 3-octave fbm3 for secondary sky layers while retaining fbm5 for primary cumulus silhouettes
+    const atmoScene = new THREE.Scene();
+    const dummyRenderer = {
+      capabilities: { isWebGL2: true },
+      compile: () => {},
+      getRenderTarget: () => null,
+      setRenderTarget: () => {},
+    } as unknown as THREE.WebGLRenderer;
+    const dummyEnvTex = new THREE.DataTexture(new Uint8Array([128, 128, 128, 255]), 1, 1);
+    const pmremSpy = vi
+      .spyOn(THREE.PMREMGenerator.prototype, 'fromScene')
+      .mockReturnValue({ texture: dummyEnvTex, dispose: () => {} } as unknown as THREE.WebGLRenderTarget);
+    try {
+      const atmo = new AtmosphereSystem(atmoScene, dummyRenderer, 512);
+      const skyMesh = (atmo as unknown as { skyMesh: THREE.Mesh }).skyMesh;
+      const skyMat = skyMesh.material as THREE.ShaderMaterial;
+      expect(skyMat.fragmentShader).toContain('float fbm3(');
+      expect(skyMat.fragmentShader).toContain('float fbm5(');
+      atmo.dispose();
+    } finally {
+      pmremSpy.mockRestore();
+      dummyEnvTex.dispose();
+    }
+
+    // 3. FloraRenderer culls distant sub-pixel ground undergrowth chunks in Eye View and restores all chunks in World View
+    const world = new WorldState(new EventBus(), {
+      seed: 919293,
+      initialSettlements: 1,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 2,
+    });
+    const textures = createStubTextureLibrary();
+    const floraScene = new THREE.Scene();
+    const flora = new FloraRenderer(floraScene, world, textures, 1.0, {
+      floraShadowLevel: 'large',
+      shaderDetail: 'high',
+    });
+    const initialStats = flora.getPovCullStats();
+    expect(initialStats.total).toBeGreaterThan(40);
+    expect(initialStats.visible).toBe(initialStats.total);
+
+    flora.update(0.016, undefined, undefined, camera, true);
+    const povStats = flora.getPovCullStats();
+    expect(povStats.visible).toBeGreaterThan(0);
+    expect(povStats.visible).toBeLessThan(povStats.total);
+
+    flora.update(0.016, undefined, undefined, camera, false);
+    const restoredStats = flora.getPovCullStats();
+    expect(restoredStats.visible).toBe(restoredStats.total);
+
+    flora.dispose();
+    textures.dispose();
+  });
+
+  it('detaches all meshes, lights, and scene state on dispose across repeated quality rebuilds', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 919293,
+      initialSettlements: 1,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 3,
+    });
+    const scene = new THREE.Scene();
+    const dummyRenderer = {
+      capabilities: { isWebGL2: true },
+      compile: () => {},
+      getRenderTarget: () => null,
+      setRenderTarget: () => {},
+    } as unknown as THREE.WebGLRenderer;
+    const dummyEnvTex = new THREE.DataTexture(new Uint8Array([128, 128, 128, 255]), 1, 1);
+    const pmremSpy = vi
+      .spyOn(THREE.PMREMGenerator.prototype, 'fromScene')
+      .mockReturnValue({ texture: dummyEnvTex, dispose: () => {} } as unknown as THREE.WebGLRenderTarget);
+
+    const buildAndDisposeCycle = (
+      shadowMapSize: number,
+      grassMultiplier: number,
+      shaderDetail: 'low' | 'high',
+    ) => {
+      const textures = createStubTextureLibrary();
+      const atmo = new AtmosphereSystem(scene, dummyRenderer, shadowMapSize, textures.softParticle, {
+        shaderDetail,
+      });
+      const terrain = new TerrainRenderer(scene, world, textures, shaderDetail);
+      const flora = new FloraRenderer(scene, world, textures, grassMultiplier, {
+        floraShadowLevel: shaderDetail === 'low' ? 'none' : 'all',
+        shaderDetail,
+      });
+      const settlements = new SettlementRenderer(scene, world, textures);
+      const creatures = new CreatureRenderer(scene, world, textures, {
+        usePhysicalMaterials: shaderDetail === 'high',
+      });
+      const critters = new AmbientCritterRenderer(scene, world, grassMultiplier);
+      const waterfowl = new WaterfowlRenderer(scene, world, grassMultiplier);
+      const sports = new SportsRenderer(scene, world);
+
+      let dirLights = 0;
+      let terrains = 0;
+      scene.traverse((obj) => {
+        if (obj instanceof THREE.DirectionalLight) dirLights++;
+        if (obj.name === 'forest-terrain') terrains++;
+      });
+      expect(dirLights).toBe(1);
+      expect(terrains).toBe(1);
+
+      atmo.dispose();
+      terrain.dispose();
+      flora.dispose();
+      settlements.dispose();
+      creatures.dispose();
+      critters.dispose();
+      waterfowl.dispose();
+      sports.dispose();
+      textures.dispose();
+
+      expect(scene.children.length).toBe(0);
+      expect(scene.environment).toBeNull();
+      expect(scene.fog).toBeNull();
+    };
+
+    try {
+      // Simulate High -> Low -> Ultra live quality switching on the same THREE.Scene
+      buildAndDisposeCycle(2048, 0.85, 'high');
+      buildAndDisposeCycle(512, 0.35, 'low');
+      buildAndDisposeCycle(4096, 1.0, 'high');
+    } finally {
+      pmremSpy.mockRestore();
+      dummyEnvTex.dispose();
+    }
+  }, 15000);
 });

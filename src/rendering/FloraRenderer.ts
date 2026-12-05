@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { Season } from '@core/Types';
+import type { FloraShadowLevel, ShaderDetailLevel } from '@core/Config';
 import { BUILDING_CATALOG } from '@simulation/settlements/BuildingCatalog';
 import { isPointNearBridge } from '@simulation/terrain/Bridge';
 import { evaluateMushroomVisualState } from '@simulation/terrain/MushroomSystem';
@@ -56,6 +57,11 @@ import {
 import type { PbrTextureSet, TextureLibrary } from './ProceduralTextures';
 import type { SkyLightingState } from './WaterShader';
 
+export interface FloraRendererOptions {
+  readonly floraShadowLevel?: FloraShadowLevel;
+  readonly shaderDetail?: ShaderDetailLevel;
+}
+
 interface FoliageUniforms {
   uTime: { value: number };
   uWindStrength: { value: number };
@@ -67,6 +73,7 @@ interface FoliageUniforms {
   uLeafCoverage: { value: number };
   uAutumnBrown: { value: number };
   uSpringSprout: { value: number };
+  uShaderDetail: { value: number };
 }
 
 interface ClearableRockGroup {
@@ -292,7 +299,7 @@ function enhanceBotanicalFoliageMaterial(
   windAmp: number,
   translucency: number,
 ): void {
-  mat.customProgramCacheKey = () => `forest-deciduous-foliage-v4-${windAmp.toFixed(2)}-${translucency.toFixed(2)}`;
+  mat.customProgramCacheKey = () => `forest-deciduous-foliage-v5-${windAmp.toFixed(2)}-${translucency.toFixed(2)}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = uniforms.uTime;
     shader.uniforms.uWindStrength = uniforms.uWindStrength;
@@ -304,6 +311,7 @@ function enhanceBotanicalFoliageMaterial(
     shader.uniforms.uLeafCoverage = uniforms.uLeafCoverage;
     shader.uniforms.uAutumnBrown = uniforms.uAutumnBrown;
     shader.uniforms.uSpringSprout = uniforms.uSpringSprout;
+    shader.uniforms.uShaderDetail = uniforms.uShaderDetail;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -335,6 +343,7 @@ function enhanceBotanicalFoliageMaterial(
         uniform float uDaylight;
         uniform float uCloudTime;
         uniform float uCloudCoverage;
+        uniform float uShaderDetail;
         varying vec3 vFoliageWorldPos;
         varying float vLeafAlphaCut;
         varying float vCardBrown;
@@ -384,7 +393,7 @@ function enhanceBotanicalFoliageMaterial(
           vec3 sssTint = mix(greenSss, brownSss, vCardBrown);
           float sssScale = mix(1.0, 0.55, vCardBrown);
           vec2 fCloudUv = vFoliageWorldPos.xz * 0.0046 + vec2(uCloudTime * 0.011, uCloudTime * 0.0045);
-          float fCloudN = fNoise2(fCloudUv) * 0.65 + fNoise2(fCloudUv * 2.1 + 4.3) * 0.35;
+          float fCloudN = uShaderDetail < 0.5 ? fNoise2(fCloudUv) : (fNoise2(fCloudUv) * 0.65 + fNoise2(fCloudUv * 2.1 + 4.3) * 0.35);
           float fCloudThresh = mix(0.64, 0.34, clamp(uCloudCoverage, 0.0, 1.0));
           float fCloudShadow = smoothstep(fCloudThresh, fCloudThresh + 0.22, fCloudN);
           float fSunVis = mix(1.0, 0.72, fCloudShadow * uDaylight * (1.0 - uCloudCoverage * 0.35));
@@ -542,7 +551,7 @@ function enhancePineBoughFoliageMaterial(
   windAmp: number,
   translucency: number,
 ): void {
-  mat.customProgramCacheKey = () => `forest-pine-bough-v1-${windAmp.toFixed(2)}-${translucency.toFixed(2)}`;
+  mat.customProgramCacheKey = () => `forest-pine-bough-v2-${windAmp.toFixed(2)}-${translucency.toFixed(2)}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = uniforms.uTime;
     shader.uniforms.uWindStrength = uniforms.uWindStrength;
@@ -551,6 +560,7 @@ function enhancePineBoughFoliageMaterial(
     shader.uniforms.uDaylight = uniforms.uDaylight;
     shader.uniforms.uCloudTime = uniforms.uCloudTime;
     shader.uniforms.uCloudCoverage = uniforms.uCloudCoverage;
+    shader.uniforms.uShaderDetail = uniforms.uShaderDetail;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -572,6 +582,7 @@ function enhancePineBoughFoliageMaterial(
         uniform float uDaylight;
         uniform float uCloudTime;
         uniform float uCloudCoverage;
+        uniform float uShaderDetail;
         varying vec3 vFoliageWorldPos;
 
         float fHash21(vec2 p) {
@@ -597,7 +608,7 @@ function enhancePineBoughFoliageMaterial(
           float backLit = pow(clamp(dot(fViewDir, -uSunDir), 0.0, 1.0), 3.2);
           vec3 sssTint = diffuseColor.rgb * vec3(1.10, 1.16, 0.74);
           vec2 fCloudUv = vFoliageWorldPos.xz * 0.0046 + vec2(uCloudTime * 0.011, uCloudTime * 0.0045);
-          float fCloudN = fNoise2(fCloudUv) * 0.65 + fNoise2(fCloudUv * 2.1 + 4.3) * 0.35;
+          float fCloudN = uShaderDetail < 0.5 ? fNoise2(fCloudUv) : (fNoise2(fCloudUv) * 0.65 + fNoise2(fCloudUv * 2.1 + 4.3) * 0.35);
           float fCloudThresh = mix(0.64, 0.34, clamp(uCloudCoverage, 0.0, 1.0));
           float fCloudShadow = smoothstep(fCloudThresh, fCloudThresh + 0.22, fCloudN);
           float fSunVis = mix(1.0, 0.72, fCloudShadow * uDaylight * (1.0 - uCloudCoverage * 0.35));
@@ -725,7 +736,19 @@ export class FloraRenderer {
   private lastStructureRevision = -1;
   private lastClimateTintCode = -1;
   private lastPhenologyTintCode = -1;
+  private lastCrownsVisible: boolean | null = null;
   private lastMushroomRevision = -1;
+  private lastMushroomAgeSum = -1;
+  private lastMushroomWorldElapsed = -1;
+  private mushroomSyncAccumSec = 0;
+  private readonly povCullEntries: Array<{
+    mesh: THREE.Object3D;
+    cx: number;
+    cy: number;
+    cz: number;
+    maxDistPlusR: number;
+  }> = [];
+  private lastPovCullActive = false;
   private readonly tmpClimateTint = new THREE.Color();
   private readonly tmpPaletteA = new THREE.Color();
   private readonly tmpPaletteB = new THREE.Color();
@@ -739,7 +762,13 @@ export class FloraRenderer {
     private readonly world: WorldState,
     textures: TextureLibrary,
     grassMultiplier = 1.0,
+    options?: FloraRendererOptions,
   ) {
+    const floraShadowLevel: FloraShadowLevel = options?.floraShadowLevel ?? 'large';
+    const castLargeShadows = floraShadowLevel !== 'none';
+    const castMediumShadows = floraShadowLevel === 'all';
+    const shaderDetail: ShaderDetailLevel = options?.shaderDetail ?? 'high';
+
     this.currentPhenology = computeDeciduousPhenology(
       world.season,
       world.day,
@@ -757,6 +786,7 @@ export class FloraRenderer {
       uLeafCoverage: { value: this.currentPhenology.leafCoverage },
       uAutumnBrown: { value: this.currentPhenology.brownAmount },
       uSpringSprout: { value: this.currentPhenology.springSprout },
+      uShaderDetail: { value: shaderDetail === 'low' ? 0.0 : shaderDetail === 'medium' ? 1.0 : 2.0 },
     };
 
     // Filter out trees sitting directly inside initial settlement clearings
@@ -981,6 +1011,10 @@ export class FloraRenderer {
         for (const foliageMesh of oakResult.foliageMeshes) {
           if (foliageMesh.count > 0) finalizeInstancedBounds(foliageMesh, 1.8);
         }
+        if (!castLargeShadows) {
+          oakResult.trunksMesh.castShadow = false;
+          for (const fm of oakResult.foliageMeshes) fm.castShadow = false;
+        }
         this.proceduralOakChunks.push(oakResult);
         this.disposables.push(...oakResult.disposables);
         this.group.add(oakResult.trunksMesh, ...oakResult.foliageMeshes);
@@ -1013,6 +1047,10 @@ export class FloraRenderer {
         for (const frondMesh of pineResult.frondMeshes) {
           finalizeInstancedBounds(frondMesh, 1.8);
         }
+        if (!castLargeShadows) {
+          pineResult.trunksMesh.castShadow = false;
+          for (const fm of pineResult.frondMeshes) fm.castShadow = false;
+        }
         this.proceduralPineChunks.push(pineResult);
         this.disposables.push(...pineResult.disposables);
         this.group.add(pineResult.trunksMesh, ...pineResult.frondMeshes);
@@ -1036,6 +1074,10 @@ export class FloraRenderer {
         );
         for (const foliageMesh of birchResult.foliageMeshes) {
           if (foliageMesh.count > 0) finalizeInstancedBounds(foliageMesh, 1.8);
+        }
+        if (!castLargeShadows) {
+          birchResult.trunksMesh.castShadow = false;
+          for (const fm of birchResult.foliageMeshes) fm.castShadow = false;
         }
         this.proceduralBirchChunks.push(birchResult);
         this.disposables.push(...birchResult.disposables);
@@ -1096,7 +1138,7 @@ export class FloraRenderer {
         const rockChunks = partitionByGrid(mossyRockSpots, (m) => m.spot.x, (m) => m.spot.z, mapHalfExtent, 4);
         for (const chunk of rockChunks) {
           const rocks = new THREE.InstancedMesh(rockGeo, rockMat, chunk.length * 2);
-          rocks.castShadow = true;
+          rocks.castShadow = castLargeShadows;
           rocks.receiveShadow = true;
 
           for (let i = 0; i < chunk.length; i++) {
@@ -1153,7 +1195,7 @@ export class FloraRenderer {
         const cragChunks = partitionByGrid(indexedCrags, (c) => c.spot.x, (c) => c.spot.z, mapHalfExtent, 4);
         for (const chunk of cragChunks) {
           const crags = new THREE.InstancedMesh(cragGeo, cragMat, chunk.length * 2);
-          crags.castShadow = true;
+          crags.castShadow = castLargeShadows;
           crags.receiveShadow = true;
 
           for (let ci = 0; ci < chunk.length; ci++) {
@@ -1232,7 +1274,7 @@ export class FloraRenderer {
         const fernChunks = partitionByGrid(bucket, (b) => b.spot.x, (b) => b.spot.z, mapHalfExtent, 3);
         for (const chunk of fernChunks) {
           const fernMesh = new THREE.InstancedMesh(fernGeos[v], this.fernMat, chunk.length);
-          fernMesh.castShadow = true;
+          fernMesh.castShadow = castMediumShadows;
           fernMesh.receiveShadow = true;
           for (let i = 0; i < chunk.length; i++) {
             const { spot: f, origIdx } = chunk[i];
@@ -1246,6 +1288,7 @@ export class FloraRenderer {
           }
           finalizeInstancedBounds(fernMesh, 0.28);
           this.group.add(fernMesh);
+          this.registerPovCullMesh(fernMesh, 230);
         }
       }
     }
@@ -1281,7 +1324,7 @@ export class FloraRenderer {
         for (const chunk of bushChunks) {
           const bushMesh = new THREE.InstancedMesh(foliage, this.bushMat, chunk.length);
           const berryMesh = new THREE.InstancedMesh(berries, berryMat, chunk.length);
-          bushMesh.castShadow = true;
+          bushMesh.castShadow = castMediumShadows;
           bushMesh.receiveShadow = true;
           bushMesh.customDepthMaterial = bushDepthMat;
 
@@ -1303,6 +1346,8 @@ export class FloraRenderer {
           finalizeInstancedBounds(bushMesh, 0.28);
           finalizeInstancedBounds(berryMesh, 0.28);
           this.group.add(bushMesh, berryMesh);
+          this.registerPovCullMesh(bushMesh, 310);
+          this.registerPovCullMesh(berryMesh, 220);
         }
       }
     }
@@ -1326,9 +1371,9 @@ export class FloraRenderer {
         const capMesh = new THREE.InstancedMesh(variant.caps, capMat, perBucketCapacity);
         stemMesh.name = v === 0 ? 'dynamic-mushroom-stems' : `dynamic-mushroom-stems-${v}`;
         capMesh.name = v === 0 ? 'dynamic-mushroom-caps' : `dynamic-mushroom-caps-${v}`;
-        stemMesh.castShadow = true;
+        stemMesh.castShadow = false;
         stemMesh.receiveShadow = true;
-        capMesh.castShadow = true;
+        capMesh.castShadow = false;
         capMesh.receiveShadow = true;
         stemMesh.frustumCulled = false;
         capMesh.frustumCulled = false;
@@ -1468,6 +1513,9 @@ export class FloraRenderer {
           finalizeInstancedBounds(petalInst, 0.15);
           finalizeInstancedBounds(centerInst, 0.15);
           this.wildflowerGroup.add(stemInst, petalInst, centerInst);
+          this.registerPovCullMesh(stemInst, 175);
+          this.registerPovCullMesh(petalInst, 175);
+          this.registerPovCullMesh(centerInst, 175);
         }
       }
       this.group.add(this.wildflowerGroup);
@@ -1798,7 +1846,7 @@ export class FloraRenderer {
       for (let v = 0; v < GRASS_TUFT_VARIANT_COUNT; v++) {
         const bucket = grassBuckets[v];
         if (bucket.length === 0) continue;
-        const grassChunks = partitionByGrid(bucket, (t) => t.x, (t) => t.z, mapHalfExtent, 3);
+        const grassChunks = partitionByGrid(bucket, (t) => t.x, (t) => t.z, mapHalfExtent, 4);
         for (const chunk of grassChunks) {
           const grass = new THREE.InstancedMesh(tuftGeos[v], this.grassMat, chunk.length);
           grass.receiveShadow = true;
@@ -1814,6 +1862,7 @@ export class FloraRenderer {
           }
           finalizeInstancedBounds(grass, 0.45);
           this.group.add(grass);
+          this.registerPovCullMesh(grass, 175);
         }
       }
     }
@@ -1865,7 +1914,7 @@ export class FloraRenderer {
         const outcropChunks = partitionByGrid(world.terrain.outcrops, (o) => o.x, (o) => o.z, mapHalfExtent, 4);
         for (const chunk of outcropChunks) {
           const mesh = new THREE.InstancedMesh(outcropGeo, outcropMat, chunk.length);
-          mesh.castShadow = true;
+          mesh.castShadow = castLargeShadows;
           mesh.receiveShadow = true;
           for (let i = 0; i < chunk.length; i++) {
             const o = chunk[i];
@@ -1946,7 +1995,7 @@ export class FloraRenderer {
       const logChunks = partitionByGrid(logs, (l) => l.x, (l) => l.z, mapHalfExtent, 4);
       for (const chunk of logChunks) {
         const mesh = new THREE.InstancedMesh(logGeo, logMat, chunk.length);
-        mesh.castShadow = true;
+        mesh.castShadow = castMediumShadows;
         mesh.receiveShadow = true;
         for (let i = 0; i < chunk.length; i++) {
           const l = chunk[i];
@@ -1964,6 +2013,7 @@ export class FloraRenderer {
         }
         finalizeInstancedBounds(mesh, 0.25);
         this.group.add(mesh);
+        this.registerPovCullMesh(mesh, 250);
       }
 
       // 9c. Arid desert wadi sagebrush, saltbush, bunchgrass & agave scrub (5 procedural variants; renderer-only)
@@ -2014,7 +2064,7 @@ export class FloraRenderer {
         const scrubChunks = partitionByGrid(bucket, (s) => s.x, (s) => s.z, mapHalfExtent, 2);
         for (const chunk of scrubChunks) {
           const mesh = new THREE.InstancedMesh(scrubGeos[v], scrubMat, chunk.length);
-          mesh.castShadow = true;
+          mesh.castShadow = castMediumShadows;
           mesh.receiveShadow = true;
           for (let i = 0; i < chunk.length; i++) {
             const s = chunk[i];
@@ -2028,6 +2078,7 @@ export class FloraRenderer {
           }
           finalizeInstancedBounds(mesh, 0.2);
           this.group.add(mesh);
+          this.registerPovCullMesh(mesh, 250);
         }
       }
       dummy.quaternion.identity();
@@ -2048,6 +2099,7 @@ export class FloraRenderer {
       this.foliageUniforms,
       grassMultiplier,
       mapHalfExtent,
+      castMediumShadows,
     );
     this.groundFloraBloomGroup = groundFlora.seasonalBloomGroup;
     this.groundFloraSeasonalMats = groundFlora.seasonalMaterials;
@@ -2056,9 +2108,60 @@ export class FloraRenderer {
     this.group.add(groundFlora.group);
     this.foliageMats.push(...groundFlora.seasonalMaterials.allFoliageMats);
     this.disposables.push(...groundFlora.disposables);
+    groundFlora.group.traverse((obj) => {
+      if (obj instanceof THREE.InstancedMesh && obj.boundingSphere) {
+        this.registerPovCullMesh(obj, 185);
+      }
+    });
 
     this.syncDeciduousPhenology(0, 0.25, undefined);
     this.syncMushrooms();
+  }
+
+  private registerPovCullMesh(mesh: THREE.InstancedMesh, maxDist: number): void {
+    const sphere = mesh.boundingSphere;
+    if (!sphere) return;
+    this.povCullEntries.push({
+      mesh,
+      cx: sphere.center.x,
+      cy: sphere.center.y,
+      cz: sphere.center.z,
+      maxDistPlusR: maxDist + sphere.radius,
+    });
+  }
+
+  /** Diagnostic counts for Eye View ground-detail distance culling. */
+  getPovCullStats(): { total: number; visible: number } {
+    let visible = 0;
+    for (let i = 0; i < this.povCullEntries.length; i++) {
+      if (this.povCullEntries[i].mesh.visible) visible++;
+    }
+    return { total: this.povCullEntries.length, visible };
+  }
+
+  private updatePovDetailCulling(camera?: THREE.Camera, isPov = false): void {
+    const entries = this.povCullEntries;
+    if (entries.length === 0) return;
+    if (!isPov || !camera) {
+      if (this.lastPovCullActive) {
+        for (let i = 0; i < entries.length; i++) {
+          entries[i].mesh.visible = true;
+        }
+        this.lastPovCullActive = false;
+      }
+      return;
+    }
+    this.lastPovCullActive = true;
+    const camX = camera.position.x;
+    const camY = camera.position.y;
+    const camZ = camera.position.z;
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      const dx = e.cx - camX;
+      const dy = e.cy - camY;
+      const dz = e.cz - camZ;
+      e.mesh.visible = dx * dx + dy * dy + dz * dz <= e.maxDistPlusR * e.maxDistPlusR;
+    }
   }
 
   getPhenology(): DeciduousPhenologyState {
@@ -2221,6 +2324,7 @@ export class FloraRenderer {
       }
       finalizeInstancedBounds(mesh, 0.2);
       this.fallenLitterGroup.add(mesh);
+      this.registerPovCullMesh(mesh, 155);
     }
     this.fallenLitterGroup.name = 'deciduous-fallen-litter';
     this.fallenLitterGroup.visible = false;
@@ -2329,11 +2433,18 @@ export class FloraRenderer {
     }
   }
 
-  update(dt = 0, sky?: SkyLightingState, focusTarget?: THREE.Vector3): void {
+  update(
+    dt = 0,
+    sky?: SkyLightingState,
+    focusTarget?: THREE.Vector3,
+    camera?: THREE.Camera,
+    isPov = false,
+  ): void {
     if (this.world.structureRevision !== this.lastStructureRevision) {
       this.lastStructureRevision = this.world.structureRevision;
       this.clearTreesNearBuildings();
     }
+    this.updatePovDetailCulling(camera, isPov);
 
     // Drive organic wind flutter, backlit translucency & cloud shadow drift
     this.foliageUniforms.uTime.value += dt;
@@ -2347,8 +2458,24 @@ export class FloraRenderer {
     }
 
     this.syncDeciduousPhenology(dt, sky?.windStrength ?? 0.25, focusTarget);
-    if (dt > 0 || this.world.mushrooms.revision !== this.lastMushroomRevision) {
+    const mushroomRev = this.world.mushrooms.revision;
+    if (mushroomRev !== this.lastMushroomRevision) {
       this.syncMushrooms();
+    } else {
+      const patches = this.world.mushrooms.patches;
+      const mCount = Math.min(patches.length, this.world.mushrooms.maxPatches);
+      let ageSum = 0;
+      for (let i = 0; i < mCount; i++) ageSum += patches[i].ageDays;
+      if (ageSum !== this.lastMushroomAgeSum) {
+        if (this.world.elapsedSeconds === this.lastMushroomWorldElapsed) {
+          this.syncMushrooms();
+        } else {
+          this.mushroomSyncAccumSec += dt;
+          if (this.mushroomSyncAccumSec >= 0.25) {
+            this.syncMushrooms();
+          }
+        }
+      }
     }
 
     const t = this.world.elapsedSeconds;
@@ -2359,6 +2486,8 @@ export class FloraRenderer {
     const patches = this.world.mushrooms.patches;
     const count = Math.min(patches.length, this.world.mushrooms.maxPatches);
     this.lastMushroomRevision = this.world.mushrooms.revision;
+    this.lastMushroomWorldElapsed = this.world.elapsedSeconds;
+    this.mushroomSyncAccumSec = 0;
     const bucketCount = this.mushroomBuckets.length;
 
     if (count === 0) {
@@ -2370,8 +2499,13 @@ export class FloraRenderer {
         b.capMesh.visible = false;
       }
       this.renderedMushroomCount = 0;
+      this.lastMushroomAgeSum = 0;
       return;
     }
+
+    let ageSum = 0;
+    for (let i = 0; i < count; i++) ageSum += patches[i].ageDays;
+    this.lastMushroomAgeSum = ageSum;
 
     const dummy = this.mushroomDummy;
     const capColor = this.mushroomCapColor;
@@ -2465,8 +2599,11 @@ export class FloraRenderer {
     this.foliageUniforms.uAutumnBrown.value = phenology.brownAmount;
     this.foliageUniforms.uSpringSprout.value = phenology.springSprout;
 
-    for (let i = 0; i < this.deciduousCrownMeshes.length; i++) {
-      this.deciduousCrownMeshes[i].visible = phenology.crownsVisible;
+    if (this.lastCrownsVisible !== phenology.crownsVisible) {
+      this.lastCrownsVisible = phenology.crownsVisible;
+      for (let i = 0; i < this.deciduousCrownMeshes.length; i++) {
+        this.deciduousCrownMeshes[i].visible = phenology.crownsVisible;
+      }
     }
 
     const heat = this.world.climateHeat;
@@ -2738,6 +2875,8 @@ export class FloraRenderer {
   }
 
   dispose(): void {
+    this.group.parent?.remove(this.group);
+    this.povCullEntries.length = 0;
     this.fallingLeafSystem?.dispose();
     for (const d of this.disposables) {
       d.dispose();

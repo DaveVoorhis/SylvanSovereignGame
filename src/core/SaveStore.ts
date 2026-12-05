@@ -1,4 +1,4 @@
-import type { QualityPreset } from './Config';
+import type { FpsCap, QualityPreset } from './Config';
 import type { Season, SelectionTarget, Vec3 } from './Types';
 import type { WorldSnapshot, WorldState } from '@simulation/WorldState';
 
@@ -21,7 +21,11 @@ const STORE_NAME = 'saves';
 const META_STORE_NAME = 'saves_meta';
 
 export function isQualityPreset(value: unknown): value is QualityPreset {
-  return value === 'balanced' || value === 'high' || value === 'ultra';
+  return value === 'low' || value === 'balanced' || value === 'high' || value === 'ultra';
+}
+
+export function isFpsCap(value: unknown): value is FpsCap {
+  return value === 0 || value === 30 || value === 60;
 }
 
 export function sanitizeHudPanelPositions(value: unknown): HudPanelPositions {
@@ -54,6 +58,7 @@ export interface SaveViewState {
   readonly deityPanelOpen: boolean;
   readonly chroniclePanelOpen: boolean;
   readonly qualityPreset?: QualityPreset;
+  readonly fpsCap?: FpsCap;
   readonly panelPositions?: HudPanelPositions;
 }
 

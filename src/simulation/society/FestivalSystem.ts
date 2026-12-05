@@ -611,16 +611,30 @@ export class FestivalSystem {
   }
 
   /** Picks a festive standing/dancing spot around a settlement's plaza outside the hearth fire ring. */
-  pickCelebrationSpot(settlement: Settlement, world: WorldState): Vec2 {
+  pickCelebrationSpot(settlement: Settlement, world: WorldState, creature?: Creature): Vec2 {
     const plaza = this.resolvePlazaCenter(settlement);
     const minR = HEARTH_FIRE_KEEP_OUT_RADIUS + 0.65;
     const maxR = Math.max(minR + 1.8, Math.min(8.2, settlement.radius * 0.72));
-    const angle = world.rng.range(0, Math.PI * 2);
-    const radius = world.rng.range(minR, maxR);
-    return {
-      x: plaza.x + Math.cos(angle) * radius,
-      z: plaza.z + Math.sin(angle) * radius,
-    };
+    let fallbackX = plaza.x;
+    let fallbackZ = plaza.z;
+    const tries = creature ? 12 : 1;
+    for (let i = 0; i < tries; i++) {
+      const angle = world.rng.range(0, Math.PI * 2);
+      const radius =
+        i < 6
+          ? world.rng.range(minR, maxR)
+          : world.rng.range(maxR, Math.max(maxR + 4, settlement.radius + 9));
+      const cx = plaza.x + Math.cos(angle) * radius;
+      const cz = plaza.z + Math.sin(angle) * radius;
+      if (i === 0) {
+        fallbackX = cx;
+        fallbackZ = cz;
+      }
+      if (!creature || world.terrain.canCreatureTraverse(cx, cz, creature.def)) {
+        return { x: cx, z: cz };
+      }
+    }
+    return { x: fallbackX, z: fallbackZ };
   }
 
   /** Invites eligible creatures to attend a celebration and assigns their festive destinations. */
@@ -730,7 +744,7 @@ export class FestivalSystem {
       return;
     }
 
-    const spot = this.pickCelebrationSpot(venueSettlement, world);
+    const spot = this.pickCelebrationSpot(venueSettlement, world, creature);
     creature.targetX = spot.x;
     creature.targetZ = spot.z;
     creature.actionTimer = world.rng.range(4, 8);

@@ -45,6 +45,11 @@ interface WarGearKit {
   readonly shield?: THREE.Group;
 }
 
+export interface CreatureRendererOptions {
+  readonly usePhysicalMaterials?: boolean;
+  readonly creatureShadowMaxDist?: number;
+}
+
 interface CreatureRig {
   readonly root: THREE.Group;
   readonly bodyGroup: THREE.Group;
@@ -91,6 +96,21 @@ interface CreatureRig {
   squashY: number;
   bodyYaw: number;
   sleepBlend: number;
+  readonly shadowMeshes: THREE.Mesh[];
+  lastShadowCast: boolean;
+  lastQueryX: number;
+  lastQueryY: number;
+  lastQueryZ: number;
+  lastQueryBridgeCount: number;
+  cachedTerrainY: number;
+  cachedRenderedGroundY: number;
+  cachedBridgeY: number | null;
+  heightCacheAgeSec: number;
+  lastSlopeX: number;
+  lastSlopeZ: number;
+  cachedNormX: number;
+  cachedNormY: number;
+  cachedNormZ: number;
 }
 
 interface SparkVisual {
@@ -1285,6 +1305,9 @@ export class CreatureRenderer {
   private readonly footPoseRScratch: MutableFootPose = { rotX: 0, hipY: 0, hipZ: 0 };
 
   // Shared detail materials
+  private readonly usePhysicalMaterials: boolean;
+  private readonly creatureShadowMaxDist: number;
+  private animFrameCounter = 0;
   private readonly eyeMat: THREE.MeshPhysicalMaterial;
   private readonly eyelidRimMat: THREE.MeshStandardMaterial;
   private readonly warmIrisMat: THREE.MeshPhysicalMaterial;
@@ -1311,10 +1334,10 @@ export class CreatureRenderer {
   private readonly steelMat: THREE.MeshStandardMaterial;
   private readonly reedWeaveMat: THREE.MeshStandardMaterial;
   private readonly strawWeaveMat: THREE.MeshStandardMaterial;
-  private readonly beaverToothMat: THREE.MeshPhysicalMaterial;
-  private readonly fishFinMat: THREE.MeshPhysicalMaterial;
-  private readonly lilyPadHatMat: THREE.MeshPhysicalMaterial;
-  private readonly lotusPinkMat: THREE.MeshPhysicalMaterial;
+  private readonly beaverToothMat: THREE.MeshStandardMaterial;
+  private readonly fishFinMat: THREE.MeshStandardMaterial;
+  private readonly lilyPadHatMat: THREE.MeshStandardMaterial;
+  private readonly lotusPinkMat: THREE.MeshStandardMaterial;
   private readonly swimRippleMat: THREE.MeshBasicMaterial;
   private readonly ironMat: THREE.MeshStandardMaterial;
   private readonly crimsonMat: THREE.MeshStandardMaterial;
@@ -1326,7 +1349,10 @@ export class CreatureRenderer {
     scene: THREE.Scene,
     private readonly world: WorldState,
     private readonly textures?: TextureLibrary,
+    options?: CreatureRendererOptions,
   ) {
+    this.usePhysicalMaterials = options?.usePhysicalMaterials ?? true;
+    this.creatureShadowMaxDist = options?.creatureShadowMaxDist ?? 145;
     this.geo = createSharedGeometries();
     this.trackDisposables(...Object.values(this.geo));
 
@@ -1355,26 +1381,42 @@ export class CreatureRenderer {
       clearcoatRoughness: 0.03,
       envMapIntensity: 1.85,
     });
-    this.pinkInnerMat = new THREE.MeshPhysicalMaterial({
-      color: 0xcfa09c,
-      roughness: 0.88,
-      sheen: 0.45,
-      sheenRoughness: 0.72,
-      sheenColor: new THREE.Color(0xe6c8c4),
-    });
-    this.noseBlackMat = new THREE.MeshPhysicalMaterial({
-      color: 0x161314,
-      roughness: 0.22,
-      metalness: 0.04,
-      clearcoat: 0.65,
-      clearcoatRoughness: 0.16,
-    });
-    this.nosePinkMat = new THREE.MeshPhysicalMaterial({
-      color: 0xc97b80,
-      roughness: 0.34,
-      clearcoat: 0.52,
-      clearcoatRoughness: 0.22,
-    });
+    this.pinkInnerMat = this.usePhysicalMaterials
+      ? new THREE.MeshPhysicalMaterial({
+          color: 0xcfa09c,
+          roughness: 0.88,
+          sheen: 0.45,
+          sheenRoughness: 0.72,
+          sheenColor: new THREE.Color(0xe6c8c4),
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0xcfa09c,
+          roughness: 0.88,
+        });
+    this.noseBlackMat = this.usePhysicalMaterials
+      ? new THREE.MeshPhysicalMaterial({
+          color: 0x161314,
+          roughness: 0.22,
+          metalness: 0.04,
+          clearcoat: 0.65,
+          clearcoatRoughness: 0.16,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0x161314,
+          roughness: 0.22,
+          metalness: 0.04,
+        });
+    this.nosePinkMat = this.usePhysicalMaterials
+      ? new THREE.MeshPhysicalMaterial({
+          color: 0xc97b80,
+          roughness: 0.34,
+          clearcoat: 0.52,
+          clearcoatRoughness: 0.22,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0xc97b80,
+          roughness: 0.34,
+        });
     this.whiskerMat = new THREE.MeshStandardMaterial({
       color: 0xe6dfd3,
       roughness: 0.68,
@@ -1399,18 +1441,28 @@ export class CreatureRenderer {
       color: 0x4b7834,
       roughness: 0.78,
     });
-    this.berryRedMat = new THREE.MeshPhysicalMaterial({
-      color: 0xa82e30,
-      roughness: 0.34,
-      clearcoat: 0.38,
-      clearcoatRoughness: 0.24,
-    });
-    this.berryBlueMat = new THREE.MeshPhysicalMaterial({
-      color: 0x3a4a82,
-      roughness: 0.38,
-      clearcoat: 0.32,
-      clearcoatRoughness: 0.28,
-    });
+    this.berryRedMat = this.usePhysicalMaterials
+      ? new THREE.MeshPhysicalMaterial({
+          color: 0xa82e30,
+          roughness: 0.34,
+          clearcoat: 0.38,
+          clearcoatRoughness: 0.24,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0xa82e30,
+          roughness: 0.34,
+        });
+    this.berryBlueMat = this.usePhysicalMaterials
+      ? new THREE.MeshPhysicalMaterial({
+          color: 0x3a4a82,
+          roughness: 0.38,
+          clearcoat: 0.32,
+          clearcoatRoughness: 0.28,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0x3a4a82,
+          roughness: 0.38,
+        });
     this.crystalGlowMat = new THREE.MeshStandardMaterial({
       color: 0x8de0cf,
       emissive: 0x38b89b,
@@ -1453,30 +1505,48 @@ export class CreatureRenderer {
       clearcoatRoughness: 0.03,
       envMapIntensity: 1.85,
     });
-    this.tongueMat = new THREE.MeshPhysicalMaterial({
-      color: 0xb8363c,
-      roughness: 0.34,
-      clearcoat: 0.55,
-      clearcoatRoughness: 0.2,
-    });
-    this.pigeonIridescentMat = new THREE.MeshPhysicalMaterial({
-      color: 0x2f685a,
-      roughness: 0.34,
-      metalness: 0.16,
-      iridescence: 0.88,
-      iridescenceIOR: 1.42,
-      sheen: 0.55,
-      sheenRoughness: 0.42,
-      sheenColor: new THREE.Color(0x8c5cc4),
-    });
-    this.turtleShellRimMat = new THREE.MeshPhysicalMaterial({
-      color: 0x7d6b42,
-      roughness: 0.5,
-      clearcoat: 0.28,
-      clearcoatRoughness: 0.34,
-      bumpMap: textures?.fabricBump ?? null,
-      bumpScale: 0.02,
-    });
+    this.tongueMat = this.usePhysicalMaterials
+      ? new THREE.MeshPhysicalMaterial({
+          color: 0xb8363c,
+          roughness: 0.34,
+          clearcoat: 0.55,
+          clearcoatRoughness: 0.2,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0xb8363c,
+          roughness: 0.34,
+        });
+    this.pigeonIridescentMat = this.usePhysicalMaterials
+      ? new THREE.MeshPhysicalMaterial({
+          color: 0x2f685a,
+          roughness: 0.34,
+          metalness: 0.16,
+          iridescence: 0.88,
+          iridescenceIOR: 1.42,
+          sheen: 0.55,
+          sheenRoughness: 0.42,
+          sheenColor: new THREE.Color(0x8c5cc4),
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0x2f685a,
+          roughness: 0.34,
+          metalness: 0.16,
+        });
+    this.turtleShellRimMat = this.usePhysicalMaterials
+      ? new THREE.MeshPhysicalMaterial({
+          color: 0x7d6b42,
+          roughness: 0.5,
+          clearcoat: 0.28,
+          clearcoatRoughness: 0.34,
+          bumpMap: textures?.fabricBump ?? null,
+          bumpScale: 0.02,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0x7d6b42,
+          roughness: 0.5,
+          bumpMap: textures?.fabricBump ?? null,
+          bumpScale: 0.02,
+        });
     this.selectionMat = new THREE.MeshBasicMaterial({
       color: 0xffe57f,
       side: THREE.DoubleSide,
@@ -1488,52 +1558,89 @@ export class CreatureRenderer {
       roughness: 0.3,
       metalness: 0.82,
     });
-    this.reedWeaveMat = new THREE.MeshPhysicalMaterial({
-      color: 0x9c9264,
-      roughness: 0.92,
-      sheen: 0.25,
-      sheenRoughness: 0.82,
-      side: THREE.DoubleSide,
-      ...fabricDetail,
-    });
-    this.strawWeaveMat = new THREE.MeshPhysicalMaterial({
-      color: 0xcfb260,
-      roughness: 0.9,
-      sheen: 0.28,
-      sheenRoughness: 0.8,
-      side: THREE.DoubleSide,
-      ...fabricDetail,
-    });
-    this.beaverToothMat = new THREE.MeshPhysicalMaterial({
-      color: 0xf4ead2,
-      roughness: 0.22,
-      clearcoat: 0.45,
-      clearcoatRoughness: 0.2,
-    });
-    this.fishFinMat = new THREE.MeshPhysicalMaterial({
-      color: 0xffb36b,
-      roughness: 0.22,
-      clearcoat: 0.65,
-      clearcoatRoughness: 0.14,
-      iridescence: 0.55,
-      transparent: true,
-      opacity: 0.84,
-      side: THREE.DoubleSide,
-    });
-    this.lilyPadHatMat = new THREE.MeshPhysicalMaterial({
-      color: 0x3b9652,
-      roughness: 0.42,
-      clearcoat: 0.35,
-      clearcoatRoughness: 0.28,
-      sheen: 0.28,
-      sheenColor: new THREE.Color(0x9be29c),
-    });
-    this.lotusPinkMat = new THREE.MeshPhysicalMaterial({
-      color: 0xf68db3,
-      roughness: 0.36,
-      sheen: 0.48,
-      sheenColor: new THREE.Color(0xffd6e6),
-    });
+    this.reedWeaveMat = this.usePhysicalMaterials
+      ? new THREE.MeshPhysicalMaterial({
+          color: 0x9c9264,
+          roughness: 0.92,
+          sheen: 0.25,
+          sheenRoughness: 0.82,
+          side: THREE.DoubleSide,
+          ...fabricDetail,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0x9c9264,
+          roughness: 0.92,
+          side: THREE.DoubleSide,
+          ...fabricDetail,
+        });
+    this.strawWeaveMat = this.usePhysicalMaterials
+      ? new THREE.MeshPhysicalMaterial({
+          color: 0xcfb260,
+          roughness: 0.9,
+          sheen: 0.28,
+          sheenRoughness: 0.8,
+          side: THREE.DoubleSide,
+          ...fabricDetail,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0xcfb260,
+          roughness: 0.9,
+          side: THREE.DoubleSide,
+          ...fabricDetail,
+        });
+    this.beaverToothMat = this.usePhysicalMaterials
+      ? new THREE.MeshPhysicalMaterial({
+          color: 0xf4ead2,
+          roughness: 0.22,
+          clearcoat: 0.45,
+          clearcoatRoughness: 0.2,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0xf4ead2,
+          roughness: 0.22,
+        });
+    this.fishFinMat = this.usePhysicalMaterials
+      ? new THREE.MeshPhysicalMaterial({
+          color: 0xffb36b,
+          roughness: 0.22,
+          clearcoat: 0.65,
+          clearcoatRoughness: 0.14,
+          iridescence: 0.55,
+          transparent: true,
+          opacity: 0.84,
+          side: THREE.DoubleSide,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0xffb36b,
+          roughness: 0.22,
+          transparent: true,
+          opacity: 0.84,
+          side: THREE.DoubleSide,
+        });
+    this.lilyPadHatMat = this.usePhysicalMaterials
+      ? new THREE.MeshPhysicalMaterial({
+          color: 0x3b9652,
+          roughness: 0.42,
+          clearcoat: 0.35,
+          clearcoatRoughness: 0.28,
+          sheen: 0.28,
+          sheenColor: new THREE.Color(0x9be29c),
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0x3b9652,
+          roughness: 0.42,
+        });
+    this.lotusPinkMat = this.usePhysicalMaterials
+      ? new THREE.MeshPhysicalMaterial({
+          color: 0xf68db3,
+          roughness: 0.36,
+          sheen: 0.48,
+          sheenColor: new THREE.Color(0xffd6e6),
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0xf68db3,
+          roughness: 0.36,
+        });
     this.swimRippleMat = new THREE.MeshBasicMaterial({
       color: 0xc8f4ff,
       transparent: true,
@@ -1774,8 +1881,9 @@ export class CreatureRenderer {
     });
   }
 
-  update(dt: number, selection: SelectionTarget, povCreatureId: string | null = null): void {
+  update(dt: number, selection: SelectionTarget, povCreatureId: string | null = null, focusTarget?: THREE.Vector3): void {
     this.syncCreatures(selection);
+    this.animFrameCounter = (this.animFrameCounter + 1) & 0x7fffffff;
     const t = this.world.elapsedSeconds;
     const safeDt = Math.max(0, Math.min(dt, 0.1));
     const posLerp = 1 - Math.exp(-13 * safeDt);
@@ -1784,8 +1892,29 @@ export class CreatureRenderer {
     const poseLerp = 1 - Math.exp(-10 * safeDt);
     const limbLerp = 1 - Math.exp(-12 * safeDt);
 
+    let hasRef = false;
+    let refX = 0;
+    let refZ = 0;
+    if (focusTarget) {
+      hasRef = true;
+      refX = focusTarget.x;
+      refZ = focusTarget.z;
+    } else if (povCreatureId !== null) {
+      const povRig = this.rigs.get(povCreatureId);
+      if (povRig) {
+        hasRef = true;
+        refX = povRig.root.position.x;
+        refZ = povRig.root.position.z;
+      }
+    }
+    const maxShadowDistSq =
+      hasRef && Number.isFinite(this.creatureShadowMaxDist)
+        ? this.creatureShadowMaxDist * this.creatureShadowMaxDist
+        : Infinity;
+
     let selectedRigAttached = false;
-    for (const c of this.world.creatures) {
+    for (let rigIdx = 0; rigIdx < this.world.creatures.length; rigIdx++) {
+      const c = this.world.creatures[rigIdx];
       const rig = this.rigs.get(c.id);
       if (!rig) continue;
 
@@ -1824,6 +1953,17 @@ export class CreatureRenderer {
       rig.root.position.y += (c.y - rig.root.position.y) * effectivePosLerp;
       rig.root.position.z += (c.z - rig.root.position.z) * effectivePosLerp;
 
+      const rx = rig.root.position.x;
+      const rz = rig.root.position.z;
+      const distSq = hasRef ? (rx - refX) * (rx - refX) + (rz - refZ) * (rz - refZ) : 0;
+      const shouldCastShadow = !hasRef || distSq <= maxShadowDistSq;
+      if (shouldCastShadow !== rig.lastShadowCast) {
+        rig.lastShadowCast = shouldCastShadow;
+        for (let s = 0; s < rig.shadowMeshes.length; s++) {
+          rig.shadowMeshes[s].castShadow = shouldCastShadow;
+        }
+      }
+
       const isBird = c.def.locomotion === 'fly';
       const isDuck = c.species === 'duck';
       const hasWings = isBird || isDuck;
@@ -1832,13 +1972,37 @@ export class CreatureRenderer {
       const isAirborne = isBird && c.flightAltitude > 0.3;
       const effectiveScale = c.getSizeScale();
       const waterY = this.world.getEffectiveWaterLevel();
-      const bridgeYAtRig = this.world.terrain.getBridgeDeckYForCreature(
-        rig.root.position.x,
-        rig.root.position.z,
-        c.y,
-        c.def,
-      );
-      const terrainAtRig = this.world.terrain.getHeightAt(rig.root.position.x, rig.root.position.z);
+      const bridgeCount = this.world.bridges.length;
+      rig.heightCacheAgeSec += safeDt;
+      const movedFromHeightCache =
+        !Number.isFinite(rig.lastQueryX) ||
+        Math.abs(rx - rig.lastQueryX) > 0.04 ||
+        Math.abs(c.y - rig.lastQueryY) > 0.2 ||
+        Math.abs(rz - rig.lastQueryZ) > 0.04;
+      const needsHeightQuery =
+        movedFromHeightCache ||
+        bridgeCount !== rig.lastQueryBridgeCount ||
+        isDoorTransit ||
+        isAirborne ||
+        !wasVisible ||
+        rig.heightCacheAgeSec >= 0.45;
+      let bridgeYAtRig: number | null;
+      let terrainAtRig: number;
+      if (needsHeightQuery) {
+        bridgeYAtRig = this.world.terrain.getBridgeDeckYForCreature(rx, rz, c.y, c.def);
+        terrainAtRig = this.world.terrain.getHeightAt(rx, rz);
+        rig.lastQueryX = rx;
+        rig.lastQueryY = c.y;
+        rig.lastQueryZ = rz;
+        rig.lastQueryBridgeCount = bridgeCount;
+        rig.cachedBridgeY = bridgeYAtRig;
+        rig.cachedTerrainY = terrainAtRig;
+        rig.cachedRenderedGroundY = NaN;
+        rig.heightCacheAgeSec = 0;
+      } else {
+        bridgeYAtRig = rig.cachedBridgeY;
+        terrainAtRig = rig.cachedTerrainY;
+      }
       const floatDraft = getCreatureFloatDraft(c);
       const waterSubmersion = waterY - rig.root.position.y;
       const isSubmergedInWater =
@@ -1873,10 +2037,13 @@ export class CreatureRenderer {
           }
         }
       } else if (!isAirborne && !isFish && !isSwimmingInWater && bridgeYAtRig === null) {
-        const renderedGroundY = this.world.terrain.getRenderedSurfaceHeightAt(
-          rig.root.position.x,
-          rig.root.position.z,
-        );
+        let renderedGroundY: number;
+        if (!needsHeightQuery && Number.isFinite(rig.cachedRenderedGroundY)) {
+          renderedGroundY = rig.cachedRenderedGroundY;
+        } else {
+          renderedGroundY = this.world.terrain.getRenderedSurfaceHeightAt(rx, rz);
+          rig.cachedRenderedGroundY = renderedGroundY;
+        }
         // Only clamp when creature elevation is terrain-following (leaves synthetic flat-ground tests untouched)
         if (Math.abs(c.y - renderedGroundY) < 1.4 && rig.root.position.y < renderedGroundY) {
           rig.root.position.y = renderedGroundY;
@@ -2885,13 +3052,26 @@ export class CreatureRenderer {
         let slopeFwd = 0;
         let slopeSide = 0;
         if (bridgeYAtRig === null) {
-          const norm = this.world.terrain.getNormalAt(rig.root.position.x, rig.root.position.z);
-          if (norm.y > 0.35 && norm.y < 0.96) {
+          const isFarSlope = hasRef && distSq > 2025; // 45m
+          const moveThresh = isFarSlope ? 0.25 : 0.05;
+          const slopeMoved =
+            !Number.isFinite(rig.lastSlopeX) ||
+            Math.abs(rx - rig.lastSlopeX) > moveThresh ||
+            Math.abs(rz - rig.lastSlopeZ) > moveThresh;
+          if (slopeMoved && (!isFarSlope || (this.animFrameCounter + rigIdx) % 4 === 0 || !Number.isFinite(rig.lastSlopeX))) {
+            const norm = this.world.terrain.getNormalAt(rx, rz);
+            rig.cachedNormX = norm.x;
+            rig.cachedNormY = norm.y;
+            rig.cachedNormZ = norm.z;
+            rig.lastSlopeX = rx;
+            rig.lastSlopeZ = rz;
+          }
+          if (rig.cachedNormY > 0.35 && rig.cachedNormY < 0.96) {
             const yaw = rig.root.rotation.y;
             const sinY = Math.sin(yaw);
             const cosY = Math.cos(yaw);
-            slopeFwd = -(norm.x * sinY + norm.z * cosY) / norm.y;
-            slopeSide = -(norm.x * cosY - norm.z * sinY) / norm.y;
+            slopeFwd = -(rig.cachedNormX * sinY + rig.cachedNormZ * cosY) / rig.cachedNormY;
+            slopeSide = -(rig.cachedNormX * cosY - rig.cachedNormZ * sinY) / rig.cachedNormY;
           }
         }
         const footLateral = rig.leftFoot ? Math.abs(rig.leftFoot.position.x) * scaleXZ : 0.14 * scaleXZ;
@@ -3077,8 +3257,12 @@ export class CreatureRenderer {
         }
       }
 
+      const isSelected = selection?.kind === 'creature' && selection.id === c.id;
+      const runSecondaryAnim =
+        !hasRef || distSq <= 12100 || isSelected || c.id === povCreatureId || (this.animFrameCounter + rigIdx) % 3 === 0;
+
       // Playful lively ear twitches!
-      if (rig.leftEar && rig.rightEar) {
+      if (runSecondaryAnim && rig.leftEar && rig.rightEar) {
         const awakeEar = 1 - sleep * 0.88;
         const twitch = Math.pow(Math.max(0, Math.sin(t * 2.0 + seed * 5.3)), 10) * 0.22 * awakeEar;
         const bounce = c.def.locomotion === 'hop' ? Math.sin(phase) * 0.11 * move : 0;
@@ -3089,7 +3273,7 @@ export class CreatureRenderer {
       }
 
       // Expressive wagging / bobbing / swimming tails
-      if (rig.tail) {
+      if (runSecondaryAnim && rig.tail) {
         if (isFish) {
           const tailAmp =
             convTailMode === 'angry_lash'
@@ -3164,7 +3348,6 @@ export class CreatureRenderer {
       }
 
       // Twinkling golden fairy-ring selection halo
-      const isSelected = selection?.kind === 'creature' && selection.id === c.id;
       if (isSelected) {
         selectedRigAttached = true;
         if (this.sharedSelectionGroup.parent !== rig.root) {
@@ -3276,66 +3459,106 @@ export class CreatureRenderer {
     );
     const secondarySheen = new THREE.Color(def.secondaryColor).lerp(new THREE.Color(0xfff6e8), 0.34);
 
-    const primary = new THREE.MeshPhysicalMaterial({
-      color: def.primaryColor,
-      map: isGlossyBird || isFish ? null : furMap,
-      ...furDetailPrimary,
-      roughness: isFish ? 0.18 : isFrog ? 0.28 : isSnake ? 0.36 : isGlossyBird ? 0.32 : isAquaticMammal ? 0.54 : isTurtle ? 0.66 : isBird ? 0.74 : 0.88,
-      metalness: isFish ? 0.14 : isGlossyBird ? 0.15 : 0.0,
-      clearcoat: isFish ? 0.92 : isFrog ? 0.68 : isSnake ? 0.52 : isAquaticMammal || isDuck ? 0.34 : isTurtle ? 0.12 : 0.0,
-      clearcoatRoughness: isFish ? 0.08 : isFrog ? 0.2 : isSnake ? 0.24 : isAquaticMammal || isDuck ? 0.28 : isTurtle ? 0.45 : 0.0,
-      iridescence: isFish ? 0.92 : isDuck ? 0.78 : isMagpie ? 0.72 : isCrow ? 0.58 : 0.0,
-      iridescenceIOR: isFish ? 1.42 : 1.36,
-      sheen: isFrog ? 0.0 : isFish ? 0.22 : isSnake ? 0.14 : isTurtle ? 0.18 : isGlossyBird ? 0.38 : isAquaticMammal ? 0.72 : isBird ? 0.65 : 0.85,
-      sheenRoughness: isGlossyBird ? 0.4 : isBird ? 0.48 : 0.62,
-      sheenColor: primarySheen,
-    });
-    const secondary = new THREE.MeshPhysicalMaterial({
-      color: def.secondaryColor,
-      map: furMap,
-      ...furDetailSecondary,
-      roughness: isFrog ? 0.34 : isSnake ? 0.42 : isTurtle ? 0.58 : isBird ? 0.74 : 0.86,
-      metalness: 0.0,
-      clearcoat: isFrog ? 0.45 : isSnake ? 0.35 : isTurtle ? 0.18 : 0.0,
-      clearcoatRoughness: isFrog ? 0.26 : isSnake ? 0.3 : 0.0,
-      sheen: isFrog ? 0.0 : isSnake ? 0.1 : isTurtle ? 0.14 : isBird ? 0.6 : 0.82,
-      sheenRoughness: isBird ? 0.5 : 0.65,
-      sheenColor: secondarySheen,
-    });
-    const accent = new THREE.MeshPhysicalMaterial({
-      color: def.accentColor,
-      roughness: isTurtle ? 0.42 : isDuck ? 0.34 : isMagpie ? 0.3 : 0.68,
-      metalness: isMagpie ? 0.16 : 0.0,
-      clearcoat: isTurtle ? 0.46 : isDuck ? 0.42 : isSnake ? 0.42 : 0.0,
-      clearcoatRoughness: isTurtle ? 0.28 : 0.26,
-      iridescence: isMagpie ? 0.82 : 0.0,
-      iridescenceIOR: 1.38,
-      sheen: isTurtle ? 0.12 : isBird ? 0.25 : 0.32,
-      sheenRoughness: 0.7,
-      sheenColor: new THREE.Color(def.accentColor).lerp(new THREE.Color(isMagpie ? 0x45c4b0 : 0xe6dcc8), 0.28),
-    });
+    const primaryRoughness = isFish ? 0.18 : isFrog ? 0.28 : isSnake ? 0.36 : isGlossyBird ? 0.32 : isAquaticMammal ? 0.54 : isTurtle ? 0.66 : isBird ? 0.74 : 0.88;
+    const primaryMetalness = isFish ? 0.14 : isGlossyBird ? 0.15 : 0.0;
+    const primary = this.usePhysicalMaterials
+      ? new THREE.MeshPhysicalMaterial({
+          color: def.primaryColor,
+          map: isGlossyBird || isFish ? null : furMap,
+          ...furDetailPrimary,
+          roughness: primaryRoughness,
+          metalness: primaryMetalness,
+          clearcoat: isFish ? 0.92 : isFrog ? 0.68 : isSnake ? 0.52 : isAquaticMammal || isDuck ? 0.34 : isTurtle ? 0.12 : 0.0,
+          clearcoatRoughness: isFish ? 0.08 : isFrog ? 0.2 : isSnake ? 0.24 : isAquaticMammal || isDuck ? 0.28 : isTurtle ? 0.45 : 0.0,
+          iridescence: isFish ? 0.92 : isDuck ? 0.78 : isMagpie ? 0.72 : isCrow ? 0.58 : 0.0,
+          iridescenceIOR: isFish ? 1.42 : 1.36,
+          sheen: isFrog ? 0.0 : isFish ? 0.22 : isSnake ? 0.14 : isTurtle ? 0.18 : isGlossyBird ? 0.38 : isAquaticMammal ? 0.72 : isBird ? 0.65 : 0.85,
+          sheenRoughness: isGlossyBird ? 0.4 : isBird ? 0.48 : 0.62,
+          sheenColor: primarySheen,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: def.primaryColor,
+          map: isGlossyBird || isFish ? null : furMap,
+          ...furDetailPrimary,
+          roughness: primaryRoughness,
+          metalness: primaryMetalness,
+        });
+    const secondaryRoughness = isFrog ? 0.34 : isSnake ? 0.42 : isTurtle ? 0.58 : isBird ? 0.74 : 0.86;
+    const secondary = this.usePhysicalMaterials
+      ? new THREE.MeshPhysicalMaterial({
+          color: def.secondaryColor,
+          map: furMap,
+          ...furDetailSecondary,
+          roughness: secondaryRoughness,
+          metalness: 0.0,
+          clearcoat: isFrog ? 0.45 : isSnake ? 0.35 : isTurtle ? 0.18 : 0.0,
+          clearcoatRoughness: isFrog ? 0.26 : isSnake ? 0.3 : 0.0,
+          sheen: isFrog ? 0.0 : isSnake ? 0.1 : isTurtle ? 0.14 : isBird ? 0.6 : 0.82,
+          sheenRoughness: isBird ? 0.5 : 0.65,
+          sheenColor: secondarySheen,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: def.secondaryColor,
+          map: furMap,
+          ...furDetailSecondary,
+          roughness: secondaryRoughness,
+          metalness: 0.0,
+        });
+    const accentRoughness = isTurtle ? 0.42 : isDuck ? 0.34 : isMagpie ? 0.3 : 0.68;
+    const accentMetalness = isMagpie ? 0.16 : 0.0;
+    const accent = this.usePhysicalMaterials
+      ? new THREE.MeshPhysicalMaterial({
+          color: def.accentColor,
+          roughness: accentRoughness,
+          metalness: accentMetalness,
+          clearcoat: isTurtle ? 0.46 : isDuck ? 0.42 : isSnake ? 0.42 : 0.0,
+          clearcoatRoughness: isTurtle ? 0.28 : 0.26,
+          iridescence: isMagpie ? 0.82 : 0.0,
+          iridescenceIOR: 1.38,
+          sheen: isTurtle ? 0.12 : isBird ? 0.25 : 0.32,
+          sheenRoughness: 0.7,
+          sheenColor: new THREE.Color(def.accentColor).lerp(new THREE.Color(isMagpie ? 0x45c4b0 : 0xe6dcc8), 0.28),
+        })
+      : new THREE.MeshStandardMaterial({
+          color: def.accentColor,
+          roughness: accentRoughness,
+          metalness: accentMetalness,
+        });
 
     const cloakSheen = new THREE.Color(def.cloakColor).lerp(new THREE.Color(0xf4ead8), 0.32);
-    const cloak = new THREE.MeshPhysicalMaterial({
-      color: def.cloakColor,
-      roughness: 0.9,
-      sheen: 0.48,
-      sheenRoughness: 0.78,
-      sheenColor: cloakSheen,
-      side: THREE.DoubleSide,
-      ...fabricDetail,
-    });
+    const cloak = this.usePhysicalMaterials
+      ? new THREE.MeshPhysicalMaterial({
+          color: def.cloakColor,
+          roughness: 0.9,
+          sheen: 0.48,
+          sheenRoughness: 0.78,
+          sheenColor: cloakSheen,
+          side: THREE.DoubleSide,
+          ...fabricDetail,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: def.cloakColor,
+          roughness: 0.9,
+          side: THREE.DoubleSide,
+          ...fabricDetail,
+        });
 
     // Natural complementary woven scarf/trim harmonized with cloak
     const scarfCol = new THREE.Color(def.cloakColor).offsetHSL(0.06, -0.04, 0.09);
-    const scarf = new THREE.MeshPhysicalMaterial({
-      color: scarfCol,
-      roughness: 0.88,
-      sheen: 0.52,
-      sheenRoughness: 0.76,
-      sheenColor: scarfCol.clone().lerp(new THREE.Color(0xf7efe0), 0.32),
-      ...fabricDetail,
-    });
+    const scarf = this.usePhysicalMaterials
+      ? new THREE.MeshPhysicalMaterial({
+          color: scarfCol,
+          roughness: 0.88,
+          sheen: 0.52,
+          sheenRoughness: 0.76,
+          sheenColor: scarfCol.clone().lerp(new THREE.Color(0xf7efe0), 0.32),
+          ...fabricDetail,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: scarfCol,
+          roughness: 0.88,
+          ...fabricDetail,
+        });
 
     this.trackDisposables(primary, secondary, accent, cloak, scarf);
     const set: SpeciesMaterialSet = { primary, secondary, accent, cloak, scarf };
@@ -3396,22 +3619,34 @@ export class CreatureRenderer {
     const fabricDetail: Partial<THREE.MeshPhysicalMaterialParameters> = this.textures?.fabricNormal
       ? { normalMap: this.textures.fabricNormal, normalScale: new THREE.Vector2(0.5, 0.5) }
       : { bumpMap: this.textures?.fabricBump ?? null, bumpScale: 0.05 };
-    const mantle = new THREE.MeshPhysicalMaterial({
-      color: palette.mantleColor,
-      roughness: 0.89,
-      sheen: 0.45,
-      sheenRoughness: 0.78,
-      sheenColor: new THREE.Color(palette.mantleColor).lerp(new THREE.Color(0xf4ead8), 0.3),
-      ...fabricDetail,
-    });
-    const accent = new THREE.MeshPhysicalMaterial({
-      color: palette.accentColor,
-      roughness: 0.86,
-      sheen: 0.52,
-      sheenRoughness: 0.74,
-      sheenColor: new THREE.Color(palette.accentColor).lerp(new THREE.Color(0xf4ead8), 0.32),
-      ...fabricDetail,
-    });
+    const mantle = this.usePhysicalMaterials
+      ? new THREE.MeshPhysicalMaterial({
+          color: palette.mantleColor,
+          roughness: 0.89,
+          sheen: 0.45,
+          sheenRoughness: 0.78,
+          sheenColor: new THREE.Color(palette.mantleColor).lerp(new THREE.Color(0xf4ead8), 0.3),
+          ...fabricDetail,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: palette.mantleColor,
+          roughness: 0.89,
+          ...fabricDetail,
+        });
+    const accent = this.usePhysicalMaterials
+      ? new THREE.MeshPhysicalMaterial({
+          color: palette.accentColor,
+          roughness: 0.86,
+          sheen: 0.52,
+          sheenRoughness: 0.74,
+          sheenColor: new THREE.Color(palette.accentColor).lerp(new THREE.Color(0xf4ead8), 0.32),
+          ...fabricDetail,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: palette.accentColor,
+          roughness: 0.86,
+          ...fabricDetail,
+        });
     this.trackDisposables(mantle, accent);
     const pair = { mantle, accent };
     this.adaptationMats.set(adaptation, pair);
@@ -3513,10 +3748,16 @@ export class CreatureRenderer {
     bodyGroup.scale.setScalar(def.bodyScale);
     root.add(bodyGroup);
 
-    const addPart = <T extends THREE.Object3D>(obj: T, parent: THREE.Object3D = bodyGroup): T => {
+    const shadowMeshes: THREE.Mesh[] = [];
+    const addPart = <T extends THREE.Object3D>(
+      obj: T,
+      parent: THREE.Object3D = bodyGroup,
+      castShadow = true,
+    ): T => {
       obj.userData.selectionTarget = { kind: 'creature', id: c.id };
       if (obj instanceof THREE.Mesh) {
-        obj.castShadow = true;
+        obj.castShadow = castShadow;
+        if (castShadow) shadowMeshes.push(obj);
         obj.receiveShadow = true;
       }
       parent.add(obj);
@@ -3574,7 +3815,7 @@ export class CreatureRenderer {
       else if (isStout) belt.scale.set(1.15, 1, 1.12);
       else if (isSnake) belt.scale.set(0.68, 0.88, 0.7);
       else if (isSlender) belt.scale.set(0.84, 1, 0.86);
-      const buckle = addPart(new THREE.Mesh(this.geo.buckle, this.brassMat));
+      const buckle = addPart(new THREE.Mesh(this.geo.buckle, this.brassMat), bodyGroup, false);
       buckle.position.set(0, isSnake ? 0.56 : 0.44, isBear ? 0.34 : isStout ? 0.32 : isSnake ? 0.2 : isSlender ? 0.24 : 0.285);
 
       // Soft plush chest/belly bib showing above the tunic collar
@@ -3645,18 +3886,19 @@ export class CreatureRenderer {
       eyeHolder.position.set(x, y, z);
       eyeHolder.scale.setScalar(scale);
 
-      const rim = addPart(new THREE.Mesh(this.geo.eyeRim, this.eyelidRimMat), eyeHolder);
+      const rim = addPart(new THREE.Mesh(this.geo.eyeRim, this.eyelidRimMat), eyeHolder, false);
       rim.scale.set(irisRingMat ? 1.32 : 1.08, irisRingMat ? 1.32 : 1.08, 0.9);
       rim.position.z = -0.006;
 
       const iris = addPart(
         new THREE.Mesh(this.geo.eye, irisRingMat ?? this.warmIrisMat),
         eyeHolder,
+        false,
       );
       iris.scale.set(irisRingMat ? 1.38 : 1.06, irisRingMat ? 1.38 : 1.06, 0.86);
       iris.position.z = -0.008;
 
-      const pupil = addPart(new THREE.Mesh(this.geo.eye, this.eyeMat), eyeHolder);
+      const pupil = addPart(new THREE.Mesh(this.geo.eye, this.eyeMat), eyeHolder, false);
       pupil.scale.set(0.86, 0.86, 1.02);
       pupil.position.z = 0.006;
 
@@ -3819,10 +4061,10 @@ export class CreatureRenderer {
 
       // Tiny whimsical round brass spectacles!
       for (const sx of [-0.1, 0.1]) {
-        const frame = addPart(new THREE.Mesh(this.torusGeo(0.088, 0.01, 8, 18), this.brassMat), headGroup);
+        const frame = addPart(new THREE.Mesh(this.torusGeo(0.088, 0.01, 8, 18), this.brassMat), headGroup, false);
         frame.position.set(sx, 0.03, 0.31);
       }
-      const bridge = addPart(new THREE.Mesh(this.boxGeo(0.05, 0.012, 0.012), this.brassMat), headGroup);
+      const bridge = addPart(new THREE.Mesh(this.boxGeo(0.05, 0.012, 0.012), this.brassMat), headGroup, false);
       bridge.position.set(0, 0.04, 0.31);
 
       // Feathered ear tufts (articulated!)
@@ -3885,7 +4127,7 @@ export class CreatureRenderer {
         chestBib.scale.set(1.18, 1.12, 1.05);
         chestBib.position.set(0, 0.56, 0.16);
       } else if (isCrow) {
-        const monocle = addPart(new THREE.Mesh(this.torusGeo(0.068, 0.01, 8, 16), this.brassMat), headGroup);
+        const monocle = addPart(new THREE.Mesh(this.torusGeo(0.068, 0.01, 8, 16), this.brassMat), headGroup, false);
         monocle.position.set(0.125, 0.04, 0.265);
       } else if (isPigeon) {
         // Plump dove chest + shimmering iridescent emerald-violet neck ring + pale pigeon cere
@@ -3896,7 +4138,7 @@ export class CreatureRenderer {
         );
         neckRing.rotation.x = Math.PI / 2;
         neckRing.position.set(0, 0.77, 0.04);
-        const cere = addPart(new THREE.Mesh(this.sphereGeo(0.036, 8, 6), mats.secondary), headGroup);
+        const cere = addPart(new THREE.Mesh(this.sphereGeo(0.036, 8, 6), mats.secondary), headGroup, false);
         cere.scale.set(1.25, 0.75, 0.85);
         cere.position.set(0, 0.025, 0.27);
       } else if (isMagpie) {
@@ -3933,7 +4175,7 @@ export class CreatureRenderer {
       const billTip = addPart(new THREE.Mesh(this.sphereGeo(0.088, 10, 8), mats.accent), headGroup);
       billTip.scale.set(1.26, 0.34, 1.1);
       billTip.position.set(0, -0.036, 0.43);
-      const billNail = addPart(new THREE.Mesh(this.sphereGeo(0.026, 8, 6), this.noseBlackMat), headGroup);
+      const billNail = addPart(new THREE.Mesh(this.sphereGeo(0.026, 8, 6), this.noseBlackMat), headGroup, false);
       billNail.scale.set(1.2, 0.55, 0.9);
       billNail.position.set(0, -0.026, 0.51);
       const billLower = addPart(new THREE.Mesh(this.sphereGeo(0.082, 10, 8), mats.accent), headGroup);
@@ -3980,7 +4222,7 @@ export class CreatureRenderer {
         cheek.scale.set(1.05, 0.85, 0.9);
         cheek.position.set(sx, -0.06, 0.19);
       }
-      const nose = addPart(new THREE.Mesh(this.geo.nose, this.nosePinkMat), headGroup);
+      const nose = addPart(new THREE.Mesh(this.geo.nose, this.nosePinkMat), headGroup, false);
       nose.scale.set(1.15, 0.85, 0.9);
       nose.position.set(0, -0.02, 0.29);
 
@@ -4034,7 +4276,7 @@ export class CreatureRenderer {
         ruff.position.set(sx, -0.06, 0.11);
       }
 
-      const nose = addPart(new THREE.Mesh(this.geo.nose, this.noseBlackMat), headGroup);
+      const nose = addPart(new THREE.Mesh(this.geo.nose, this.noseBlackMat), headGroup, false);
       nose.position.set(0, -0.02, 0.44);
 
       buildCuteEye(-0.12, 0.055, 0.225, 1.0);
@@ -4102,7 +4344,7 @@ export class CreatureRenderer {
       muzzleTip.scale.set(1.02, 0.92, 0.68);
       muzzleTip.position.set(0, -0.04, 0.385);
 
-      const nose = addPart(new THREE.Mesh(this.geo.nose, this.noseBlackMat), headGroup);
+      const nose = addPart(new THREE.Mesh(this.geo.nose, this.noseBlackMat), headGroup, false);
       nose.scale.set(1.25, 0.9, 1.0);
       nose.position.set(0, -0.02, 0.425);
 
@@ -4137,7 +4379,7 @@ export class CreatureRenderer {
         const cheek = addPart(new THREE.Mesh(this.sphereGeo(0.108, 12, 10), mats.secondary), headGroup);
         cheek.position.set(sx, -0.06, 0.18);
       }
-      const nose = addPart(new THREE.Mesh(this.geo.nose, this.nosePinkMat), headGroup);
+      const nose = addPart(new THREE.Mesh(this.geo.nose, this.nosePinkMat), headGroup, false);
       nose.scale.set(0.95, 0.8, 0.9);
       nose.position.set(0, -0.015, 0.275);
 
@@ -4183,7 +4425,7 @@ export class CreatureRenderer {
       snout.rotation.x = Math.PI / 2;
       snout.position.set(0, -0.04, 0.3);
 
-      const nose = addPart(new THREE.Mesh(this.geo.nose, this.noseBlackMat), headGroup);
+      const nose = addPart(new THREE.Mesh(this.geo.nose, this.noseBlackMat), headGroup, false);
       nose.scale.set(0.95, 0.85, 0.95);
       nose.position.set(0, -0.03, 0.4);
 
@@ -4231,7 +4473,7 @@ export class CreatureRenderer {
       muzzleTip.position.set(0, -0.055, 0.35);
 
       // Big glossy dark bear nose
-      const nose = addPart(new THREE.Mesh(this.geo.nose, this.noseBlackMat), headGroup);
+      const nose = addPart(new THREE.Mesh(this.geo.nose, this.noseBlackMat), headGroup, false);
       nose.scale.set(1.55, 1.1, 1.12);
       nose.position.set(0, -0.015, 0.42);
 
@@ -4280,7 +4522,7 @@ export class CreatureRenderer {
         ruff.position.set(sx, -0.055, 0.1);
       }
 
-      const nose = addPart(new THREE.Mesh(this.geo.nose, this.noseBlackMat), headGroup);
+      const nose = addPart(new THREE.Mesh(this.geo.nose, this.noseBlackMat), headGroup, false);
       nose.scale.set(1.3, 1.0, 1.05);
       nose.position.set(0, -0.018, 0.475);
 
@@ -4331,13 +4573,13 @@ export class CreatureRenderer {
 
       // Three subtle chestnut forehead tabby stripes hugging the skull contour
       for (const sx of [-0.058, 0, 0.058]) {
-        const stripe = addPart(new THREE.Mesh(this.capsuleGeo(0.012, 0.08, 4, 6), mats.accent), headGroup);
+        const stripe = addPart(new THREE.Mesh(this.capsuleGeo(0.012, 0.08, 4, 6), mats.accent), headGroup, false);
         stripe.rotation.x = -0.68;
         stripe.rotation.y = sx === 0 ? 0 : sx > 0 ? 0.22 : -0.22;
         stripe.position.set(sx, 0.155, 0.194 - Math.abs(sx) * 0.12);
       }
 
-      const nose = addPart(new THREE.Mesh(this.geo.nose, this.nosePinkMat), headGroup);
+      const nose = addPart(new THREE.Mesh(this.geo.nose, this.nosePinkMat), headGroup, false);
       nose.scale.set(0.95, 0.78, 0.88);
       nose.position.set(0, -0.025, 0.295);
 
@@ -4396,7 +4638,7 @@ export class CreatureRenderer {
         brow.position.set(sx * 0.85, 0.125, 0.205);
       }
 
-      const nose = addPart(new THREE.Mesh(this.geo.nose, this.noseBlackMat), headGroup);
+      const nose = addPart(new THREE.Mesh(this.geo.nose, this.noseBlackMat), headGroup, false);
       nose.scale.set(1.05, 0.88, 0.95);
       nose.position.set(0, -0.03, 0.4);
 
@@ -4434,7 +4676,7 @@ export class CreatureRenderer {
       chin.scale.set(1.05, 0.68, 1.25);
       chin.position.set(0, -0.085, 0.21);
 
-      const nose = addPart(new THREE.Mesh(this.geo.nose, this.noseBlackMat), headGroup);
+      const nose = addPart(new THREE.Mesh(this.geo.nose, this.noseBlackMat), headGroup, false);
       nose.scale.set(0.92, 0.82, 0.92);
       nose.position.set(0, -0.02, 0.4);
 
@@ -4476,7 +4718,7 @@ export class CreatureRenderer {
 
       // Subtle dark dorsal scale diamonds along the crown
       for (const zOff of [-0.08, 0.06, 0.19]) {
-        const diamond = addPart(new THREE.Mesh(this.octaGeo(0.044, 0), mats.accent), headGroup);
+        const diamond = addPart(new THREE.Mesh(this.octaGeo(0.044, 0), mats.accent), headGroup, false);
         diamond.scale.set(0.95, 0.25, 1.25);
         diamond.position.set(0, 0.185 - Math.abs(zOff) * 0.12, zOff);
       }
@@ -4486,11 +4728,11 @@ export class CreatureRenderer {
       buildCuteEye(0.125, 0.04, 0.23, 0.98, this.snakeIrisMat);
 
       // Delicate forked crimson tongue peeking from the snout tip
-      const tongueStem = addPart(new THREE.Mesh(this.cylGeo(0.008, 0.01, 0.12, 6), this.tongueMat), headGroup);
+      const tongueStem = addPart(new THREE.Mesh(this.cylGeo(0.008, 0.01, 0.12, 6), this.tongueMat), headGroup, false);
       tongueStem.rotation.x = Math.PI / 2 + 0.12;
       tongueStem.position.set(0, -0.055, 0.44);
       for (const side of [-1, 1] as const) {
-        const fork = addPart(new THREE.Mesh(this.cylGeo(0.005, 0.007, 0.07, 5), this.tongueMat), headGroup);
+        const fork = addPart(new THREE.Mesh(this.cylGeo(0.005, 0.007, 0.07, 5), this.tongueMat), headGroup, false);
         fork.rotation.x = Math.PI / 2 + 0.18;
         fork.rotation.y = side * 0.42;
         fork.position.set(side * 0.018, -0.066, 0.52);
@@ -4543,13 +4785,13 @@ export class CreatureRenderer {
       const snout = addPart(new THREE.Mesh(this.sphereGeo(0.11, 12, 10), mats.secondary), headGroup);
       snout.scale.set(1.08, 0.78, 1.02);
       snout.position.set(0, -0.045, 0.24);
-      const nose = addPart(new THREE.Mesh(this.geo.nose, this.noseBlackMat), headGroup);
+      const nose = addPart(new THREE.Mesh(this.geo.nose, this.noseBlackMat), headGroup, false);
       nose.scale.set(1.35, 0.95, 0.92);
       nose.position.set(0, -0.005, 0.32);
 
       // Two prominent glossy ivory beaver incisors!
       for (const sx of [-0.028, 0.028]) {
-        const tooth = addPart(new THREE.Mesh(this.boxGeo(0.044, 0.088, 0.028), this.beaverToothMat), headGroup);
+        const tooth = addPart(new THREE.Mesh(this.boxGeo(0.044, 0.088, 0.028), this.beaverToothMat), headGroup, false);
         tooth.position.set(sx, -0.105, 0.305);
       }
 
@@ -4585,7 +4827,7 @@ export class CreatureRenderer {
       const muzzle = addPart(new THREE.Mesh(this.sphereGeo(0.135, 12, 10), mats.secondary), headGroup);
       muzzle.scale.set(1.16, 0.78, 0.96);
       muzzle.position.set(0, -0.055, 0.22);
-      const nose = addPart(new THREE.Mesh(this.geo.nose, this.noseBlackMat), headGroup);
+      const nose = addPart(new THREE.Mesh(this.geo.nose, this.noseBlackMat), headGroup, false);
       nose.scale.set(1.38, 0.9, 0.95);
       nose.position.set(0, -0.015, 0.315);
 
@@ -4655,11 +4897,11 @@ export class CreatureRenderer {
       // Expressive clearcoated eyes + dainty koi mouth & golden barbels on headGroup
       buildCuteEye(-0.125, 0.04, 0.06, 1.02, this.owlIrisMat);
       buildCuteEye(0.125, 0.04, 0.06, 1.02, this.owlIrisMat);
-      const lips = addPart(new THREE.Mesh(this.sphereGeo(0.046, 8, 6), this.nosePinkMat), headGroup);
+      const lips = addPart(new THREE.Mesh(this.sphereGeo(0.046, 8, 6), this.nosePinkMat), headGroup, false);
       lips.scale.set(1.2, 0.68, 0.72);
       lips.position.set(0, -0.03, 0.21);
       for (const side of [-1, 1] as const) {
-        const barbel = addPart(new THREE.Mesh(this.cylGeo(0.008, 0.004, 0.14, 6), this.brassMat), headGroup);
+        const barbel = addPart(new THREE.Mesh(this.cylGeo(0.008, 0.004, 0.14, 6), this.brassMat), headGroup, false);
         barbel.rotation.z = side * 0.78;
         barbel.rotation.x = 0.35;
         barbel.position.set(side * 0.08, -0.055, 0.17);
@@ -4672,7 +4914,7 @@ export class CreatureRenderer {
       snout.rotation.x = Math.PI / 2;
       snout.position.set(0, -0.035, 0.24 + snoutLen * 0.3);
 
-      const nose = addPart(new THREE.Mesh(this.geo.nose, this.nosePinkMat), headGroup);
+      const nose = addPart(new THREE.Mesh(this.geo.nose, this.nosePinkMat), headGroup, false);
       nose.scale.set(0.9, 0.85, 0.9);
       nose.position.set(0, -0.03, 0.25 + snoutLen * 0.78);
 
@@ -4764,6 +5006,8 @@ export class CreatureRenderer {
         const a = (i / 4) * Math.PI * 2;
         const berry = addPart(
           new THREE.Mesh(this.sphereGeo(0.055, 8, 6), i % 2 === 0 ? this.berryRedMat : this.berryBlueMat),
+          bodyGroup,
+          false,
         );
         berry.position.set(Math.cos(a) * 0.065, isTurtle ? 0.71 : 0.65, backZ + Math.sin(a) * 0.065);
       }
@@ -4804,7 +5048,7 @@ export class CreatureRenderer {
       beret.scale.set(1.18, 0.42, 1.12);
       beret.rotation.z = -0.26;
       beret.position.set(0.05, 0.24, -0.02);
-      const pom = addPart(new THREE.Mesh(this.sphereGeo(0.036, 8, 6), this.brassMat), headGroup);
+      const pom = addPart(new THREE.Mesh(this.sphereGeo(0.036, 8, 6), this.brassMat), headGroup, false);
       pom.position.set(0.08, 0.32, -0.02);
     }
 
@@ -4961,7 +5205,7 @@ export class CreatureRenderer {
     addPart(new THREE.Mesh(this.geo.warClubHead, this.woodMat), warClub);
     for (let i = 0; i < 4; i++) {
       const a = (i / 4) * Math.PI * 2;
-      const stud = addPart(new THREE.Mesh(this.sphereGeo(0.022, 6, 5), this.ironMat), warClub);
+      const stud = addPart(new THREE.Mesh(this.sphereGeo(0.022, 6, 5), this.ironMat), warClub, false);
       stud.position.set(Math.cos(a) * 0.074, Math.sin(a) * 0.074, 0.48);
     }
     warClub.visible = false;
@@ -5054,7 +5298,7 @@ export class CreatureRenderer {
       }
     } else if (adaptation === 'forest_canopy') {
       // Glowing woodland fairy-lantern charm clipped to the belt for deep-canopy trails
-      const charm = addPart(new THREE.Mesh(this.sphereGeo(0.052, 8, 6), this.lanternGlowMat));
+      const charm = addPart(new THREE.Mesh(this.sphereGeo(0.052, 8, 6), this.lanternGlowMat), bodyGroup, false);
       charm.position.set(0.26, 0.43, 0.14);
       if (!hasRoleHat && !isFrog) {
         const leafCrest = addPart(new THREE.Mesh(this.sphereGeo(0.13, 8, 6), adaptMats.accent), headGroup);
@@ -5091,7 +5335,7 @@ export class CreatureRenderer {
 
     // Subtle natural individual touch: some creatures tuck a tiny woodland leaf sprig behind an ear
     if (seed > 0.72 && c.role !== 'mystic' && c.role !== 'guard' && !isFish) {
-      const sprig = addPart(new THREE.Mesh(this.sphereGeo(0.042, 8, 6), this.leafMat), headGroup);
+      const sprig = addPart(new THREE.Mesh(this.sphereGeo(0.042, 8, 6), this.leafMat), headGroup, false);
       sprig.scale.set(1.25, 0.38, 0.85);
       sprig.rotation.set(0.3, 0.4, 0.5);
       sprig.position.set(-0.18, 0.18, 0.12);
@@ -5104,7 +5348,7 @@ export class CreatureRenderer {
       const browZ = isBird ? 0.17 : 0.21;
       const browY = 0.085;
       for (const side of [-1, 1]) {
-        const tuft = addPart(new THREE.Mesh(this.sphereGeo(0.036, 7, 6), this.beaverToothMat), elderBrow);
+        const tuft = addPart(new THREE.Mesh(this.sphereGeo(0.036, 7, 6), this.beaverToothMat), elderBrow, false);
         tuft.scale.set(1.55, 0.55, 0.7);
         tuft.position.set(side * 0.075, browY, browZ);
         tuft.rotation.z = -side * 0.22;
@@ -5175,10 +5419,26 @@ export class CreatureRenderer {
       squashY: 1.0,
       bodyYaw: 0,
       sleepBlend: 0,
+      shadowMeshes,
+      lastShadowCast: true,
+      lastQueryX: NaN,
+      lastQueryY: NaN,
+      lastQueryZ: NaN,
+      lastQueryBridgeCount: -1,
+      cachedTerrainY: c.y,
+      cachedRenderedGroundY: NaN,
+      cachedBridgeY: null,
+      heightCacheAgeSec: 0,
+      lastSlopeX: NaN,
+      lastSlopeZ: NaN,
+      cachedNormX: 0,
+      cachedNormY: 1,
+      cachedNormZ: 0,
     };
   }
 
   dispose(): void {
+    this.rootGroup.parent?.remove(this.rootGroup);
     for (const sp of this.sparks) {
       this.rootGroup.remove(sp.mesh);
     }

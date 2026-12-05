@@ -1,4 +1,3 @@
-import type { QualityPreset } from '@core/Config';
 import type { Season, SelectionTarget, Vec2, WeatherType } from '@core/Types';
 import { DIVINE_EVENT_CATALOG } from '@simulation/deity/DivineEvents';
 import { getBiomeDisplayName } from '@simulation/settlements/VillageAdaptation';
@@ -22,13 +21,14 @@ export interface TopBarCallbacks {
   onSetChroniclePanelOpen: (open: boolean) => void;
   isSaveModalOpen: () => boolean;
   onSetSaveModalOpen: (open: boolean) => void;
+  isSettingsModalOpen: () => boolean;
+  onSetSettingsModalOpen: (open: boolean) => void;
   onTakeScreenshot: () => void;
   onToggleFullscreen: () => void;
   onToggleZenMode: () => void;
   onToggleMute: () => boolean;
   onResetOverview: () => void;
   onNewWorld: () => void;
-  onChangeQuality: (preset: QualityPreset) => void;
   onFocusSettlement: (settlementId: string) => void;
   onFocusPosition: (pos: Vec2, distance?: number) => void;
   onCloseInspector: () => void;
@@ -115,13 +115,14 @@ export class TopBar {
   private readonly zenBtn: HTMLButtonElement;
   private readonly soundBtn: HTMLButtonElement;
   private readonly saveBtn: HTMLButtonElement;
-  private readonly qualitySelect: HTMLSelectElement;
+  private readonly settingsBtn: HTMLButtonElement;
 
   // Shared dialog-pill handles so every dialog-opening pill toggles open/close consistently
   private readonly kinPill: DialogPillHandle;
   private readonly deityPill: DialogPillHandle;
   private readonly chroniclePill: DialogPillHandle;
   private readonly savePill: DialogPillHandle;
+  private readonly settingsPill: DialogPillHandle;
   private readonly eventPill: DialogPillHandle;
 
   // Band 2: compact Villages dropdown + dedicated right-anchored event & panel slot
@@ -403,19 +404,17 @@ export class TopBar {
     const worldGroup = document.createElement('div');
     worldGroup.className = 'control-group';
 
-    this.qualitySelect = document.createElement('select');
-    this.qualitySelect.className = 'hud-select';
-    this.qualitySelect.title = '3D Graphics Quality';
-    this.qualitySelect.setAttribute('autocomplete', 'off');
-    for (const preset of ['balanced', 'high', 'ultra'] as QualityPreset[]) {
-      const opt = document.createElement('option');
-      opt.value = preset;
-      opt.textContent = `${preset[0].toUpperCase()}${preset.slice(1)} GFX`;
-      if (preset === 'high') opt.selected = true;
-      this.qualitySelect.appendChild(opt);
-    }
-    this.qualitySelect.addEventListener('change', () => {
-      this.callbacks.onChangeQuality(this.qualitySelect.value as QualityPreset);
+    this.settingsBtn = document.createElement('button');
+    this.settingsBtn.type = 'button';
+    this.settingsBtn.className = 'hud-btn';
+    this.settingsBtn.textContent = '⚙️ Settings';
+    this.settingsPill = bindDialogPill({
+      button: this.settingsBtn,
+      isOpen: () => this.callbacks.isSettingsModalOpen(),
+      open: () => this.callbacks.onSetSettingsModalOpen(true),
+      close: () => this.callbacks.onSetSettingsModalOpen(false),
+      getTitle: (open) =>
+        open ? 'Close Settings' : 'Open Graphics & FPS Settings',
     });
 
     this.saveBtn = document.createElement('button');
@@ -437,7 +436,7 @@ export class TopBar {
     seedBtn.title = 'Generate a brand-new world';
     seedBtn.addEventListener('click', () => this.callbacks.onNewWorld());
 
-    worldGroup.append(this.qualitySelect, this.saveBtn, seedBtn);
+    worldGroup.append(this.settingsBtn, this.saveBtn, seedBtn);
     controls.append(speedGroup, viewGroup, worldGroup);
 
     mainRow.append(leftZone, telemetry, controls);
@@ -740,12 +739,6 @@ export class TopBar {
     this.cinematicBtn.classList.toggle('active', active);
   }
 
-  setQualityPreset(preset: QualityPreset): void {
-    if (this.qualitySelect.value !== preset) {
-      this.qualitySelect.value = preset;
-    }
-  }
-
   /** Synchronizes every dialog-opening pill's active, ARIA, and tooltip state. */
   syncDialogPills(): void {
     this.kinPill.sync();
@@ -756,6 +749,7 @@ export class TopBar {
     this.deityPill.sync();
     this.chroniclePill.sync();
     this.savePill.sync();
+    this.settingsPill.sync();
     this.eventPill.sync();
     for (const [id, nodes] of this.settlementOptions) {
       nodes.pillHandle.sync();
@@ -1210,6 +1204,7 @@ export class TopBar {
     this.deityPill.dispose();
     this.chroniclePill.dispose();
     this.savePill.dispose();
+    this.settingsPill.dispose();
     this.eventPill.dispose();
     for (const nodes of this.sportPills.values()) {
       if (typeof nodes.button.remove === 'function') {

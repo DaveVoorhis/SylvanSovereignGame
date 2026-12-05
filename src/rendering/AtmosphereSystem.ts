@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { ShaderDetailLevel } from '@core/Config';
 import type { DivineEffectVisual } from '@core/Types';
 import type { WorldState } from '@simulation/WorldState';
 import type { SkyLightingState } from './WaterShader';
@@ -6,6 +7,12 @@ import type { SkyLightingState } from './WaterShader';
 import moonPhotoUrl from './assets/moon_lro.jpg';
 
 export const DIVINE_BEAM_HEIGHT = 2200;
+
+export interface AtmosphereOptions {
+  readonly shaderDetail?: ShaderDetailLevel;
+  readonly weatherParticleScale?: number;
+  readonly shadowExtentScale?: number;
+}
 
 export interface StainedGlassPalette {
   readonly primary: THREE.Color;
@@ -842,6 +849,8 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
   uniform float uCloudCoverage;
   uniform float uDaylight;
   uniform float uGroundHemisphere;
+  uniform float uShaderDetail;
+  uniform float uFbmOctaves;
   varying vec3 vWorldDirection;
 
   float hash31(vec3 p) {
@@ -872,6 +881,24 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     float a = 0.5;
     mat2 rot = mat2(0.80, 0.60, -0.60, 0.80);
     for (int i = 0; i < 5; i++) {
+      if (float(i) >= uFbmOctaves) break;
+      v += a * noise2(p);
+      p = rot * p * 2.03 + vec2(13.7, 9.2);
+      a *= 0.5;
+    }
+    return v;
+  }
+
+  // Lightweight 3-octave FBM for soft secondary layers (cirrus warp, cumulus domain warp,
+  // directional sun-offset shading & Milky Way dust) — cuts Eye View sky fragment ALU by ~50%
+  // while keeping full uFbmOctaves detail on primary cumulus silhouettes.
+  float fbm3(vec2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    mat2 rot = mat2(0.80, 0.60, -0.60, 0.80);
+    float maxOct = min(uFbmOctaves, 3.0);
+    for (int i = 0; i < 3; i++) {
+      if (float(i) >= maxOct) break;
       v += a * noise2(p);
       p = rot * p * 2.03 + vec2(13.7, 9.2);
       a *= 0.5;
@@ -925,13 +952,18 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     float celestialTrans = 1.0;
     if (dir.y > 0.005) {
       vec2 windOffset = vec2(uCloudTime * 0.011, uCloudTime * 0.0045);
-      vec2 cirrusUv = (dir.xz / (dir.y + 0.24)) * vec2(0.55, 1.35) + windOffset * 0.65;
-      float cirrus = fbm5(cirrusUv + vec2(fbm5(cirrusUv * 1.6) * 0.45));
-      float cirrusScale = mix(0.06, 0.26, smoothstep(0.14, 0.52, clamp(uCloudCoverage, 0.0, 1.0)));
-      cirrusAlpha = smoothstep(0.58, 0.84, cirrus) * cirrusScale * cloudFade;
+      // Skip high-altitude cirrus when heavy storm overcast already obscures the upper sky
+      if (overcastFloor < 0.85) {
+        vec2 cirrusUv = (dir.xz / (dir.y + 0.24)) * vec2(0.55, 1.35) + windOffset * 0.65;
+        float cirrus = uShaderDetail < 0.5
+          ? fbm3(cirrusUv)
+          : fbm3(cirrusUv + vec2(fbm3(cirrusUv * 1.6) * 0.45));
+        float cirrusScale = mix(0.06, 0.26, smoothstep(0.14, 0.52, clamp(uCloudCoverage, 0.0, 1.0)));
+        cirrusAlpha = smoothstep(0.58, 0.84, cirrus) * cirrusScale * cloudFade * (1.0 - overcastFloor);
+      }
 
       cloudUv = (dir.xz / (dir.y + 0.18)) * 0.42 + windOffset;
-      cloudWarp = fbm5(cloudUv * 1.45 + vec2(3.1, -1.7));
+      cloudWarp = fbm3(cloudUv * 1.45 + vec2(3.1, -1.7));
       densRaw = fbm5(cloudUv + vec2(cloudWarp * 0.32, -cloudWarp * 0.22));
       float threshold = mix(0.64, 0.32, clamp(uCloudCoverage, 0.0, 1.0));
       cloudDensity = smoothstep(threshold, threshold + 0.26, densRaw);
@@ -1027,7 +1059,7 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
       }
       // Subtle galactic band
       float mwBand = exp(-pow(dot(dir, vec3(0.3522083, 0.5534702, -0.7547321)), 2.0) * 14.0);
-      float mwNoise = fbm5(dir.xz * 4.2 + vec2(dir.y * 2.5));
+      float mwNoise = mwBand > 0.01 ? fbm3(dir.xz * 4.2 + vec2(dir.y * 2.5)) : 0.0;
       sky += vec3(0.06, 0.075, 0.11) * mwBand * mwNoise * uStarIntensity * starOcc * celestialTrans * smoothstep(0.08, 0.4, dir.y) * (1.0 - uCloudCoverage * 0.8);
     }
 
@@ -1045,7 +1077,9 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
         vec2 lightXZ = sunDir.y >= 0.0 ? sunDir.xz : uMoonDirection.xz;
         float cloudDirStrength = max(cloudSunW, cloudMoonW);
         vec2 sunStep = normalize(lightXZ + vec2(0.0001)) * (0.095 * cloudDirStrength);
-        float densSun = fbm5(cloudUv + sunStep + vec2(cloudWarp * 0.32, -cloudWarp * 0.22));
+        float densSun = (overcastFloor > 0.92 || cloudDirStrength < 0.01)
+          ? densRaw
+          : fbm3(cloudUv + sunStep + vec2(cloudWarp * 0.32, -cloudWarp * 0.22));
         float litTop = clamp((densRaw - densSun) * 3.4 + 0.56, 0.0, 1.0);
         float thickness = clamp(effectiveCloudDensity * (0.55 + uCloudCoverage * 0.55), 0.0, 1.0);
 
@@ -1208,6 +1242,8 @@ export class AtmosphereSystem {
     uCloudCoverage: { value: number };
     uDaylight: { value: number };
     uGroundHemisphere: { value: number };
+    uShaderDetail: { value: number };
+    uFbmOctaves: { value: number };
   };
   private readonly moonFallbackTexture: THREE.DataTexture;
   private moonPhotoTexture: THREE.Texture | null = null;
@@ -1217,6 +1253,7 @@ export class AtmosphereSystem {
   private readonly weatherWorldPositions: Float32Array;
   private readonly weatherPositions: Float32Array;
   private readonly weatherMat: THREE.ShaderMaterial;
+  private readonly activeWeatherCount: number;
   private weatherOpacity = 0.22;
   private readonly weatherSinPhase: Float32Array;
   private readonly weatherCosPhase: Float32Array;
@@ -1261,6 +1298,7 @@ export class AtmosphereSystem {
   private currentClimateFreeze = 0.0;
   private currentMiasma = 0.0;
   private readonly shadowMapSize: number;
+  private readonly shadowExtentScale: number;
   private currentShadowExtent = 120;
   private lastAppliedShadowExtent = 120;
   // Reusable per-frame scratch math objects (zero GC pressure in update())
@@ -1314,8 +1352,16 @@ export class AtmosphereSystem {
     renderer: THREE.WebGLRenderer,
     shadowMapSize: number,
     _softParticleTex?: THREE.Texture,
+    options?: AtmosphereOptions,
   ) {
     this.shadowMapSize = Math.max(256, shadowMapSize);
+    this.shadowExtentScale = Math.max(0.4, options?.shadowExtentScale ?? 1.0);
+    this.currentShadowExtent = THREE.MathUtils.clamp(120 * this.shadowExtentScale, 36, 210);
+    this.lastAppliedShadowExtent = this.currentShadowExtent;
+    const shaderDetail = options?.shaderDetail ?? 'high';
+    const shaderDetailVal = shaderDetail === 'low' ? 0.0 : shaderDetail === 'medium' ? 1.0 : 2.0;
+    const fbmOctavesVal = shaderDetail === 'low' ? 2.0 : shaderDetail === 'medium' ? 3.0 : 5.0;
+
     this.fog = new THREE.FogExp2(0xa9cee8, 0.00062);
     this.scene.fog = this.fog;
 
@@ -1340,6 +1386,8 @@ export class AtmosphereSystem {
       uCloudCoverage: { value: 0.16 },
       uDaylight: { value: 1.0 },
       uGroundHemisphere: { value: 0.0 },
+      uShaderDetail: { value: shaderDetailVal },
+      uFbmOctaves: { value: fbmOctavesVal },
     };
 
     // Load real lunar photography (bundled/inlined by Vite) cleanly in browser environments
@@ -1443,6 +1491,8 @@ export class AtmosphereSystem {
 
     // Weather particles anchored in world space and seamlessly wrapped around the viewer's focus
     const weatherCount = 1500;
+    const weatherScale = THREE.MathUtils.clamp(options?.weatherParticleScale ?? 1.0, 0.1, 1.0);
+    this.activeWeatherCount = Math.max(150, Math.round(weatherCount * weatherScale));
     this.weatherWorldPositions = new Float32Array(weatherCount * 3);
     this.weatherPositions = new Float32Array(weatherCount * 3);
     this.weatherSinPhase = new Float32Array(weatherCount);
@@ -1462,6 +1512,7 @@ export class AtmosphereSystem {
     }
     const weatherGeo = new THREE.BufferGeometry();
     weatherGeo.setAttribute('position', new THREE.BufferAttribute(this.weatherPositions, 3));
+    weatherGeo.setDrawRange(0, this.activeWeatherCount);
     this.weatherMat = new THREE.ShaderMaterial({
       vertexShader: AMBIENT_MOTE_VERTEX_SHADER,
       fragmentShader: AMBIENT_MOTE_FRAGMENT_SHADER,
@@ -1610,7 +1661,7 @@ export class AtmosphereSystem {
     const lightDir = this.tmpLightDir.copy(isSunActive ? sunLightDir : moonLightDir);
 
     // Camera-distance-adaptive shadow frustum: crisp ~2–4 cm/texel shadows close-up, wide coverage at overview
-    const targetExtent = THREE.MathUtils.clamp(focusDist * 1.15 + 16, 42, 205);
+    const targetExtent = THREE.MathUtils.clamp((focusDist * 1.15 + 16) * this.shadowExtentScale, 36, 210);
     this.currentShadowExtent += (targetExtent - this.currentShadowExtent) * Math.min(1, dt * 4.5);
     if (Math.abs(this.currentShadowExtent - this.lastAppliedShadowExtent) > 0.6) {
       const d = this.currentShadowExtent;
@@ -1954,7 +2005,7 @@ export class AtmosphereSystem {
     const wPos = this.weatherPositions;
     const wSin = this.weatherSinPhase;
     const wCos = this.weatherCosPhase;
-    const count = posAttr.count;
+    const count = this.activeWeatherCount;
     for (let i = 0; i < count; i++) {
       const j = i * 3;
       const wx = wWorld[j] + dx;
@@ -2001,6 +2052,31 @@ export class AtmosphereSystem {
 
   dispose(): void {
     this.disposed = true;
+    this.scene.remove(
+      this.skyMesh,
+      this.sunLight,
+      this.sunLight.target,
+      this.hemiLight,
+      this.ambientLight,
+      this.weatherPoints,
+      this.divineLightGroup,
+    );
+    if (this.scene.environment === this.envRenderTarget?.texture) {
+      this.scene.environment = null;
+    }
+    if (this.scene.fog === this.fog) {
+      this.scene.fog = null;
+    }
+    this.sunLight.shadow.map?.dispose();
+    this.sunLight.dispose();
+    this.hemiLight.dispose();
+    this.ambientLight.dispose();
+    for (const light of this.divineLightPool) {
+      light.dispose();
+    }
+    this.divineLightPool.length = 0;
+    this.divineOverlayScene.remove(this.divineGroup);
+    this.envScene.clear();
     this.skyMesh.geometry.dispose();
     (this.skyMesh.material as THREE.Material).dispose();
     this.moonFallbackTexture.dispose();
@@ -2021,6 +2097,7 @@ export class AtmosphereSystem {
     this.beamWallGeo.dispose();
     this.beamHaloGeo.dispose();
     this.envRenderTarget?.dispose();
+    this.envRenderTarget = null;
     this.pmremGenerator.dispose();
   }
 }

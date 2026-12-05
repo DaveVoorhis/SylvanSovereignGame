@@ -21,6 +21,7 @@ import {
   dataUrlToBlob,
   triggerScreenshotDownload,
 } from '@ui/ScreenshotCapture';
+import { SettingsModal } from '@ui/SettingsModal';
 import { TopBar } from '@ui/TopBar';
 
 interface FakePillButton extends DialogPillButton {
@@ -575,6 +576,8 @@ describe('RealmOverviewLogic', () => {
         onSetChroniclePanelOpen: () => {},
         isSaveModalOpen: () => false,
         onSetSaveModalOpen: () => {},
+        isSettingsModalOpen: () => false,
+        onSetSettingsModalOpen: () => {},
         onTakeScreenshot: () => {
           screenshotClicks++;
         },
@@ -591,7 +594,6 @@ describe('RealmOverviewLogic', () => {
         },
         onResetOverview: () => {},
         onNewWorld: () => {},
-        onChangeQuality: () => {},
         onFocusSettlement: () => {},
         onFocusPosition: () => {},
         onCloseInspector: () => {},
@@ -1873,13 +1875,14 @@ describe('RealmOverviewLogic', () => {
         onSetChroniclePanelOpen: () => {},
         isSaveModalOpen: () => false,
         onSetSaveModalOpen: () => {},
+        isSettingsModalOpen: () => false,
+        onSetSettingsModalOpen: () => {},
         onTakeScreenshot: () => {},
         onToggleFullscreen: () => {},
         onToggleZenMode: () => {},
         onToggleMute: () => false,
         onResetOverview: () => {},
         onNewWorld: () => {},
-        onChangeQuality: () => {},
         onFocusSettlement: (id) => {
           focusedId = id;
         },
@@ -2290,13 +2293,14 @@ describe('RealmOverviewLogic', () => {
         onSetChroniclePanelOpen: () => {},
         isSaveModalOpen: () => false,
         onSetSaveModalOpen: () => {},
+        isSettingsModalOpen: () => false,
+        onSetSettingsModalOpen: () => {},
         onTakeScreenshot: () => {},
         onToggleFullscreen: () => {},
         onToggleZenMode: () => {},
         onToggleMute: () => false,
         onResetOverview: () => {},
         onNewWorld: () => {},
-        onChangeQuality: () => {},
         onFocusSettlement: (id) => {
           focusedSettlements.push(id);
         },
@@ -2740,6 +2744,248 @@ describe('ScreenshotCapture', () => {
       globalThis.setTimeout = prevSetTimeout;
       URL.createObjectURL = prevCreateObjectURL;
       URL.revokeObjectURL = prevRevokeObjectURL;
+    }
+  });
+
+  it('moves GFX level and FPS cap into SettingsModal toggled by the TopBar Settings button', () => {
+    type FakeNode = {
+      tagName: string;
+      id: string;
+      type: string;
+      className: string;
+      textContent: string;
+      title: string;
+      value: string;
+      selected: boolean;
+      disabled: boolean;
+      dataset: Record<string, string>;
+      attrs: Map<string, string>;
+      children: FakeNode[];
+      listeners: Map<string, Set<(ev: { target: FakeNode; stopPropagation: () => void }) => void>>;
+      classList: {
+        classes: Set<string>;
+        add: (...c: string[]) => void;
+        remove: (...c: string[]) => void;
+        toggle: (c: string, force?: boolean) => boolean;
+        contains: (c: string) => boolean;
+      };
+      append: (...nodes: FakeNode[]) => void;
+      appendChild: (node: FakeNode) => FakeNode;
+      setAttribute: (name: string, value: string) => void;
+      addEventListener: (
+        event: string,
+        fn: (ev: { target: FakeNode; stopPropagation: () => void }) => void,
+      ) => void;
+      removeEventListener: (
+        event: string,
+        fn: (ev: { target: FakeNode; stopPropagation: () => void }) => void,
+      ) => void;
+      focus: () => void;
+      click: (target?: FakeNode) => void;
+      dispatchChange: (nextValue: string) => void;
+    };
+
+    const makeNode = (tagName: string): FakeNode => {
+      const classes = new Set<string>();
+      const attrs = new Map<string, string>();
+      const listeners = new Map<string, Set<(ev: { target: FakeNode; stopPropagation: () => void }) => void>>();
+      let classNameVal = '';
+      const node: FakeNode = {
+        tagName,
+        id: '',
+        type: '',
+        get className() {
+          return classNameVal;
+        },
+        set className(val: string) {
+          classNameVal = val;
+          classes.clear();
+          for (const token of val.split(/\s+/).filter(Boolean)) {
+            classes.add(token);
+          }
+        },
+        textContent: '',
+        title: '',
+        value: '',
+        selected: false,
+        disabled: false,
+        dataset: {},
+        attrs,
+        children: [],
+        listeners,
+        classList: {
+          classes,
+          add: (...c: string[]) => c.forEach((t) => classes.add(t)),
+          remove: (...c: string[]) => c.forEach((t) => classes.delete(t)),
+          toggle: (c: string, force?: boolean) => {
+            const next = force !== undefined ? force : !classes.has(c);
+            if (next) classes.add(c);
+            else classes.delete(c);
+            return next;
+          },
+          contains: (c: string) => classes.has(c),
+        },
+        append: (...nodes: FakeNode[]) => {
+          node.children.push(...nodes);
+        },
+        appendChild: (child: FakeNode) => {
+          node.children.push(child);
+          if (tagName === 'select' && child.selected) {
+            node.value = child.value;
+          }
+          return child;
+        },
+        setAttribute: (name: string, value: string) => {
+          attrs.set(name, value);
+        },
+        addEventListener: (event, fn) => {
+          let set = listeners.get(event);
+          if (!set) {
+            set = new Set();
+            listeners.set(event, set);
+          }
+          set.add(fn);
+        },
+        removeEventListener: (event, fn) => {
+          listeners.get(event)?.delete(fn);
+        },
+        focus: () => {},
+        click: (target?: FakeNode) => {
+          const ev = { target: target ?? node, stopPropagation: () => {} };
+          for (const fn of [...(listeners.get('click') ?? [])]) fn(ev);
+        },
+        dispatchChange: (nextValue: string) => {
+          node.value = nextValue;
+          const ev = { target: node, stopPropagation: () => {} };
+          for (const fn of [...(listeners.get('change') ?? [])]) fn(ev);
+        },
+      };
+      return node;
+    };
+
+    const prevDocument = (globalThis as { document?: unknown }).document;
+    (globalThis as { document?: unknown }).document = {
+      createElement: (tag: string) => makeNode(tag),
+    };
+
+    try {
+      const qualityChanges: string[] = [];
+      const fpsChanges: number[] = [];
+      let closeSyncCalls = 0;
+
+      const modal = new SettingsModal({
+        onClose: () => {
+          closeSyncCalls++;
+          topBar.syncDialogPills();
+        },
+        onChangeQuality: (preset) => qualityChanges.push(preset),
+        onChangeFpsCap: (cap) => fpsChanges.push(cap),
+      });
+
+      const topBar = new TopBar({
+        onSetSpeed: () => {},
+        onToggleCinematic: () => false,
+        onToggleCreatureView: () => {},
+        isCreatureDirectoryOpen: () => false,
+        onSetCreatureDirectoryOpen: () => {},
+        isRealmOverviewTabOpen: () => false,
+        onOpenRealmOverviewTab: () => {},
+        onCloseRealmOverview: () => {},
+        isDeityPanelOpen: () => false,
+        onSetDeityPanelOpen: () => {},
+        isChroniclePanelOpen: () => false,
+        onSetChroniclePanelOpen: () => {},
+        isSaveModalOpen: () => false,
+        onSetSaveModalOpen: () => {},
+        isSettingsModalOpen: () => modal.isOpen(),
+        onSetSettingsModalOpen: (open) => {
+          if (open) modal.openModal();
+          else modal.close();
+          topBar.syncDialogPills();
+        },
+        onTakeScreenshot: () => {},
+        onToggleFullscreen: () => {},
+        onToggleZenMode: () => {},
+        onToggleMute: () => false,
+        onResetOverview: () => {},
+        onNewWorld: () => {},
+        onFocusSettlement: () => {},
+        onFocusPosition: () => {},
+        onCloseInspector: () => {},
+      });
+
+      // TopBar no longer mounts inline <select> controls and shows the Settings button instead
+      const topRoot = topBar.element as unknown as FakeNode;
+      const topControls = topRoot.children[0].children[2];
+      const worldGroup = topControls.children[2];
+      expect(worldGroup.children.some((n) => n.tagName === 'select')).toBe(false);
+      const settingsBtn = worldGroup.children.find((n) => n.textContent.includes('Settings'));
+      expect(settingsBtn).toBeDefined();
+      expect(modal.isOpen()).toBe(false);
+      expect(settingsBtn!.classList.contains('active')).toBe(false);
+
+      // Clicking TopBar Settings opens the modal and syncs active pill state
+      settingsBtn!.click();
+      expect(modal.isOpen()).toBe(true);
+      expect((modal.element as unknown as FakeNode).classList.contains('hidden')).toBe(false);
+      expect(settingsBtn!.classList.contains('active')).toBe(true);
+      expect(settingsBtn!.attrs.get('aria-pressed')).toBe('true');
+
+      // Inspect selects inside SettingsModal
+      const backdrop = modal.element as unknown as FakeNode;
+      const card = backdrop.children[0];
+      const header = card.children[0];
+      const closeBtn = header.children[1];
+      const body = card.children[1];
+      const qualityRow = body.children[0];
+      const fpsRow = body.children[1];
+      const qualitySelect = qualityRow.children[0].children[1];
+      const fpsSelect = fpsRow.children[0].children[1];
+      const doneBtn = card.children[2].children[0];
+
+      expect(qualitySelect.children.map((o) => o.value)).toEqual(['low', 'balanced', 'high', 'ultra']);
+      expect(fpsSelect.children.map((o) => o.value)).toEqual(['0', '60', '30']);
+
+      qualitySelect.dispatchChange('low');
+      fpsSelect.dispatchChange('30');
+      expect(qualityChanges).toEqual(['low']);
+      expect(fpsChanges).toEqual([30]);
+      expect(qualityRow.children[1].textContent).toContain('Best FPS');
+      expect(fpsRow.children[1].textContent).toContain('30 FPS');
+
+      modal.setQualityPreset('ultra');
+      modal.setFpsCap(60);
+      expect(qualitySelect.value).toBe('ultra');
+      expect(fpsSelect.value).toBe('60');
+
+      // Closing via Settings button toggles closed; re-opening and clicking Done/X/backdrop also closes
+      settingsBtn!.click();
+      expect(modal.isOpen()).toBe(false);
+      expect(settingsBtn!.classList.contains('active')).toBe(false);
+
+      settingsBtn!.click();
+      expect(modal.isOpen()).toBe(true);
+      doneBtn.click();
+      expect(modal.isOpen()).toBe(false);
+
+      settingsBtn!.click();
+      expect(modal.isOpen()).toBe(true);
+      closeBtn.click();
+      expect(modal.isOpen()).toBe(false);
+
+      settingsBtn!.click();
+      expect(modal.isOpen()).toBe(true);
+      backdrop.click(backdrop);
+      expect(modal.isOpen()).toBe(false);
+      expect(closeSyncCalls).toBeGreaterThanOrEqual(3);
+
+      topBar.dispose();
+    } finally {
+      if (prevDocument === undefined) {
+        delete (globalThis as { document?: unknown }).document;
+      } else {
+        (globalThis as { document?: unknown }).document = prevDocument;
+      }
     }
   });
 });

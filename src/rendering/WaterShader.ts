@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { ShaderDetailLevel } from '@core/Config';
 import type { TerrainMap } from '@simulation/terrain/TerrainMap';
 
 export interface SkyLightingState {
@@ -78,6 +79,7 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
   uniform float uMaxExtent;
   uniform float uCloudTime;
   uniform float uCloudCoverage;
+  uniform float uShaderDetail;
 
   varying vec3 vWorldPos;
   varying float vDepth;
@@ -162,7 +164,9 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
     float v = 0.0;
     float a = 0.5;
     mat2 rot = mat2(0.80, 0.60, -0.60, 0.80);
+    int oct = uShaderDetail < 0.5 ? 2 : 4;
     for (int i = 0; i < 4; i++) {
+      if (i >= oct) break;
       v += a * snoise01(p);
       p = rot * p * 2.04 + vec2(11.3, 7.7);
       a *= 0.5;
@@ -174,10 +178,10 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
   // (eliminates chevron/herringbone shear across river currents, square tiling, and zoom repetition)
   vec2 waveGrad(vec2 p, vec2 adv0, vec2 adv1, float flowBlend, bool hasFlow, float t, float viewDist, float depth) {
     // Gentle low-frequency eddy domain warp bends wave fronts organically across bays & rivers
-    vec2 warp = vec2(
-      snoise(p * 0.018 + vec2(t * 0.020, -t * 0.014)),
-      snoise(p * 0.018 + vec2(37.4, -23.1) + vec2(-t * 0.016, t * 0.022))
-    );
+    float warpX = snoise(p * 0.018 + vec2(t * 0.020, -t * 0.014));
+    vec2 warp = uShaderDetail < 0.5
+      ? vec2(warpX, -warpX * 0.85)
+      : vec2(warpX, snoise(p * 0.018 + vec2(37.4, -23.1) + vec2(-t * 0.016, t * 0.022)));
     vec2 wp = p + warp * 2.2;
 
     // Irrational non-aligned rotations so wave fronts never align with world axes or each other
@@ -206,7 +210,7 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
       float w2 = a2 * smoothstep(0.04, 0.14, a2);
       vec2 wind2 = vec2(t * 0.14, t * 0.10);
       vec2 g2 = snoiseD((R2 * (wp + adv0 * 0.65)) * 0.215 + wind2).yz;
-      if (hasFlow) {
+      if (hasFlow && uShaderDetail >= 0.5) {
         vec2 g2b = snoiseD((R2 * (wp + adv1 * 0.65)) * 0.215 + wind2).yz;
         g2 = mix(g2, g2b, flowBlend);
       }
@@ -214,7 +218,7 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
     }
 
     // Band 3: River & pond ripples (~1.55m wavelength, dual-phase current-advected)
-    if (a3 > 0.04) {
+    if (a3 > 0.04 && uShaderDetail >= 0.5) {
       float w3 = a3 * smoothstep(0.04, 0.14, a3);
       vec2 wp3 = p + warp * 0.75;
       vec2 wind3 = vec2(-t * 0.22, t * 0.18);
@@ -227,7 +231,7 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
     }
 
     // Band 4: Close-up capillary sparkle wavelets (~0.58m wavelength, dual-phase current-advected)
-    if (a4 > 0.04) {
+    if (a4 > 0.04 && uShaderDetail > 1.5) {
       float w4 = a4 * smoothstep(0.04, 0.14, a4);
       vec2 wind4 = vec2(t * 0.34, -t * 0.27);
       vec2 g4 = snoiseD((R4 * (p + adv0 * 1.15)) * 1.72 + wind4).yz;
@@ -254,7 +258,7 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
   }
 
   float causticsPattern(vec2 p, vec2 adv0, vec2 adv1, float flowBlend, bool hasFlow, float t) {
-    if (!hasFlow) return causticsSample(p, t);
+    if (!hasFlow || uShaderDetail < 1.5) return causticsSample(p, t);
     return mix(causticsSample(p + adv0, t), causticsSample(p + adv1, t), flowBlend);
   }
 
@@ -277,12 +281,11 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
     vec2 adv1 = hasFlow ? -vFlow * ((phase1 - 0.5) * flowCycle * 0.78) : vec2(0.0);
 
     // Organic drifting wind-gust patches ("cat's paws") break uniformity across wide lakes & sea
-    float windPatch = smoothstep(
-      -0.38,
-      0.54,
-      snoise(vWorldPos.xz * 0.0088 + vec2(uTime * 0.015, -uTime * 0.011)) * 0.65 +
-      snoise(vWorldPos.xz * 0.024 + vec2(-uTime * 0.021, uTime * 0.014) + vec2(19.2, 41.7)) * 0.35
-    );
+    float windNoiseA = snoise(vWorldPos.xz * 0.0088 + vec2(uTime * 0.015, -uTime * 0.011));
+    float windNoiseB = uShaderDetail < 0.5
+      ? windNoiseA
+      : snoise(vWorldPos.xz * 0.024 + vec2(-uTime * 0.021, uTime * 0.014) + vec2(19.2, 41.7));
+    float windPatch = smoothstep(-0.38, 0.54, windNoiseA * 0.65 + windNoiseB * 0.35);
 
     // 1. Exact analytical gradient normal from aperiodic 5-band simplex wave spectrum
     vec2 waveD = waveGrad(vWorldPos.xz, adv0, adv1, flowBlend, hasFlow, uTime, vViewDist, depth);
@@ -381,7 +384,7 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
         snoise01((vWorldPos.xz + adv0) * 1.45) * 0.62 +
         snoise01((vWorldPos.xz + adv0) * 3.7 + vec2(17.3, -9.1)) * 0.38;
       float foamNoise = foamA;
-      if (hasFlow) {
+      if (hasFlow && uShaderDetail >= 0.5) {
         float foamB =
           snoise01((vWorldPos.xz + adv1) * 1.45) * 0.62 +
           snoise01((vWorldPos.xz + adv1) * 3.7 + vec2(17.3, -9.1)) * 0.38;
@@ -453,6 +456,7 @@ export function createRealisticWaterSurface(
   segments = 160,
   extentMultiplier = 1.0,
   precomputedHeights?: Float32Array,
+  shaderDetail: ShaderDetailLevel = 'high',
 ): RealisticWaterSurface {
   const halfCore = worldSize * 0.56;
   const half = Math.max(halfCore, worldSize * extentMultiplier);
@@ -556,6 +560,9 @@ export function createRealisticWaterSurface(
     uCloudTime: { value: 0 },
     uCloudCoverage: { value: 0.42 },
     uFloodOffset: { value: 0.0 },
+    uShaderDetail: {
+      value: shaderDetail === 'low' ? 0.0 : shaderDetail === 'medium' ? 1.0 : 2.0,
+    },
   };
 
   const mat = new THREE.ShaderMaterial({

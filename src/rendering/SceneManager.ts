@@ -168,7 +168,6 @@ export class SceneManager {
     deferBuild = false,
   ) {
     this.quality = initialQuality;
-    const q = QUALITY_PRESETS[initialQuality];
 
     this.renderer = new THREE.WebGLRenderer({
       canvas,
@@ -177,8 +176,7 @@ export class SceneManager {
       antialias: false,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, q.pixelRatioCap));
-    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.applyPixelRatio();
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.AgXToneMapping;
     this.renderer.toneMappingExposure = 1.04;
@@ -217,26 +215,35 @@ export class SceneManager {
     canvas.addEventListener('pointerup', this.onPointerUpBound);
   }
 
+  private applyPixelRatio(): void {
+    const q = QUALITY_PRESETS[this.quality];
+    const w = Math.max(1, window.innerWidth);
+    const h = Math.max(1, window.innerHeight);
+    const maxDprForBudget = Math.sqrt(q.maxViewportPixels / (w * h));
+    const dpr = Math.max(0.5, Math.min(window.devicePixelRatio || 1, q.pixelRatioCap, maxDprForBudget));
+    this.renderer.setPixelRatio(dpr);
+    this.renderer.setSize(w, h);
+  }
+
   getQuality(): QualityPreset {
     return this.quality;
   }
 
   setQuality(preset: QualityPreset): void {
     if (preset === this.quality) return;
+    this.povCreatureId = null;
+    this.raindropPass?.reset();
+    this.disposeWorldScene(true);
     this.quality = preset;
-    const q = QUALITY_PRESETS[preset];
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, q.pixelRatioCap));
-    this.rebuildWorldScene(this.world);
+    this.applyPixelRatio();
     this.setupPostProcessing();
+    this.buildWorldScene(this.world);
+    this.focusFoundingVillage(this.world, false);
   }
 
   async setQualityAsync(preset: QualityPreset, onProgress?: LoadProgressCallback): Promise<void> {
     if (preset === this.quality) return;
-    this.quality = preset;
-    const q = QUALITY_PRESETS[preset];
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, q.pixelRatioCap));
-    this.setupPostProcessing();
-    await this.rebuildWorldSceneAsync(this.world, onProgress, true);
+    await this.rebuildWorldSceneAsync(this.world, onProgress, true, preset);
   }
 
   setSelection(target: SelectionTarget): void {
@@ -297,8 +304,7 @@ export class SceneManager {
     this.disposeWorldScene(true);
     if (nextQuality && nextQuality !== this.quality) {
       this.quality = nextQuality;
-      const q = QUALITY_PRESETS[nextQuality];
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, q.pixelRatioCap));
+      this.applyPixelRatio();
       this.setupPostProcessing();
     }
     this.world = newWorld;
@@ -333,15 +339,23 @@ export class SceneManager {
       this.renderer,
       q.shadowMapSize,
       this.textures.softParticle,
+      {
+        shaderDetail: q.shaderDetail,
+        weatherParticleScale: q.weatherParticleScale,
+        shadowExtentScale: q.shadowExtentScale,
+      },
     );
 
     onProgress?.(60, 'Pouring the rivers & rolling the endless sea…');
     await nextPaintFrame();
-    this.terrainRenderer = new TerrainRenderer(this.scene, world, this.textures);
+    this.terrainRenderer = new TerrainRenderer(this.scene, world, this.textures, q.shaderDetail);
 
     onProgress?.(76, 'Growing every pine, bough & blade of grass uniquely…');
     await nextPaintFrame();
-    this.floraRenderer = new FloraRenderer(this.scene, world, this.textures, q.grassMultiplier);
+    this.floraRenderer = new FloraRenderer(this.scene, world, this.textures, q.grassMultiplier, {
+      floraShadowLevel: q.floraShadowLevel,
+      shaderDetail: q.shaderDetail,
+    });
 
     onProgress?.(86, 'Thatching cottages & lighting the founding hearth…');
     await nextPaintFrame();
@@ -349,7 +363,10 @@ export class SceneManager {
 
     onProgress?.(92, 'Tailoring cloaks for foxes, ducks, otters & river koi…');
     await nextPaintFrame();
-    this.creatureRenderer = new CreatureRenderer(this.scene, world, this.textures);
+    this.creatureRenderer = new CreatureRenderer(this.scene, world, this.textures, {
+      usePhysicalMaterials: q.usePhysicalCreatureMaterials,
+      creatureShadowMaxDist: q.creatureShadowMaxDist,
+    });
     this.ambientCritterRenderer = new AmbientCritterRenderer(this.scene, world, q.grassMultiplier);
     this.waterfowlRenderer = new WaterfowlRenderer(this.scene, world, q.grassMultiplier);
     this.sportsRenderer = new SportsRenderer(this.scene, world);
@@ -420,20 +437,21 @@ export class SceneManager {
     if (!this.atmosphere || !this.terrainRenderer || !this.floraRenderer || !this.settlementRenderer || !this.creatureRenderer) {
       return;
     }
+    const q = QUALITY_PRESETS[this.quality];
     this.cameraController.update(dt);
     const focusTarget = this.cameraController.getFocusTarget(this.focusTargetScratch);
+    const isPov = this.cameraController.isInCreaturePov();
     this.atmosphere.update(this.world, dt, this.camera, focusTarget);
     const sky = this.atmosphere.getSkyLightingState();
     this.terrainRenderer.update(dt, sky);
-    this.floraRenderer.update(dt, sky, focusTarget);
+    this.floraRenderer.update(dt, sky, focusTarget, this.camera, isPov);
     this.settlementRenderer.update(dt, sky, focusTarget);
-    this.creatureRenderer.update(dt, this.selection, this.povCreatureId);
+    this.creatureRenderer.update(dt, this.selection, this.povCreatureId, focusTarget);
     this.ambientCritterRenderer?.update(dt, sky);
     this.waterfowlRenderer?.update(dt, sky);
     this.sportsRenderer?.update(dt, sky);
 
     if (this.dofPass) {
-      const isPov = this.cameraController.isInCreaturePov();
       const focusDistance = this.cameraController.getFocusDistance();
       // Adapt camera near plane with zoom distance so zoomed-out overviews get ~25x better depth precision
       const effectiveWaterLevel = this.world.getEffectiveWaterLevel();
@@ -473,7 +491,11 @@ export class SceneManager {
       const p = this.dofParamsScratch;
       p.focusDistance = focusDistance;
       p.focusRange = isPov ? 26 : Math.max(42, focusDistance * (0.95 + overviewFactor * 1.1));
-      p.maxBlur = isPov ? 0.0058 : 0.0018 * (1 - overviewFactor * 0.92);
+      p.maxBlur = !q.enableDof
+        ? 0
+        : isPov
+          ? 0.0058
+          : 0.0018 * (1 - overviewFactor * 0.92);
       p.horizonFadeStart = horizonFadeStart;
       p.horizonFadeEnd = horizonFadeEnd;
       p.worldHorizonStart = worldExtent * 0.86;
@@ -485,12 +507,12 @@ export class SceneManager {
       p.daylight = sky.daylight;
       p.waterLevel = effectiveWaterLevel;
       p.fogDensity = sky.fogDensity;
-      p.aoStrength = this.quality === 'balanced' ? 0.65 : 0.88;
+      p.aoStrength = !q.enableContactAo ? 0 : this.quality === 'balanced' ? 0.65 : 0.88;
       p.mistStrength = mistStrength * (1 - overviewFactor * 0.65);
       this.dofPass.updateParams(p);
     }
 
-    if (this.raindropPass) {
+    if (this.raindropPass && q.enableScreenRaindrops) {
       const rp = this.raindropParamsScratch;
       rp.dt = dt;
       rp.weather = this.world.weather;
@@ -560,11 +582,22 @@ export class SceneManager {
       this.renderer,
       q.shadowMapSize,
       this.textures.softParticle,
+      {
+        shaderDetail: q.shaderDetail,
+        weatherParticleScale: q.weatherParticleScale,
+        shadowExtentScale: q.shadowExtentScale,
+      },
     );
-    this.terrainRenderer = new TerrainRenderer(this.scene, world, this.textures);
-    this.floraRenderer = new FloraRenderer(this.scene, world, this.textures, q.grassMultiplier);
+    this.terrainRenderer = new TerrainRenderer(this.scene, world, this.textures, q.shaderDetail);
+    this.floraRenderer = new FloraRenderer(this.scene, world, this.textures, q.grassMultiplier, {
+      floraShadowLevel: q.floraShadowLevel,
+      shaderDetail: q.shaderDetail,
+    });
     this.settlementRenderer = new SettlementRenderer(this.scene, world, this.textures);
-    this.creatureRenderer = new CreatureRenderer(this.scene, world, this.textures);
+    this.creatureRenderer = new CreatureRenderer(this.scene, world, this.textures, {
+      usePhysicalMaterials: q.usePhysicalCreatureMaterials,
+      creatureShadowMaxDist: q.creatureShadowMaxDist,
+    });
     this.ambientCritterRenderer = new AmbientCritterRenderer(this.scene, world, q.grassMultiplier);
     this.waterfowlRenderer = new WaterfowlRenderer(this.scene, world, q.grassMultiplier);
     this.sportsRenderer = new SportsRenderer(this.scene, world);
@@ -583,11 +616,27 @@ export class SceneManager {
     );
   }
 
+  private disposePostProcessing(): void {
+    if (this.composer) {
+      for (const pass of this.composer.passes) {
+        pass.dispose?.();
+      }
+      this.composer.renderTarget1.depthTexture?.dispose();
+      this.composer.renderTarget2.depthTexture?.dispose();
+      this.composer.dispose();
+    } else {
+      this.dofPass?.dispose();
+      this.bloomPass?.dispose();
+      this.raindropPass?.dispose();
+    }
+    this.composer = null;
+    this.dofPass = null;
+    this.bloomPass = null;
+    this.raindropPass = null;
+  }
+
   private setupPostProcessing(): void {
-    this.dofPass?.dispose();
-    this.bloomPass?.dispose();
-    this.raindropPass?.dispose();
-    this.composer?.dispose();
+    this.disposePostProcessing();
     const q = QUALITY_PRESETS[this.quality];
 
     const pixelRatio = this.renderer.getPixelRatio();
@@ -617,7 +666,12 @@ export class SceneManager {
 
     composer.addPass(new RenderPass(this.scene, this.camera));
 
-    const dof = new DistanceFocusBlurPass(this.camera, q.dofTaps);
+    const dof = new DistanceFocusBlurPass(this.camera, q.dofTaps, {
+      enableDof: q.enableDof,
+      enableAo: q.enableContactAo,
+      aoHalfRes: q.aoHalfRes,
+      dofHalfRes: q.aoHalfRes,
+    });
     composer.addPass(dof);
     composer.addPass(new DivineOverlayPass(() => this.atmosphere, this.camera));
 
@@ -633,8 +687,11 @@ export class SceneManager {
       composer.addPass(bloom);
     }
 
-    const raindrop = new ScreenRaindropPass(this.world.config.seed);
-    composer.addPass(raindrop);
+    let raindrop: ScreenRaindropPass | null = null;
+    if (q.enableScreenRaindrops) {
+      raindrop = new ScreenRaindropPass(this.world.config.seed);
+      composer.addPass(raindrop);
+    }
 
     composer.addPass(new OutputPass());
 
@@ -678,9 +735,10 @@ export class SceneManager {
   private handleResize(): void {
     const w = window.innerWidth;
     const h = window.innerHeight;
+    this.applyPixelRatio();
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    this.renderer.setSize(w, h);
+    this.composer?.setPixelRatio(this.renderer.getPixelRatio());
     // composer.setSize already resizes all passes (dofPass, bloomPass) using renderer pixelRatio
     this.composer?.setSize(w, h);
   }
@@ -697,13 +755,15 @@ export class SceneManager {
     this.ambientCritterRenderer?.dispose();
     this.waterfowlRenderer?.dispose();
     this.sportsRenderer?.dispose();
+    // Guarantee zero orphaned meshes, lights, or shadow casters remain in the scene graph
+    // across live quality switches, world resets, or save loads.
+    this.scene.clear();
+    this.scene.environment = null;
+    this.scene.fog = null;
+    this.renderer.renderLists.dispose();
     if (!preserveTextures) {
       this.textures?.dispose();
       this.loadedTextureResolution = 0;
-    }
-
-    while (this.scene.children.length > 0) {
-      this.scene.remove(this.scene.children[0]);
     }
   }
 
@@ -711,11 +771,9 @@ export class SceneManager {
     window.removeEventListener('resize', this.onResizeBound);
     this.canvas.removeEventListener('pointerdown', this.onPointerDownBound);
     this.canvas.removeEventListener('pointerup', this.onPointerUpBound);
+
+    this.disposePostProcessing();
     this.disposeWorldScene();
-    this.dofPass?.dispose();
-    this.bloomPass?.dispose();
-    this.raindropPass?.dispose();
-    this.composer?.dispose();
     this.cameraController.dispose();
     this.renderer.dispose();
   }

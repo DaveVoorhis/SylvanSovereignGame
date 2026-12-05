@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { EventBus } from '@core/EventBus';
+import { FPS_CAP_OPTIONS, QUALITY_PRESETS } from '@core/Config';
 import {
   buildSaveRecord,
   DEFAULT_AUTOSAVE_SLOT_ID,
+  isFpsCap,
   isQualityPreset,
   isValidSaveRecord,
   makeManualSlotId,
@@ -773,5 +775,56 @@ describe('WorldState persistence & IndexedDB SaveStore', () => {
     );
     expect(rA.recentConversations.some((m) => m.kind === 'info_exchange')).toBe(true);
     expect(rB.recentConversations.some((m) => m.kind === 'info_exchange')).toBe(true);
+  });
+
+  it('validates and persists low quality preset and fpsCap view settings cleanly', async () => {
+    expect(QUALITY_PRESETS.low).toMatchObject({
+      pixelRatioCap: 1.0,
+      maxViewportPixels: 1_800_000,
+      shadowMapSize: 512,
+      enableBloom: false,
+      enableDof: false,
+      enableContactAo: false,
+      aoHalfRes: true,
+      enableScreenRaindrops: false,
+      shaderDetail: 'low',
+      usePhysicalCreatureMaterials: false,
+      floraShadowLevel: 'none',
+      creatureShadowMaxDist: 45,
+    });
+    expect(isQualityPreset('low')).toBe(true);
+    expect(isFpsCap(0)).toBe(true);
+    expect(isFpsCap(30)).toBe(true);
+    expect(isFpsCap(60)).toBe(true);
+    expect(isFpsCap(45)).toBe(false);
+    expect(isFpsCap('60')).toBe(false);
+    expect(isFpsCap(null)).toBe(false);
+    expect(FPS_CAP_OPTIONS.map((o) => o.value)).toEqual([0, 60, 30]);
+
+    const world = new WorldState(new EventBus(), { seed: 424242 });
+    const store = new SaveStore(createFakeIndexedDB());
+    const record = buildSaveRecord({
+      slotId: DEFAULT_AUTOSAVE_SLOT_ID,
+      name: 'Low Preset Check',
+      world,
+      view: {
+        simSpeed: 1,
+        cameraPosition: { x: 10, y: 20, z: 30 },
+        cameraTarget: { x: 0, y: 0, z: 0 },
+        cinematicDrift: false,
+        povCreatureId: null,
+        selection: null,
+        deityPanelOpen: true,
+        chroniclePanelOpen: false,
+        qualityPreset: 'low',
+        fpsCap: 30,
+      },
+    });
+
+    await store.save(record);
+    const loaded = await store.load(DEFAULT_AUTOSAVE_SLOT_ID);
+    expect(loaded).not.toBeNull();
+    expect(loaded?.view?.qualityPreset).toBe('low');
+    expect(loaded?.view?.fpsCap).toBe(30);
   });
 });

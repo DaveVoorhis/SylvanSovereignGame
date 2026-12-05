@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { ShaderDetailLevel } from '@core/Config';
 import type { BiomeType, Season } from '@core/Types';
 import type { WorldState } from '@simulation/WorldState';
 import { warpTerrainCoord } from '@simulation/terrain/TerrainMap';
@@ -19,13 +20,14 @@ interface TerrainShaderUniforms {
   uDroughtHeat: { value: number };
   uRockMap: { value: THREE.Texture | null };
   uHasRockMap: { value: number };
+  uShaderDetail: { value: number };
 }
 
 function enhanceTerrainMaterial(
   mat: THREE.MeshStandardMaterial,
   uniforms: TerrainShaderUniforms,
 ): void {
-  mat.customProgramCacheKey = () => 'forest-realistic-terrain-v5';
+  mat.customProgramCacheKey = () => 'forest-realistic-terrain-v6';
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uWaterLevel = uniforms.uWaterLevel;
     shader.uniforms.uRainWetness = uniforms.uRainWetness;
@@ -36,6 +38,7 @@ function enhanceTerrainMaterial(
     shader.uniforms.uDroughtHeat = uniforms.uDroughtHeat;
     shader.uniforms.uRockMap = uniforms.uRockMap;
     shader.uniforms.uHasRockMap = uniforms.uHasRockMap;
+    shader.uniforms.uShaderDetail = uniforms.uShaderDetail;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -65,6 +68,7 @@ function enhanceTerrainMaterial(
         uniform float uDroughtHeat;
         uniform sampler2D uRockMap;
         uniform float uHasRockMap;
+        uniform float uShaderDetail;
         varying vec3 vTerrainWorldPos;
         varying vec3 vTerrainWorldNormal;
 
@@ -89,7 +93,9 @@ function enhanceTerrainMaterial(
           float v = 0.0;
           float a = 0.5;
           mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+          int oct = uShaderDetail < 0.5 ? 2 : (uShaderDetail < 1.5 ? 3 : 4);
           for (int i = 0; i < 4; i++) {
+            if (i >= oct) break;
             v += a * tNoise2(p);
             p = rot * p * 2.03 + vec2(13.1, 7.9);
             a *= 0.5;
@@ -176,7 +182,7 @@ function enhanceTerrainMaterial(
         `// 4. Drifting cumulus cloud shadows synchronized with AtmosphereSystem sky dome (linear HDR space)
         if (uDaylight > 0.001) {
           vec2 cShadowUv = vTerrainWorldPos.xz * 0.0046 + vec2(uCloudTime * 0.011, uCloudTime * 0.0045);
-          float cNoise = tFbm(cShadowUv);
+          float cNoise = uShaderDetail < 0.5 ? tNoise2(cShadowUv) : tFbm(cShadowUv);
           float cThresh = mix(0.64, 0.34, clamp(uCloudCoverage, 0.0, 1.0));
           float cloudShadow = smoothstep(cThresh, cThresh + 0.22, cNoise);
           float shadowDim = mix(1.0, 0.72, cloudShadow * uDaylight * (1.0 - uCloudCoverage * 0.35));
@@ -207,6 +213,7 @@ export class TerrainRenderer {
     scene: THREE.Scene,
     private readonly world: WorldState,
     textures: TextureLibrary,
+    shaderDetail: ShaderDetailLevel = 'high',
   ) {
     const { worldSize, terrainSegments } = world.config;
     const totalSegments = Math.max(300, terrainSegments + 52);
@@ -257,6 +264,9 @@ export class TerrainRenderer {
       uDroughtHeat: { value: 0.0 },
       uRockMap: { value: textures.rock?.map ?? null },
       uHasRockMap: { value: textures.rock?.map ? 1.0 : 0.0 },
+      uShaderDetail: {
+        value: shaderDetail === 'low' ? 0.0 : shaderDetail === 'medium' ? 1.0 : 2.0,
+      },
     };
 
     this.terrainMaterial = new THREE.MeshStandardMaterial({
@@ -289,6 +299,7 @@ export class TerrainRenderer {
       totalSegments,
       6.5,
       gridHeights,
+      shaderDetail,
     );
     this.waterMesh = this.waterSurface.mesh;
     scene.add(this.waterMesh);
@@ -569,6 +580,8 @@ export class TerrainRenderer {
   }
 
   dispose(): void {
+    this.terrainMesh.parent?.remove(this.terrainMesh);
+    this.waterMesh.parent?.remove(this.waterMesh);
     this.terrainMesh.geometry.dispose();
     this.terrainMaterial.dispose();
     this.waterSurface.dispose();

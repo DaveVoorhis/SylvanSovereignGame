@@ -1289,6 +1289,7 @@ export function buildProceduralGroundFlora(
   windUniforms: GroundFloraWindUniforms,
   grassMultiplier: number,
   mapHalfExtent: number,
+  allowGroundShadows = true,
 ): GroundFloraBuildResult {
   const group = new THREE.Group();
   group.name = 'procedural-ground-flora';
@@ -1391,7 +1392,7 @@ export function buildProceduralGroundFlora(
 
       for (const chunk of chunks) {
         const primaryMesh = new THREE.InstancedMesh(pGeo, primaryMat, chunk.length);
-        primaryMesh.castShadow = castShadow;
+        primaryMesh.castShadow = allowGroundShadows && castShadow;
         primaryMesh.receiveShadow = true;
 
         const secondaryMesh =

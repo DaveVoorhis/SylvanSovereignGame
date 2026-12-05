@@ -1,9 +1,10 @@
-import type { QualityPreset } from './Config';
+import type { FpsCap, QualityPreset } from './Config';
 import { EventBus } from './EventBus';
 import { AudioEngine } from '@audio/AudioEngine';
 import {
   buildSaveRecord,
   DEFAULT_AUTOSAVE_SLOT_ID,
+  isFpsCap,
   isQualityPreset,
   makeManualSlotId,
   SaveStore,
@@ -25,6 +26,7 @@ import { nextPaintFrame, type SplashScreen } from '@ui/SplashScreen';
 
 const AUTOSAVE_INTERVAL_SEC = 25;
 const QUALITY_STORAGE_KEY = 'sylvan-sovereign:qualityPreset';
+const FPS_CAP_STORAGE_KEY = 'sylvan-sovereign:fpsCap';
 
 function readStoredQualityPreset(): QualityPreset | null {
   try {
@@ -40,6 +42,27 @@ function writeStoredQualityPreset(preset: QualityPreset): void {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
     window.localStorage.setItem(QUALITY_STORAGE_KEY, preset);
+  } catch {
+    // Ignore storage quota / private browsing errors
+  }
+}
+
+function readStoredFpsCap(): FpsCap | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(FPS_CAP_STORAGE_KEY);
+    if (raw === null) return null;
+    const parsed = Number(raw);
+    return isFpsCap(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredFpsCap(cap: FpsCap): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(FPS_CAP_STORAGE_KEY, String(cap));
   } catch {
     // Ignore storage quota / private browsing errors
   }
@@ -78,6 +101,7 @@ export class GameEngine {
   private readonly saveStore: SaveStore;
 
   private simSpeed = 1;
+  private fpsCap: FpsCap = 0;
   private selection: SelectionTarget = null;
   private povCreatureId: string | null = null;
   private povBobPhase = 0;
@@ -157,6 +181,9 @@ export class GameEngine {
     const initialQuality: QualityPreset = isQualityPreset(savedView?.qualityPreset)
       ? savedView.qualityPreset
       : readStoredQualityPreset() ?? 'high';
+    const initialFpsCap: FpsCap = isFpsCap(savedView?.fpsCap)
+      ? savedView.fpsCap
+      : readStoredFpsCap() ?? 0;
 
     const engine = new GameEngine(canvas, hudRoot, {
       bus,
@@ -165,6 +192,7 @@ export class GameEngine {
       deferSceneBuild: true,
       splash: splash ?? null,
       initialQuality,
+      initialFpsCap,
     });
     await engine.sceneManager.buildWorldSceneAsync(
       world,
@@ -190,6 +218,7 @@ export class GameEngine {
       deferSceneBuild?: boolean;
       splash?: SplashScreen | null;
       initialQuality?: QualityPreset;
+      initialFpsCap?: FpsCap;
     },
   ) {
     this.bus = init?.bus ?? new EventBus();
@@ -197,6 +226,7 @@ export class GameEngine {
     this.saveStore = init?.saveStore ?? new SaveStore();
     this.world = init?.world ?? new WorldState(this.bus, { seed: resolveInitialSeed(), initialWaterwaySettlements: 1 });
     const initialQuality = init?.initialQuality ?? 'high';
+    this.fpsCap = init?.initialFpsCap ?? readStoredFpsCap() ?? 0;
     this.sceneManager = new SceneManager(canvas, this.world, initialQuality, init?.deferSceneBuild ?? false);
     this.audio = new AudioEngine(this.bus);
 
@@ -250,6 +280,9 @@ export class GameEngine {
       },
       onChangeQuality: (preset: QualityPreset) => {
         void this.changeQualityAsync(preset);
+      },
+      onChangeFpsCap: (cap: FpsCap) => {
+        this.setFpsCap(cap);
       },
       onWhisper: (intent) => {
         const msg = this.world.deity.receiveSpectatorWhisper(intent, this.world);
@@ -345,6 +378,7 @@ export class GameEngine {
       },
     });
     this.hud.setQualityPreset(initialQuality);
+    this.hud.setFpsCap(this.fpsCap);
     this.hud.setFullscreenActive(this.isDocumentFullscreen());
     this.hud.setMuted(this.audio.isMuted());
 
@@ -443,6 +477,18 @@ export class GameEngine {
     window.addEventListener('pagehide', this.onPageHideBound);
 
     this.refreshHudNow();
+  }
+
+  getFpsCap(): FpsCap {
+    return this.fpsCap;
+  }
+
+  setFpsCap(cap: FpsCap): void {
+    if (this.fpsCap === cap) return;
+    this.fpsCap = cap;
+    writeStoredFpsCap(cap);
+    this.hud.setFpsCap(cap);
+    this.schedulePeriodicAutosave();
   }
 
   isZenMode(): boolean {
@@ -754,8 +800,20 @@ export class GameEngine {
     if (this.rafId !== null) return;
     this.lastFrameMs = performance.now();
     const loop = (now: number) => {
-      const realDt = Math.min(0.05, Math.max(0.001, (now - this.lastFrameMs) / 1000));
-      this.lastFrameMs = now;
+      const elapsedMs = now - this.lastFrameMs;
+      if (this.fpsCap > 0) {
+        const minFrameMs = 1000 / this.fpsCap;
+        if (elapsedMs + 1.0 < minFrameMs) {
+          this.rafId = requestAnimationFrame(loop);
+          return;
+        }
+        const overshoot = elapsedMs - minFrameMs;
+        this.lastFrameMs = overshoot >= 0 && overshoot < minFrameMs * 0.5 ? now - overshoot : now;
+      } else {
+        this.lastFrameMs = now;
+      }
+
+      const realDt = Math.min(0.05, Math.max(0.001, elapsedMs / 1000));
 
       let triggerPeriodicAutosave = false;
       if (!this.isRebuilding && this.simSpeed > 0) {
@@ -892,6 +950,7 @@ export class GameEngine {
       deityPanelOpen: this.hud.isDeityPanelOpen(),
       chroniclePanelOpen: this.hud.isChroniclePanelOpen(),
       qualityPreset: this.sceneManager.getQuality(),
+      fpsCap: this.fpsCap,
       panelPositions: this.hud.getPanelPositions(),
     };
   }
@@ -901,6 +960,11 @@ export class GameEngine {
     this.hud.setActiveSpeed(view.simSpeed);
     if (isQualityPreset(view.qualityPreset)) {
       this.hud.setQualityPreset(view.qualityPreset);
+    }
+    if (isFpsCap(view.fpsCap)) {
+      this.fpsCap = view.fpsCap;
+      this.hud.setFpsCap(view.fpsCap);
+      writeStoredFpsCap(view.fpsCap);
     }
     this.sceneManager.cameraController.setWorldViewState({
       position: view.cameraPosition,
@@ -1065,6 +1129,7 @@ export class GameEngine {
     if (this.isRebuilding || preset === this.sceneManager.getQuality()) return;
     this.isRebuilding = true;
     writeStoredQualityPreset(preset);
+    const prevView = this.captureViewState();
     try {
       this.splash?.show('Refining woodland craft & morning light…');
       this.splash?.setProgress(16, 'Recalibrating shadows, textures & optical lens…');
@@ -1073,6 +1138,7 @@ export class GameEngine {
       await this.sceneManager.setQualityAsync(preset, (pct, label) =>
         this.splash?.setProgress(pct, label),
       );
+      this.applyViewState({ ...prevView, qualityPreset: preset });
       this.hud.setQualityPreset(preset);
       await this.persistAutosaveQuietly(true);
       this.lastFrameMs = performance.now();

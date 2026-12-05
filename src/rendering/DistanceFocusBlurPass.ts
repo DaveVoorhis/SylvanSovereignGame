@@ -1,6 +1,13 @@
 import * as THREE from 'three';
 import { FullScreenQuad, Pass } from 'three/examples/jsm/postprocessing/Pass.js';
 
+export interface DistanceFocusOptions {
+  enableDof?: boolean;
+  enableAo?: boolean;
+  aoHalfRes?: boolean;
+  dofHalfRes?: boolean;
+}
+
 export interface DistanceFocusParams {
   focusDistance: number;
   focusRange: number;
@@ -29,38 +36,16 @@ const VERTEX_SHADER = /* glsl */ `
   }
 `;
 
-const FRAGMENT_SHADER = /* glsl */ `
+const AO_COMMON_GLSL = /* glsl */ `
   #include <packing>
 
-  uniform sampler2D tDiffuse;
   uniform sampler2D tDepth;
   uniform float uNear;
   uniform float uFar;
-  uniform float uAspect;
   uniform float uInvAspect;
   uniform vec2 uProjScale;
   uniform vec2 uTexelSize;
-  uniform mat4 uInvProjectionMatrix;
-  uniform mat4 uCameraWorldMatrix;
-  uniform float uFocusDistance;
-  uniform float uFocusRange;
-  uniform float uMaxBlur;
-  uniform float uHorizonFadeStart;
-  uniform float uHorizonFadeEnd;
-  uniform float uWorldHorizonStart;
-  uniform float uWorldHorizonEnd;
-  uniform vec3 uHorizonColor;
-  uniform vec3 uSunDirection;
-  uniform vec3 uSunColor;
-  uniform float uDaylight;
-  uniform float uWaterLevel;
-  uniform float uFogDensity;
   uniform float uAoStrength;
-  uniform float uMistStrength;
-  uniform float uIsPov;
-  uniform int uTaps;
-
-  varying vec2 vUv;
 
   float getViewDist(float rawDepth) {
     float viewZ = perspectiveDepthToViewZ(rawDepth, uNear, uFar);
@@ -158,6 +143,130 @@ const FRAGMENT_SHADER = /* glsl */ `
     float ao = 1.0 - clamp((occ / 8.0) * 1.95 * uAoStrength * distFade, 0.0, 0.58);
     return ao;
   }
+`;
+
+const HALF_RES_AO_FRAGMENT_SHADER = /* glsl */ `
+  varying vec2 vUv;
+  ${AO_COMMON_GLSL}
+
+  void main() {
+    float centerDepth = texture2D(tDepth, vUv).x;
+    float centerDist = getViewDist(centerDepth);
+    if (isSkyPixel(centerDepth, centerDist) || centerDist >= 185.0 || uAoStrength <= 0.001) {
+      gl_FragColor = vec4(1.0);
+      return;
+    }
+    vec3 viewPos = vec3((vUv * 2.0 - 1.0) * uProjScale * centerDist, -centerDist);
+    float radialDist = length(viewPos);
+    float ign = interleavedGradientNoise(gl_FragCoord.xy);
+    float ao = computeContactAO(vUv, viewPos, radialDist, ign);
+    gl_FragColor = vec4(ao, ao, ao, 1.0);
+  }
+`;
+
+const HALF_RES_DOF_FRAGMENT_SHADER = /* glsl */ `
+  uniform sampler2D tDiffuse;
+  uniform float uFocusDistance;
+  uniform float uFocusRange;
+  uniform float uMaxBlur;
+  uniform float uIsPov;
+  uniform int uTaps;
+  varying vec2 vUv;
+  ${AO_COMMON_GLSL}
+
+  float computeCoC(float viewDist, float rawDepth) {
+    if (isSkyPixel(rawDepth, viewDist)) {
+      return mix(0.28, 0.72, uIsPov);
+    }
+    float farStart = uFocusDistance + uFocusRange * 0.55;
+    float farEnd = uFocusDistance + uFocusRange * 3.1;
+    float farCoc = smoothstep(farStart, farEnd, viewDist);
+    float nearCoc = uIsPov * smoothstep(2.2, 0.35, viewDist) * 0.45;
+    return clamp(max(farCoc, nearCoc), 0.0, 1.0);
+  }
+
+  void main() {
+    vec4 centerColor = texture2D(tDiffuse, vUv);
+    float centerDepth = texture2D(tDepth, vUv).x;
+    float centerDist = getViewDist(centerDepth);
+    if (isSkyPixel(centerDepth, centerDist)) {
+      gl_FragColor = vec4(centerColor.rgb, 0.0);
+      return;
+    }
+    float centerCoc = computeCoC(centerDist, centerDepth);
+    if (centerCoc <= 0.02 || uMaxBlur <= 0.00015) {
+      gl_FragColor = vec4(centerColor.rgb, 0.0);
+      return;
+    }
+
+    float ign = interleavedGradientNoise(gl_FragCoord.xy);
+    float blurRadius = centerCoc * uMaxBlur;
+    vec2 aspectScale = vec2(uInvAspect, 1.0);
+    const float GOLDEN_ANGLE = 2.39996323;
+    const mat2 GOLDEN_ROT = mat2(-0.73736888, 0.67549029, -0.67549029, -0.73736888);
+    int effectiveTaps = min(max(uTaps, 6), 14);
+    float tapCountF = float(effectiveTaps);
+    float startTheta = 0.5 * GOLDEN_ANGLE + ign * 6.2831853;
+    vec2 rotDir = vec2(cos(startTheta), sin(startTheta));
+
+    vec3 accum = centerColor.rgb;
+    float totalWeight = 1.0;
+    for (int i = 0; i < 14; i++) {
+      if (i >= effectiveTaps) break;
+      float fi = float(i) + 0.5;
+      float r = sqrt(fi / tapCountF);
+      vec2 offset = rotDir * (r * blurRadius) * aspectScale;
+      rotDir = GOLDEN_ROT * rotDir;
+      vec2 sampleUv = clamp(vUv + offset, vec2(0.001), vec2(0.999));
+
+      float sampleDepth = texture2D(tDepth, sampleUv).x;
+      float sampleDist = getViewDist(sampleDepth);
+      float sampleCoc = computeCoC(sampleDist, sampleDepth);
+
+      // Prevent crisp foreground silhouettes from bleeding onto soft distant landscapes
+      float behindOrSame = smoothstep(-2.0, 4.0, sampleDist - centerDist);
+      float weight = mix(sampleCoc, 1.0, behindOrSame) * (0.35 + 0.65 * (1.0 - r * 0.45));
+
+      vec3 sampleRgb = texture2D(tDiffuse, sampleUv).rgb;
+      accum += sampleRgb * weight;
+      totalWeight += weight;
+    }
+
+    gl_FragColor = vec4(accum / totalWeight, smoothstep(0.02, 0.22, centerCoc));
+  }
+`;
+
+const FRAGMENT_SHADER = /* glsl */ `
+  uniform sampler2D tDiffuse;
+  uniform sampler2D tAo;
+  uniform sampler2D tDof;
+  uniform float uAspect;
+  uniform mat4 uInvProjectionMatrix;
+  uniform mat4 uCameraWorldMatrix;
+  uniform float uFocusDistance;
+  uniform float uFocusRange;
+  uniform float uMaxBlur;
+  uniform float uHorizonFadeStart;
+  uniform float uHorizonFadeEnd;
+  uniform float uWorldHorizonStart;
+  uniform float uWorldHorizonEnd;
+  uniform vec3 uHorizonColor;
+  uniform vec3 uSunDirection;
+  uniform vec3 uSunColor;
+  uniform float uDaylight;
+  uniform float uWaterLevel;
+  uniform float uFogDensity;
+  uniform float uMistStrength;
+  uniform float uIsPov;
+  uniform float uEnableDof;
+  uniform float uEnableAo;
+  uniform float uUseExternalAo;
+  uniform float uUseExternalDof;
+  uniform int uTaps;
+
+  varying vec2 vUv;
+
+  ${AO_COMMON_GLSL}
 
   // Natural optical Depth-of-Field (no miniature tilt-shift blur in orbit mode)
   float computeCoC(float viewDist, float rawDepth) {
@@ -177,55 +286,68 @@ const FRAGMENT_SHADER = /* glsl */ `
     vec4 centerColor = texture2D(tDiffuse, vUv);
     float centerDepth = texture2D(tDepth, vUv).x;
     float centerDist = getViewDist(centerDepth);
-    float centerCoc = computeCoC(centerDist, centerDepth);
+    bool centerIsSky = isSkyPixel(centerDepth, centerDist);
     float ign = interleavedGradientNoise(gl_FragCoord.xy);
 
     vec3 accum = centerColor.rgb;
     float totalWeight = 1.0;
 
-    if (centerCoc > 0.02 && uMaxBlur > 0.00015) {
-      float blurRadius = centerCoc * uMaxBlur;
-      vec2 aspectScale = vec2(uInvAspect, 1.0);
-      const float GOLDEN_ANGLE = 2.39996323;
-      const mat2 GOLDEN_ROT = mat2(-0.73736888, 0.67549029, -0.67549029, -0.73736888);
-      float tapCountF = float(max(uTaps, 6));
-      float startTheta = 0.5 * GOLDEN_ANGLE + ign * 6.2831853;
-      vec2 rotDir = vec2(cos(startTheta), sin(startTheta));
+    if (!centerIsSky && uEnableDof > 0.5 && uMaxBlur > 0.00015) {
+      float centerCoc = computeCoC(centerDist, centerDepth);
+      if (centerCoc > 0.02) {
+        if (uUseExternalDof > 0.5) {
+          vec4 dofSample = texture2D(tDof, vUv);
+          float dofMix = smoothstep(0.02, 0.24, centerCoc) * dofSample.a;
+          accum = mix(centerColor.rgb, dofSample.rgb, dofMix);
+        } else {
+          float blurRadius = centerCoc * uMaxBlur;
+          vec2 aspectScale = vec2(uInvAspect, 1.0);
+          const float GOLDEN_ANGLE = 2.39996323;
+          const mat2 GOLDEN_ROT = mat2(-0.73736888, 0.67549029, -0.67549029, -0.73736888);
+          float tapCountF = float(max(uTaps, 6));
+          float startTheta = 0.5 * GOLDEN_ANGLE + ign * 6.2831853;
+          vec2 rotDir = vec2(cos(startTheta), sin(startTheta));
 
-      for (int i = 0; i < 20; i++) {
-        if (i >= uTaps) break;
-        float fi = float(i) + 0.5;
-        float r = sqrt(fi / tapCountF);
-        vec2 offset = rotDir * (r * blurRadius) * aspectScale;
-        rotDir = GOLDEN_ROT * rotDir;
-        vec2 sampleUv = clamp(vUv + offset, vec2(0.001), vec2(0.999));
+          for (int i = 0; i < 20; i++) {
+            if (i >= uTaps) break;
+            float fi = float(i) + 0.5;
+            float r = sqrt(fi / tapCountF);
+            vec2 offset = rotDir * (r * blurRadius) * aspectScale;
+            rotDir = GOLDEN_ROT * rotDir;
+            vec2 sampleUv = clamp(vUv + offset, vec2(0.001), vec2(0.999));
 
-        float sampleDepth = texture2D(tDepth, sampleUv).x;
-        float sampleDist = getViewDist(sampleDepth);
-        float sampleCoc = computeCoC(sampleDist, sampleDepth);
+            float sampleDepth = texture2D(tDepth, sampleUv).x;
+            float sampleDist = getViewDist(sampleDepth);
+            float sampleCoc = computeCoC(sampleDist, sampleDepth);
 
-        // Prevent crisp foreground silhouettes from bleeding onto soft distant landscapes
-        float behindOrSame = smoothstep(-2.0, 4.0, sampleDist - centerDist);
-        float weight = mix(sampleCoc, 1.0, behindOrSame) * (0.35 + 0.65 * (1.0 - r * 0.45));
+            // Prevent crisp foreground silhouettes from bleeding onto soft distant landscapes
+            float behindOrSame = smoothstep(-2.0, 4.0, sampleDist - centerDist);
+            float weight = mix(sampleCoc, 1.0, behindOrSame) * (0.35 + 0.65 * (1.0 - r * 0.45));
 
-        vec3 sampleRgb = texture2D(tDiffuse, sampleUv).rgb;
-        accum += sampleRgb * weight;
-        totalWeight += weight;
+            vec3 sampleRgb = texture2D(tDiffuse, sampleUv).rgb;
+            accum += sampleRgb * weight;
+            totalWeight += weight;
+          }
+        }
       }
     }
 
     vec3 color = accum / totalWeight;
 
     // Contact Ambient Occlusion + Height Valley Mist + Mie Atmospheric In-Scattering
-    if (!isSkyPixel(centerDepth, centerDist)) {
+    if (!centerIsSky) {
       vec3 viewPos = vec3((vUv * 2.0 - 1.0) * uProjScale * centerDist, -centerDist);
       float radialDist = length(viewPos);
 
       // 1. Grounded crevice/contact AO around roots, paws, boulders, foundations, and eaves
-      float ao = computeContactAO(vUv, viewPos, radialDist, ign);
-      // Tint occluded crevices subtly toward cool ambient sky rather than muddy black
-      vec3 aoTint = mix(vec3(0.76, 0.80, 0.86), vec3(1.0), ao);
-      color *= mix(vec3(ao), aoTint, 0.25);
+      if (uEnableAo > 0.5 && uAoStrength > 0.001) {
+        float ao = uUseExternalAo > 0.5
+          ? texture2D(tAo, vUv).r
+          : computeContactAO(vUv, viewPos, radialDist, ign);
+        // Tint occluded crevices subtly toward cool ambient sky rather than muddy black
+        vec3 aoTint = mix(vec3(0.76, 0.80, 0.86), vec3(1.0), ao);
+        color *= mix(vec3(ao), aoTint, 0.25);
+      }
 
       // 2. World-space height-based river valley mist & warm Mie sun forward-scattering
       vec3 worldPos = (uCameraWorldMatrix * vec4(viewPos, 1.0)).xyz;
@@ -288,26 +410,43 @@ const FRAGMENT_SHADER = /* glsl */ `
 
 /**
  * Hardware-depth-driven Natural Realism Post-Processing Pass:
- * - Depth-reconstructed Screen-Space Contact AO (zero extra scene draw calls)
+ * - Depth-reconstructed Screen-Space Contact AO (zero extra scene draw calls, optional half-res pass)
  * - Exponential world-height valley mist & Mie sun forward-scattering
- * - Physically motivated optical Depth-of-Field (without miniature tilt-shift)
+ * - Physically motivated optical Depth-of-Field (without miniature tilt-shift, skipping sky pixels)
  * - Seamless infinite horizon dissolve & anti-banding filmic micro-dither
  */
 export class DistanceFocusBlurPass extends Pass {
   readonly material: THREE.ShaderMaterial;
   private readonly fsQuad: FullScreenQuad;
+  private enableDof: boolean;
+  private enableAo: boolean;
+  private aoHalfRes: boolean;
+  private dofHalfRes: boolean;
+  private aoTarget: THREE.WebGLRenderTarget | null = null;
+  private aoMaterial: THREE.ShaderMaterial | null = null;
+  private aoQuad: FullScreenQuad | null = null;
+  private dofTarget: THREE.WebGLRenderTarget | null = null;
+  private dofMaterial: THREE.ShaderMaterial | null = null;
+  private dofQuad: FullScreenQuad | null = null;
 
   constructor(
     private readonly camera: THREE.PerspectiveCamera,
     taps = 16,
+    options?: DistanceFocusOptions,
   ) {
     super();
     this.needsSwap = true;
+    this.enableDof = options?.enableDof ?? true;
+    this.enableAo = options?.enableAo ?? true;
+    this.aoHalfRes = options?.aoHalfRes ?? false;
+    this.dofHalfRes = options?.dofHalfRes ?? this.aoHalfRes;
 
     this.material = new THREE.ShaderMaterial({
       uniforms: {
         tDiffuse: { value: null },
         tDepth: { value: null },
+        tAo: { value: null },
+        tDof: { value: null },
         uNear: { value: camera.near },
         uFar: { value: camera.far },
         uAspect: { value: camera.aspect },
@@ -337,6 +476,10 @@ export class DistanceFocusBlurPass extends Pass {
         uAoStrength: { value: 0.85 },
         uMistStrength: { value: 0.45 },
         uIsPov: { value: 0.0 },
+        uEnableDof: { value: this.enableDof ? 1.0 : 0.0 },
+        uEnableAo: { value: this.enableAo ? 1.0 : 0.0 },
+        uUseExternalAo: { value: 0.0 },
+        uUseExternalDof: { value: 0.0 },
         uTaps: { value: Math.max(6, Math.min(20, taps)) },
       },
       vertexShader: VERTEX_SHADER,
@@ -350,6 +493,32 @@ export class DistanceFocusBlurPass extends Pass {
 
   setTaps(taps: number): void {
     this.material.uniforms.uTaps.value = Math.max(6, Math.min(20, taps));
+  }
+
+  setOptions(options: DistanceFocusOptions & { taps?: number }): void {
+    if (options.taps !== undefined) {
+      this.setTaps(options.taps);
+    }
+    if (options.enableDof !== undefined) {
+      this.enableDof = options.enableDof;
+      this.material.uniforms.uEnableDof.value = this.enableDof ? 1.0 : 0.0;
+    }
+    if (options.enableAo !== undefined) {
+      this.enableAo = options.enableAo;
+      this.material.uniforms.uEnableAo.value = this.enableAo ? 1.0 : 0.0;
+    }
+    if (options.aoHalfRes !== undefined) {
+      this.aoHalfRes = options.aoHalfRes;
+      if (!this.aoHalfRes) {
+        this.material.uniforms.uUseExternalAo.value = 0.0;
+      }
+    }
+    if (options.dofHalfRes !== undefined) {
+      this.dofHalfRes = options.dofHalfRes;
+      if (!this.dofHalfRes) {
+        this.material.uniforms.uUseExternalDof.value = 0.0;
+      }
+    }
   }
 
   updateParams(params: DistanceFocusParams): void {
@@ -395,6 +564,93 @@ export class DistanceFocusBlurPass extends Pass {
     }
   }
 
+  private ensureHalfResAoResources(fullWidth: number, fullHeight: number): void {
+    const halfW = Math.max(1, Math.floor(fullWidth * 0.5));
+    const halfH = Math.max(1, Math.floor(fullHeight * 0.5));
+
+    if (!this.aoTarget) {
+      this.aoTarget = new THREE.WebGLRenderTarget(halfW, halfH, {
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        format: THREE.RGBAFormat,
+        type: THREE.UnsignedByteType,
+        depthBuffer: false,
+        stencilBuffer: false,
+      });
+    } else if (this.aoTarget.width !== halfW || this.aoTarget.height !== halfH) {
+      this.aoTarget.setSize(halfW, halfH);
+    }
+
+    if (!this.aoMaterial) {
+      const u = this.material.uniforms;
+      this.aoMaterial = new THREE.ShaderMaterial({
+        uniforms: {
+          tDepth: { value: null },
+          uNear: { value: u.uNear.value },
+          uFar: { value: u.uFar.value },
+          uInvAspect: { value: u.uInvAspect.value },
+          uProjScale: { value: (u.uProjScale.value as THREE.Vector2).clone() },
+          uTexelSize: { value: (u.uTexelSize.value as THREE.Vector2).clone() },
+          uAoStrength: { value: u.uAoStrength.value },
+        },
+        vertexShader: VERTEX_SHADER,
+        fragmentShader: HALF_RES_AO_FRAGMENT_SHADER,
+        depthTest: false,
+        depthWrite: false,
+      });
+      this.aoQuad = new FullScreenQuad(this.aoMaterial);
+    }
+  }
+
+  private ensureHalfResDofResources(
+    fullWidth: number,
+    fullHeight: number,
+    textureType: THREE.TextureDataType,
+  ): void {
+    const halfW = Math.max(1, Math.floor(fullWidth * 0.5));
+    const halfH = Math.max(1, Math.floor(fullHeight * 0.5));
+
+    if (!this.dofTarget || this.dofTarget.texture.type !== textureType) {
+      this.dofTarget?.dispose();
+      this.dofTarget = new THREE.WebGLRenderTarget(halfW, halfH, {
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        format: THREE.RGBAFormat,
+        type: textureType,
+        depthBuffer: false,
+        stencilBuffer: false,
+      });
+    } else if (this.dofTarget.width !== halfW || this.dofTarget.height !== halfH) {
+      this.dofTarget.setSize(halfW, halfH);
+    }
+
+    if (!this.dofMaterial) {
+      const u = this.material.uniforms;
+      this.dofMaterial = new THREE.ShaderMaterial({
+        uniforms: {
+          tDiffuse: { value: null },
+          tDepth: { value: null },
+          uNear: { value: u.uNear.value },
+          uFar: { value: u.uFar.value },
+          uInvAspect: { value: u.uInvAspect.value },
+          uProjScale: { value: (u.uProjScale.value as THREE.Vector2).clone() },
+          uTexelSize: { value: (u.uTexelSize.value as THREE.Vector2).clone() },
+          uAoStrength: { value: 0.0 },
+          uFocusDistance: { value: u.uFocusDistance.value },
+          uFocusRange: { value: u.uFocusRange.value },
+          uMaxBlur: { value: u.uMaxBlur.value },
+          uIsPov: { value: u.uIsPov.value },
+          uTaps: { value: u.uTaps.value },
+        },
+        vertexShader: VERTEX_SHADER,
+        fragmentShader: HALF_RES_DOF_FRAGMENT_SHADER,
+        depthTest: false,
+        depthWrite: false,
+      });
+      this.dofQuad = new FullScreenQuad(this.dofMaterial);
+    }
+  }
+
   override render(
     renderer: THREE.WebGLRenderer,
     writeBuffer: THREE.WebGLRenderTarget,
@@ -417,6 +673,82 @@ export class DistanceFocusBlurPass extends Pass {
       (u.uTexelSize.value as THREE.Vector2).set(1 / readBuffer.width, 1 / readBuffer.height);
     }
 
+    const useHalfResAo =
+      this.aoHalfRes &&
+      this.enableAo &&
+      (u.uAoStrength.value as number) > 0.001 &&
+      Boolean(readBuffer.depthTexture) &&
+      readBuffer.width > 1 &&
+      readBuffer.height > 1;
+
+    if (useHalfResAo) {
+      this.ensureHalfResAoResources(readBuffer.width, readBuffer.height);
+      if (this.aoMaterial && this.aoQuad && this.aoTarget) {
+        const au = this.aoMaterial.uniforms;
+        au.tDepth.value = readBuffer.depthTexture;
+        au.uNear.value = this.camera.near;
+        au.uFar.value = this.camera.far;
+        au.uInvAspect.value = u.uInvAspect.value;
+        (au.uProjScale.value as THREE.Vector2).copy(u.uProjScale.value as THREE.Vector2);
+        (au.uTexelSize.value as THREE.Vector2).copy(u.uTexelSize.value as THREE.Vector2);
+        au.uAoStrength.value = u.uAoStrength.value;
+
+        renderer.setRenderTarget(this.aoTarget);
+        this.aoQuad.render(renderer);
+
+        u.tAo.value = this.aoTarget.texture;
+        u.uUseExternalAo.value = 1.0;
+      } else {
+        u.uUseExternalAo.value = 0.0;
+      }
+    } else {
+      u.uUseExternalAo.value = 0.0;
+    }
+
+    // Half-resolution DoF bokeh pass cuts Eye View fragment work by ~4x (where wide lens blur
+    // covers ~95% of non-sky pixels) while full-res CoC compositing keeps in-focus subjects razor sharp.
+    const isPov = (u.uIsPov.value as number) > 0.5;
+    const useHalfResDof =
+      (this.dofHalfRes || isPov) &&
+      this.enableDof &&
+      (u.uMaxBlur.value as number) > 0.00015 &&
+      Boolean(readBuffer.depthTexture) &&
+      readBuffer.width > 1 &&
+      readBuffer.height > 1;
+
+    if (useHalfResDof) {
+      this.ensureHalfResDofResources(
+        readBuffer.width,
+        readBuffer.height,
+        readBuffer.texture.type,
+      );
+      if (this.dofMaterial && this.dofQuad && this.dofTarget) {
+        const du = this.dofMaterial.uniforms;
+        du.tDiffuse.value = readBuffer.texture;
+        du.tDepth.value = readBuffer.depthTexture;
+        du.uNear.value = this.camera.near;
+        du.uFar.value = this.camera.far;
+        du.uInvAspect.value = u.uInvAspect.value;
+        (du.uProjScale.value as THREE.Vector2).copy(u.uProjScale.value as THREE.Vector2);
+        (du.uTexelSize.value as THREE.Vector2).copy(u.uTexelSize.value as THREE.Vector2);
+        du.uFocusDistance.value = u.uFocusDistance.value;
+        du.uFocusRange.value = u.uFocusRange.value;
+        du.uMaxBlur.value = u.uMaxBlur.value;
+        du.uIsPov.value = u.uIsPov.value;
+        du.uTaps.value = u.uTaps.value;
+
+        renderer.setRenderTarget(this.dofTarget);
+        this.dofQuad.render(renderer);
+
+        u.tDof.value = this.dofTarget.texture;
+        u.uUseExternalDof.value = 1.0;
+      } else {
+        u.uUseExternalDof.value = 0.0;
+      }
+    } else {
+      u.uUseExternalDof.value = 0.0;
+    }
+
     if (this.renderToScreen) {
       renderer.setRenderTarget(null);
       this.fsQuad.render(renderer);
@@ -433,10 +765,34 @@ export class DistanceFocusBlurPass extends Pass {
       this.material.uniforms.uAspect.value = aspect;
       this.material.uniforms.uInvAspect.value = 1 / Math.max(0.5, aspect);
       (this.material.uniforms.uTexelSize.value as THREE.Vector2).set(1 / width, 1 / height);
+      if (this.aoTarget) {
+        this.aoTarget.setSize(
+          Math.max(1, Math.floor(width * 0.5)),
+          Math.max(1, Math.floor(height * 0.5)),
+        );
+      }
+      if (this.dofTarget) {
+        this.dofTarget.setSize(
+          Math.max(1, Math.floor(width * 0.5)),
+          Math.max(1, Math.floor(height * 0.5)),
+        );
+      }
     }
   }
 
   override dispose(): void {
+    this.aoTarget?.dispose();
+    this.aoTarget = null;
+    this.aoMaterial?.dispose();
+    this.aoMaterial = null;
+    this.aoQuad?.dispose();
+    this.aoQuad = null;
+    this.dofTarget?.dispose();
+    this.dofTarget = null;
+    this.dofMaterial?.dispose();
+    this.dofMaterial = null;
+    this.dofQuad?.dispose();
+    this.dofQuad = null;
     this.material.dispose();
     this.fsQuad.dispose();
   }

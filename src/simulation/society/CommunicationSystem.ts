@@ -1187,7 +1187,17 @@ export class CommunicationSystem {
 
     if (creature.activity === 'conversing') {
       creature.targetCreatureId = null;
-      if (restoreResume && resume && resume !== 'socialising') {
+      const hasDistinctResumeTarget =
+        rtx !== null &&
+        rtz !== null &&
+        Math.hypot(rtx - creature.x, rtz - creature.z) > 0.85;
+      const canResumeCleanly =
+        restoreResume &&
+        resume &&
+        resume !== 'socialising' &&
+        resume !== 'playing' &&
+        (resume === 'trading' || hasDistinctResumeTarget);
+      if (canResumeCleanly) {
         creature.activity = resume;
         if (rtx !== null && rtz !== null) {
           creature.targetX = rtx;
@@ -1197,6 +1207,16 @@ export class CommunicationSystem {
       } else {
         creature.activity = 'idle';
         creature.actionTimer = 0.2;
+      }
+      if (
+        creature.thought.startsWith('Sharing a ') ||
+        creature.thought.startsWith('Returning ') ||
+        creature.thought.startsWith('Locked in a heated') ||
+        creature.thought.startsWith('Bristling as ') ||
+        creature.thought.startsWith('Listening ') ||
+        creature.thought.startsWith('Deep in lively')
+      ) {
+        creature.thought = '';
       }
       creature.resetNavigationState();
     }

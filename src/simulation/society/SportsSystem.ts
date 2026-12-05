@@ -1280,7 +1280,7 @@ export class SportsSystem {
       match.ballReturnTimer = (match.ballReturnTimer ?? 0) + dt;
 
       // Safety fallback if retrieval takes far too long (e.g. player died or got stranded)
-      if (match.ballReturnTimer >= 18) {
+      if (match.ballReturnTimer >= 10) {
         this.resetBallToCenter(match, world);
         match.acornBallPhase = hasOpposingPlayers ? 'live' : 'waiting_for_players';
         return;
@@ -1310,7 +1310,7 @@ export class SportsSystem {
         const distToBall = Math.hypot(retriever.x - match.ballX, retriever.z - match.ballZ);
         const retLoc = toLocal(retriever.x, retriever.z);
         const onFrontSideOfNet = side * retLoc.lx <= match.pitchHalfLength + 0.5;
-        if (distToBall <= 1.35 && onFrontSideOfNet) {
+        if (distToBall <= 1.55 && onFrontSideOfNet) {
           match.ballCarrierId = retriever.id;
           match.goalCelebrationTimer = 0;
           retriever.thought = 'Returning the Acorn-Ball to center for kickoff!';
@@ -1329,7 +1329,7 @@ export class SportsSystem {
         Math.abs(Math.sin(world.elapsedSeconds * 7.5)) * 0.06;
 
       const distToCenter = Math.hypot(retriever.x - match.center.x, retriever.z - match.center.z);
-      if (distToCenter <= 0.85) {
+      if (distToCenter <= 1.15) {
         this.resetBallToCenter(match, world);
         match.acornBallPhase = hasOpposingPlayers ? 'live' : 'waiting_for_players';
         retriever.thought = 'Acorn-Ball placed at center — play resumes!';

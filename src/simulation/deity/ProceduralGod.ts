@@ -1056,6 +1056,9 @@ export class ProceduralGod {
         c.mood = Math.max(10, c.mood - 28);
         c.thought = 'Our woodland grove was stripped bare — we must adapt or seek new woods!';
         if (dist < scar.radius + 4) {
+          if (c.insideBuildingId !== null || c.sleepPhase !== 'awake') {
+            world.wakeCreatureFromShelter(c, true, false);
+          }
           c.activity = 'fleeing';
           c.actionTimer = 8;
           const awayAngle = Math.atan2(c.z - scar.z, c.x - scar.x);
@@ -1678,6 +1681,9 @@ export class ProceduralGod {
         bestX = candX;
         bestZ = candZ;
       }
+    }
+    if (c.insideBuildingId !== null || c.sleepPhase !== 'awake') {
+      world.wakeCreatureFromShelter(c, true, false);
     }
     c.activity = 'fleeing';
     c.actionTimer = Math.max(c.actionTimer, 6.5);

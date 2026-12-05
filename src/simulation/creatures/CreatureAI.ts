@@ -509,6 +509,15 @@ export class CreatureAI {
     // Immediate threat check (enemy factions at war or severe rivals)
     this.checkForThreats(creature, world);
 
+    // Invariant guard: if an external system switched a creature out of 'resting' while it was
+    // sheltered or mid-doorway transit, wake it cleanly so moveCreature() is never skipped forever.
+    if (
+      creature.activity !== 'resting' &&
+      (creature.sleepPhase !== 'awake' || creature.insideBuildingId !== null)
+    ) {
+      world.wakeCreatureFromShelter(creature, true, false);
+    }
+
     // Periodic species-appropriate bedtime check (interrupted/postponed by combat, fleeing, holidays & sports)
     if (creature.sleepCheckTimer <= 0 && creature.activity !== 'resting') {
       creature.sleepCheckTimer = 1.6;
@@ -566,6 +575,14 @@ export class CreatureAI {
         this.ensureReachableTarget(creature, world);
         creature.resetNavigationState();
       }
+    }
+
+    // Re-check invariant in case an activity handler transitioned away from 'resting'
+    if (
+      creature.activity !== 'resting' &&
+      (creature.sleepPhase !== 'awake' || creature.insideBuildingId !== null)
+    ) {
+      world.wakeCreatureFromShelter(creature, true, false);
     }
 
     // Move smoothly toward target
@@ -1170,7 +1187,7 @@ export class CreatureAI {
     // 0. If a National Holiday is underway, rejoin the realm-wide celebration immediately
     const nationalHoliday = world.festivals.getNationalHoliday();
     if (nationalHoliday && creature.health > creature.maxHealth * 0.35) {
-      const spot = world.festivals.pickCelebrationSpot(home, world);
+      const spot = world.festivals.pickCelebrationSpot(home, world, creature);
       creature.activity = 'celebrating';
       creature.activeCelebrationId = nationalHoliday.id;
       creature.celebrationHostSettlementId = home.id;
@@ -1752,6 +1769,17 @@ export class CreatureAI {
           creature.activity = 'idle';
           creature.targetBridgeId = null;
         }
+      } else if (Math.hypot(creature.targetX - creature.x, creature.targetZ - creature.z) <= 0.65) {
+        // Reached closest traversable point (e.g. shoreline) without being within bridge build reach
+        if (nearDist > 5.0 || creature.navLoopCount >= 1) {
+          creature.activity = 'idle';
+          creature.targetBridgeId = null;
+          creature.actionTimer = 0.2;
+        } else {
+          creature.navLoopCount++;
+          creature.targetX = distStart <= distEnd ? bridge.startX : bridge.endX;
+          creature.targetZ = distStart <= distEnd ? bridge.startZ : bridge.endZ;
+        }
       }
       return;
     }
@@ -1825,6 +1853,21 @@ export class CreatureAI {
           creature.activity = 'idle';
           creature.targetBuildingId = null;
         }
+      }
+    } else if (Math.hypot(creature.targetX - creature.x, creature.targetZ - creature.z) <= 0.65) {
+      // Try one alternate approach angle if close; bail cleanly if blocked or unreachable (e.g. aquatic site)
+      if (dist > buildReach + 2.5 || creature.navLoopCount >= 1) {
+        creature.activity = 'idle';
+        creature.targetBuildingId = null;
+        creature.actionTimer = 0.2;
+      } else {
+        creature.navLoopCount++;
+        const retryAng =
+          Math.atan2(creature.z - bld.position.z, creature.x - bld.position.x) +
+          (world.rng.chance(0.5) ? 1.15 : -1.15);
+        const standR = getBuildingCollisionRadius(bld.type) + this.getCreatureRadius(creature) + 0.55;
+        creature.targetX = bld.position.x + Math.cos(retryAng) * standR;
+        creature.targetZ = bld.position.z + Math.sin(retryAng) * standR;
       }
     }
   }
@@ -2090,6 +2133,20 @@ export class CreatureAI {
       }
     }
 
+    // Keep frolicking once a young/playing creature reaches its current play spot instead of freezing
+    const distToPlaySpot = Math.hypot(creature.targetX - creature.x, creature.targetZ - creature.z);
+    if (distToPlaySpot <= 0.7 && creature.actionTimer > 1.2) {
+      if (home) {
+        const ang = world.rng.range(0, Math.PI * 2);
+        const hopR = world.rng.range(2.0, Math.min(6.2, Math.max(3.2, home.radius * 0.58)));
+        creature.targetX = home.center.x + Math.cos(ang) * hopR;
+        creature.targetZ = home.center.z + Math.sin(ang) * hopR;
+        this.ensureReachableTarget(creature, world);
+      } else {
+        creature.actionTimer = Math.min(creature.actionTimer, 0.8);
+      }
+    }
+
     if (creature.actionTimer <= 0) {
       creature.activity = 'idle';
       creature.targetCreatureId = null;
@@ -2253,7 +2310,8 @@ export class CreatureAI {
         stair,
       );
       const distToDoor = Math.hypot(threshold.x - creature.x, threshold.z - creature.z);
-      if (distToDoor <= 0.72) {
+      const distToTarget = Math.hypot(creature.targetX - creature.x, creature.targetZ - creature.z);
+      if (distToDoor <= 0.95 || (distToTarget <= 0.52 && distToDoor <= 2.4)) {
         world.openBuildingDoor(found.building, 1.8);
         const interior = getBuildingDoorInteriorPos(found.building);
         creature.sleepPhase = 'entering_door';
@@ -2264,8 +2322,13 @@ export class CreatureAI {
         return;
       }
 
-      // If doorway cannot be reached (steep terrain or loop), fall back gracefully to outdoor sleep
-      if (creature.actionTimer <= 0 || creature.navLoopCount >= 2) {
+      // If doorway cannot be reached (obstacle shoved target far from door, steep terrain, or loop),
+      // fall back promptly to outdoor sleep instead of standing frozen until actionTimer expires
+      if (
+        creature.actionTimer <= 0 ||
+        creature.navLoopCount >= 2 ||
+        (distToTarget <= 0.52 && distToDoor > 2.4)
+      ) {
         creature.sleepPhase = 'sleeping_outdoors';
         creature.targetBuildingId = null;
         creature.targetX = creature.x;
@@ -2947,10 +3010,16 @@ export class CreatureAI {
         creature.targetZ = home.center.z + dirZ * safeR;
       }
     }
-    if (creature.actionTimer <= 0) {
+    const arrivedAtRefuge =
+      Math.hypot(creature.targetX - creature.x, creature.targetZ - creature.z) <= 0.75 &&
+      creature.actionTimer < 6.5;
+    if (creature.actionTimer <= 0 || arrivedAtRefuge) {
       creature.activity = 'resting';
+      creature.sleepPhase = 'sleeping_outdoors';
       creature.targetCreatureId = null;
-      creature.actionTimer = 6;
+      creature.targetX = creature.x;
+      creature.targetZ = creature.z;
+      creature.actionTimer = 4;
     }
   }
 
@@ -3005,7 +3074,7 @@ export class CreatureAI {
       }
 
       if (creature.actionTimer <= 0) {
-        const spot = world.festivals.pickCelebrationSpot(venue, world);
+        const spot = world.festivals.pickCelebrationSpot(venue, world, creature);
         creature.targetX = spot.x;
         creature.targetZ = spot.z;
         this.ensureReachableTarget(creature, world);
@@ -3050,7 +3119,7 @@ export class CreatureAI {
       creature.actionTimer <= 0 ||
       Math.hypot(creature.targetX - creature.x, creature.targetZ - creature.z) <= 0.85
     ) {
-      const spot = world.festivals.pickCelebrationSpot(venue, world);
+      const spot = world.festivals.pickCelebrationSpot(venue, world, creature);
       creature.targetX = spot.x;
       creature.targetZ = spot.z;
       this.ensureReachableTarget(creature, world);
@@ -3218,6 +3287,9 @@ export class CreatureAI {
   private pushTargetOutsideObstacles(creature: Creature, world: WorldState): void {
     const creatureR = this.getCreatureRadius(creature);
     const fallbackAngle = (creature.id.charCodeAt(creature.id.length - 1) || 1) * 1.13;
+    // Doorway thresholds already include creatureR + 0.34 clearance; use a tight extra margin so
+    // obstacle pushing doesn't shove heading_home creatures out of doorway-entry range.
+    const extraMargin = creature.sleepPhase === 'heading_home' ? 0.08 : 0.24;
     const safe = world.obstacles.pushPointOutsideObstacles(
       creature.targetX,
       creature.targetZ,
@@ -3225,7 +3297,7 @@ export class CreatureAI {
       creature.z,
       creatureR,
       0,
-      0.24,
+      extraMargin,
       fallbackAngle,
     );
     creature.targetX = safe.x;
@@ -3708,6 +3780,30 @@ export class CreatureAI {
       }
     }
 
+    // Stranded recovery: if the creature is currently stuck on untraversable terrain (e.g. a
+    // land/amphibious creature washed into deep water), ray checks fail because every mid-ray
+    // sample is also in deep water. Search outward in expanding rings for the nearest valid ground.
+    if (bestScore === -Infinity && !canStep(creature.x, creature.z)) {
+      const rescueRings = [2.5, 4.5, 7.0, 10.5, 15.0, 22.0, 30.0];
+      outerRescue: for (let ri = 0; ri < rescueRings.length; ri++) {
+        const r = rescueRings[ri];
+        for (let k = 0; k < 16; k++) {
+          const ang = baseAng + (k * Math.PI * 2) / 16;
+          const cx = creature.x + Math.cos(ang) * r;
+          const cz = creature.z + Math.sin(ang) * r;
+          if (cx * cx + cz * cz > maxBoundR * maxBoundR) continue;
+          if (!canStep(cx, cz)) continue;
+          world.obstacles.resolveCollisionsInto(cx, cz, creatureR, 0, ang);
+          if (world.obstacles.resCollided) continue;
+          bestX = cx;
+          bestZ = cz;
+          bestDist = r;
+          bestScore = 1.0;
+          break outerRescue;
+        }
+      }
+    }
+
     creature.targetX = bestX;
     creature.targetZ = bestZ;
     const chosenDx = bestX - creature.x;
@@ -3902,6 +3998,8 @@ export class CreatureAI {
 
     // Crowd courtesy: if our exact destination spot is already occupied by another creature nearby,
     // settle comfortably beside them instead of orbiting each other over the same square inch.
+    // Never apply to goal-directed activities (active sports players, traders, builders, gatherers,
+    // nesters, worshipers, etc.) or they can stop short of their objective and stall!
     const spectatorCrossingPitch =
       creature.activity === 'playing_sport' &&
       creature.sportTeam === 'spectator' &&
@@ -3910,12 +4008,18 @@ export class CreatureAI {
         const m = world.sports.getMatchById(creature.activeSportId);
         return m !== undefined && this.isInsideAcornBallPitch(creature, m);
       })();
+    const allowCrowdCourtesy =
+      creature.activity === 'idle' ||
+      creature.activity === 'socialising' ||
+      (creature.activity === 'celebrating' && creature.isDancingAtCelebration) ||
+      (creature.activity === 'playing_sport' && creature.sportTeam === 'spectator');
     if (
       dist > stopDist &&
       dist < 1.55 &&
       !isUrgentActivity &&
       !spectatorCrossingPitch &&
-      creature.sleepPhase !== 'heading_home'
+      creature.sleepPhase !== 'heading_home' &&
+      allowCrowdCourtesy
     ) {
       for (let i = 0; i < this.nearbyCreatures.length; i++) {
         const other = this.nearbyCreatures[i];
@@ -3948,8 +4052,15 @@ export class CreatureAI {
       const isTournamentTraveler =
         activeSport !== undefined &&
         activeSport.hostSettlementId !== creature.settlementId;
-      const canFordWater = isEmigrating || isRegionalFestivalTraveler || isTournamentTraveler || isWarFighter;
       const terrain = world.terrain;
+      const currentlyStranded =
+        !creature.def.aerial && !terrain.canCreatureTraverse(creature.x, creature.z, creature.def);
+      const canFordWater =
+        isEmigrating ||
+        isRegionalFestivalTraveler ||
+        isTournamentTraveler ||
+        isWarFighter ||
+        currentlyStranded;
       const effectiveWaterLevel = world.getEffectiveWaterLevel();
       const onBridgeDeck =
         world.terrain.getBridgeDeckYForCreature(
@@ -4768,7 +4879,8 @@ export class CreatureAI {
               creature.detourTimer = 3.2;
 
               // If heading to a specific building, retarget the side of that building facing us
-              if (creature.targetBuildingId) {
+              // (never overwrite doorway thresholds while heading_home to enter a house!)
+              if (creature.targetBuildingId && creature.sleepPhase !== 'heading_home') {
                 const home = world.getSettlement(creature.settlementId);
                 const bld = home?.buildings.find((b) => b.id === creature.targetBuildingId);
                 if (bld) {

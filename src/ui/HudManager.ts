@@ -1,4 +1,4 @@
-import type { QualityPreset } from '@core/Config';
+import type { FpsCap, QualityPreset } from '@core/Config';
 import type { HudPanelPositions, SaveGameRecord, SaveSlotMeta } from '@core/SaveStore';
 import type { PrayerIntent, SelectionTarget, Vec2 } from '@core/Types';
 import type { WorldState } from '@simulation/WorldState';
@@ -12,6 +12,7 @@ import { InspectorPanel } from './InspectorPanel';
 import type { RealmOverviewTab } from './RealmOverviewLogic';
 import { RealmOverviewModal } from './RealmOverviewModal';
 import { SaveLoadModal } from './SaveLoadModal';
+import { SettingsModal } from './SettingsModal';
 import { TopBar } from './TopBar';
 
 export interface HudCallbacks {
@@ -30,6 +31,7 @@ export interface HudCallbacks {
   onResetOverview: () => void;
   onNewWorld: () => void;
   onChangeQuality: (preset: QualityPreset) => void;
+  onChangeFpsCap?: (cap: FpsCap) => void;
   onWhisper: (intent: PrayerIntent) => string;
   onSetDeityDisposition: (disposition: number, commit: boolean) => string;
   onFocusPosition: (pos: Vec2, distance?: number) => void;
@@ -61,6 +63,7 @@ export class HudManager {
   private readonly directoryModal: CreatureDirectoryModal;
   private readonly realmOverviewModal: RealmOverviewModal;
   private readonly saveLoadModal: SaveLoadModal;
+  private readonly settingsModal: SettingsModal;
   private readonly confirmModal: ConfirmModal;
   private readonly povBar: CreaturePovBar;
   private readonly footerHint: HTMLElement;
@@ -139,6 +142,14 @@ export class HudManager {
       onImportRecord: callbacks.onImportSaveRecord,
     });
 
+    this.settingsModal = new SettingsModal({
+      onClose: () => {
+        this.topBar.syncDialogPills();
+      },
+      onChangeQuality: callbacks.onChangeQuality,
+      onChangeFpsCap: callbacks.onChangeFpsCap,
+    });
+
     this.confirmModal = new ConfirmModal();
 
     this.povBar = new CreaturePovBar({
@@ -164,13 +175,14 @@ export class HudManager {
       onSetChroniclePanelOpen: (open) => this.setChroniclePanelOpen(open),
       isSaveModalOpen: () => this.saveLoadModal.isOpen(),
       onSetSaveModalOpen: (open) => this.setSaveModalOpen(open),
+      isSettingsModalOpen: () => this.settingsModal.isOpen(),
+      onSetSettingsModalOpen: (open) => this.setSettingsModalOpen(open),
       onTakeScreenshot: callbacks.onTakeScreenshot,
       onToggleFullscreen: callbacks.onToggleFullscreen,
       onToggleZenMode: callbacks.onToggleZenMode,
       onToggleMute: callbacks.onToggleMute,
       onResetOverview: callbacks.onResetOverview,
       onNewWorld: () => this.openNewWorldConfirm(callbacks.onNewWorld),
-      onChangeQuality: callbacks.onChangeQuality,
       onFocusSettlement: callbacks.onFocusSettlement,
       onFocusPosition: callbacks.onFocusPosition,
       onCloseInspector: callbacks.onClearSelection,
@@ -206,6 +218,7 @@ export class HudManager {
       this.directoryModal.element,
       this.realmOverviewModal.element,
       this.saveLoadModal.element,
+      this.settingsModal.element,
       this.confirmModal.element,
     );
 
@@ -261,7 +274,11 @@ export class HudManager {
   }
 
   setQualityPreset(preset: QualityPreset): void {
-    this.topBar.setQualityPreset(preset);
+    this.settingsModal.setQualityPreset(preset);
+  }
+
+  setFpsCap(cap: FpsCap): void {
+    this.settingsModal.setFpsCap(cap);
   }
 
   setFullscreenActive(active: boolean): void {
@@ -312,6 +329,7 @@ export class HudManager {
       this.directoryModal.isOpen() ||
       this.realmOverviewModal.isOpen() ||
       this.saveLoadModal.isOpen() ||
+      this.settingsModal.isOpen() ||
       this.confirmModal.isOpen()
     );
   }
@@ -329,6 +347,9 @@ export class HudManager {
     if (this.saveLoadModal.isOpen()) {
       this.saveLoadModal.close();
     }
+    if (this.settingsModal.isOpen()) {
+      this.settingsModal.close();
+    }
     if (this.confirmModal.isOpen()) {
       this.confirmModal.close();
     }
@@ -345,6 +366,9 @@ export class HudManager {
     }
     if (this.saveLoadModal.isOpen()) {
       this.saveLoadModal.close();
+    }
+    if (this.settingsModal.isOpen()) {
+      this.settingsModal.close();
     }
     const world = this.lastWorld;
     let summary = 'the current realm';
@@ -374,6 +398,9 @@ export class HudManager {
       if (this.saveLoadModal.isOpen()) {
         this.saveLoadModal.close();
       }
+      if (this.settingsModal.isOpen()) {
+        this.settingsModal.close();
+      }
       if (this.confirmModal.isOpen()) {
         this.confirmModal.close();
       }
@@ -397,6 +424,9 @@ export class HudManager {
     if (this.saveLoadModal.isOpen()) {
       this.saveLoadModal.close();
     }
+    if (this.settingsModal.isOpen()) {
+      this.settingsModal.close();
+    }
     if (this.confirmModal.isOpen()) {
       this.confirmModal.close();
     }
@@ -419,12 +449,41 @@ export class HudManager {
       if (this.realmOverviewModal.isOpen()) {
         this.realmOverviewModal.close();
       }
+      if (this.settingsModal.isOpen()) {
+        this.settingsModal.close();
+      }
       if (this.confirmModal.isOpen()) {
         this.confirmModal.close();
       }
       this.saveLoadModal.openModal();
     } else if (this.saveLoadModal.isOpen()) {
       this.saveLoadModal.close();
+    }
+    this.topBar.syncDialogPills();
+  }
+
+  isSettingsModalOpen(): boolean {
+    return this.settingsModal.isOpen();
+  }
+
+  setSettingsModalOpen(open: boolean): void {
+    if (open) {
+      this.topBar.closeVillageMenu();
+      if (this.directoryModal.isOpen()) {
+        this.directoryModal.close();
+      }
+      if (this.realmOverviewModal.isOpen()) {
+        this.realmOverviewModal.close();
+      }
+      if (this.saveLoadModal.isOpen()) {
+        this.saveLoadModal.close();
+      }
+      if (this.confirmModal.isOpen()) {
+        this.confirmModal.close();
+      }
+      this.settingsModal.openModal();
+    } else if (this.settingsModal.isOpen()) {
+      this.settingsModal.close();
     }
     this.topBar.syncDialogPills();
   }
@@ -437,6 +496,9 @@ export class HudManager {
     }
     if (this.saveLoadModal.isOpen()) {
       this.saveLoadModal.close();
+    }
+    if (this.settingsModal.isOpen()) {
+      this.settingsModal.close();
     }
     if (this.confirmModal.isOpen()) {
       this.confirmModal.close();

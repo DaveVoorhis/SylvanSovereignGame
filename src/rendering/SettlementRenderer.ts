@@ -248,6 +248,10 @@ interface RenderedBuilding {
   readonly doorInteriorMeshes?: THREE.Mesh[];
   lastWindowLit?: boolean;
   lastPorchLit?: boolean;
+  lastWindowCheckTodBin?: number;
+  lastWindowCheckDay?: number;
+  lastWindowCheckSlotBin?: number;
+  lastWindowCheckDoorOpen?: boolean;
   readonly hasAnimation: boolean;
   lastAppliedProgress: number;
   lastAppliedCompleted: boolean;
@@ -1038,29 +1042,45 @@ export class SettlementRenderer {
           entry.porchLanternMeshes ||
           entry.doorInteriorMeshes
         ) {
-          const { windowsLit, porchLit } = computeHouseWindowLit(
-            b.id,
-            b.type,
-            this.world.timeOfDay,
-            this.world.day,
-            t,
-            b.doorOpen ?? 0,
-          );
-          if (entry.lastWindowLit !== windowsLit) {
-            entry.lastWindowLit = windowsLit;
-            const winMat = windowsLit ? this.houseWindowLitMat : this.houseWindowOffMat;
-            if (entry.windowMeshes) {
-              for (const wm of entry.windowMeshes) wm.material = winMat;
+          const todBin = Math.floor(this.world.timeOfDay * 600);
+          const dayVal = this.world.day;
+          const slotBin = Math.floor(t * 4);
+          const doorOpenBool = (b.doorOpen ?? 0) > 0.05;
+          if (
+            entry.lastWindowLit === undefined ||
+            todBin !== entry.lastWindowCheckTodBin ||
+            dayVal !== entry.lastWindowCheckDay ||
+            slotBin !== entry.lastWindowCheckSlotBin ||
+            doorOpenBool !== entry.lastWindowCheckDoorOpen
+          ) {
+            entry.lastWindowCheckTodBin = todBin;
+            entry.lastWindowCheckDay = dayVal;
+            entry.lastWindowCheckSlotBin = slotBin;
+            entry.lastWindowCheckDoorOpen = doorOpenBool;
+            const { windowsLit, porchLit } = computeHouseWindowLit(
+              b.id,
+              b.type,
+              this.world.timeOfDay,
+              dayVal,
+              t,
+              b.doorOpen ?? 0,
+            );
+            if (entry.lastWindowLit !== windowsLit) {
+              entry.lastWindowLit = windowsLit;
+              const winMat = windowsLit ? this.houseWindowLitMat : this.houseWindowOffMat;
+              if (entry.windowMeshes) {
+                for (const wm of entry.windowMeshes) wm.material = winMat;
+              }
+              const doorIntMat = windowsLit ? this.doorInteriorMat : this.doorInteriorOffMat;
+              if (entry.doorInteriorMeshes) {
+                for (const dm of entry.doorInteriorMeshes) dm.material = doorIntMat;
+              }
             }
-            const doorIntMat = windowsLit ? this.doorInteriorMat : this.doorInteriorOffMat;
-            if (entry.doorInteriorMeshes) {
-              for (const dm of entry.doorInteriorMeshes) dm.material = doorIntMat;
+            if (entry.porchLanternMeshes && entry.lastPorchLit !== porchLit) {
+              entry.lastPorchLit = porchLit;
+              const pMat = porchLit ? this.houseWindowLitMat : this.houseWindowOffMat;
+              for (const pm of entry.porchLanternMeshes) pm.material = pMat;
             }
-          }
-          if (entry.porchLanternMeshes && entry.lastPorchLit !== porchLit) {
-            entry.lastPorchLit = porchLit;
-            const pMat = porchLit ? this.houseWindowLitMat : this.houseWindowOffMat;
-            for (const pm of entry.porchLanternMeshes) pm.material = pMat;
           }
         }
 
@@ -1676,8 +1696,10 @@ export class SettlementRenderer {
     lanternArm.rotation.z = Math.PI / 2;
     lanternArm.position.set(0.95, 3.25, 0.8);
     const lanternGlass = add(new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.11, 0.28, 8), this.windowMat));
+    lanternGlass.castShadow = false;
     lanternGlass.position.set(0.66, 2.98, 0.8);
     const lanternCap = add(new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.14, 8), this.brassMat));
+    lanternCap.castShadow = false;
     lanternCap.position.set(0.66, 3.16, 0.8);
 
     // Cozy timber bench beside the hearth
@@ -1811,6 +1833,7 @@ export class SettlementRenderer {
         for (let k = 1; k <= 3; k++) {
           const f = k / 4;
           const flag = add(new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.32, 3), buntingColors[(i + k) % 3]));
+          flag.castShadow = false;
           flag.rotation.x = Math.PI;
           flag.position.set(
             THREE.MathUtils.lerp(px, nx, f),
@@ -1838,11 +1861,13 @@ export class SettlementRenderer {
         mossCap.scale.set(1.1, 0.72, 1.1);
         mossCap.position.set(tx, 3.16, tz);
         const lantern = add(new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.09, 0.24, 8), this.windowMat));
+        lantern.castShadow = false;
         lantern.position.set(tx - side * 0.34, 2.48, tz + 0.15);
       }
       for (let i = 0; i < 6; i++) {
         const a = (i / 6) * Math.PI * 2 + 0.5;
         const cap = add(new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.14, 8), this.potteryMat));
+        cap.castShadow = false;
         cap.position.set(Math.cos(a) * 2.95, 0.26, Math.sin(a) * 2.95);
       }
     } else if (adaptation === 'desert_oasis') {
@@ -2332,6 +2357,7 @@ export class SettlementRenderer {
         new THREE.Mesh(new THREE.PlaneGeometry(w, h), usesHouseSleepCycle ? this.houseWindowLitMat : this.windowMat),
         holder,
       );
+      glass.castShadow = false;
       glass.position.z = 0.02;
       if (usesHouseSleepCycle) {
         glass.userData.isHouseWindow = true;
@@ -2339,12 +2365,16 @@ export class SettlementRenderer {
       }
 
       const frameH = tag(new THREE.Mesh(new THREE.BoxGeometry(w + 0.12, 0.07, 0.07), this.darkTimberMat), holder);
+      frameH.castShadow = false;
       frameH.position.set(0, h * 0.5 + 0.02, 0.03);
       const sill = tag(new THREE.Mesh(new THREE.BoxGeometry(w + 0.2, 0.09, 0.14), this.timberMat), holder);
+      sill.castShadow = false;
       sill.position.set(0, -h * 0.5 - 0.03, 0.05);
       const mullV = tag(new THREE.Mesh(new THREE.BoxGeometry(0.05, h, 0.06), this.darkTimberMat), holder);
+      mullV.castShadow = false;
       mullV.position.z = 0.03;
       const mullH = tag(new THREE.Mesh(new THREE.BoxGeometry(w, 0.05, 0.06), this.darkTimberMat), holder);
+      mullH.castShadow = false;
       mullH.position.z = 0.03;
 
       for (const sx of [-1, 1]) {
@@ -2353,12 +2383,15 @@ export class SettlementRenderer {
       }
 
       const box = tag(new THREE.Mesh(new THREE.BoxGeometry(w + 0.06, 0.14, 0.18), this.timberMat), holder);
+      box.castShadow = false;
       box.position.set(0, -h * 0.5 - 0.12, 0.12);
       const fMats = [this.flowerPinkMat, this.flowerGoldMat, this.flowerBlueMat];
       for (let i = -1; i <= 1; i++) {
         const bush = tag(new THREE.Mesh(new THREE.SphereGeometry(0.08, 7, 6), this.mossLeafMat), holder);
+        bush.castShadow = false;
         bush.position.set(i * 0.16, -h * 0.5 - 0.02, 0.13);
         const blossom = tag(new THREE.Mesh(new THREE.SphereGeometry(0.048, 6, 6), fMats[(i + 2) % 3]), holder);
+        blossom.castShadow = false;
         blossom.position.set(i * 0.16, -h * 0.5 + 0.03, 0.16);
       }
 
@@ -2372,12 +2405,14 @@ export class SettlementRenderer {
           isPrivateHousePorch ? this.houseWindowLitMat : this.windowMat,
         ),
       );
+      glass.castShadow = false;
       glass.position.set(x, y, z);
       glass.userData.buildPhase = 'exterior';
       if (isPrivateHousePorch) {
         porchLanternMeshes.push(glass);
       }
       const cap = tag(new THREE.Mesh(new THREE.ConeGeometry(0.15, 0.1, 8), this.brassMat));
+      cap.castShadow = false;
       cap.position.set(x, y + 0.15, z);
       cap.userData.buildPhase = 'exterior';
     };
@@ -2437,6 +2472,7 @@ export class SettlementRenderer {
       const leaf = tag(new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat), pivot);
       leaf.position.set(w * 0.5, 0, 0);
       const knob = tag(new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 8), this.brassMat), pivot);
+      knob.castShadow = false;
       knob.position.set(w * 0.82, -0.02, d * 0.5 + 0.025);
       assembly.add(pivot);
 
@@ -2486,6 +2522,7 @@ export class SettlementRenderer {
       const leftLeaf = tag(new THREE.Mesh(new THREE.BoxGeometry(leafW, h, d), mat), leftPivot);
       leftLeaf.position.set(leafW * 0.5, 0, 0);
       const leftKnob = tag(new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 8), this.brassMat), leftPivot);
+      leftKnob.castShadow = false;
       leftKnob.position.set(leafW * 0.84, -0.02, d * 0.5 + 0.025);
       assembly.add(leftPivot);
 
@@ -2496,6 +2533,7 @@ export class SettlementRenderer {
       const rightLeaf = tag(new THREE.Mesh(new THREE.BoxGeometry(leafW, h, d), mat), rightPivot);
       rightLeaf.position.set(-leafW * 0.5, 0, 0);
       const rightKnob = tag(new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 8), this.brassMat), rightPivot);
+      rightKnob.castShadow = false;
       rightKnob.position.set(-leafW * 0.84, -0.02, d * 0.5 + 0.025);
       assembly.add(rightPivot);
 
@@ -2548,6 +2586,7 @@ export class SettlementRenderer {
       door.rotation.x = Math.PI / 2;
       door.position.set(0.48, 0, 0);
       const doorknob = tag(new THREE.Mesh(new THREE.SphereGeometry(0.065, 8, 8), this.brassMat), roundPivot);
+      doorknob.castShadow = false;
       doorknob.position.set(0.72, 0, 0.065);
       finishedGroup.add(roundPivot);
       doorPivot = roundPivot;
@@ -2923,6 +2962,7 @@ export class SettlementRenderer {
         const bush = tag(new THREE.Mesh(new THREE.DodecahedronGeometry(i === 0 ? 0.52 : 0.34, 1), this.mossLeafMat));
         bush.position.set(Math.cos(a) * r, i === 0 ? 1.15 : 0.75, Math.sin(a) * r);
         const bloom = tag(new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 6), flowerMats[i % flowerMats.length]));
+        bloom.castShadow = false;
         bloom.position.set(Math.cos(a) * r, i === 0 ? 1.62 : 1.08, Math.sin(a) * r);
       }
 
@@ -3097,6 +3137,7 @@ export class SettlementRenderer {
       clock.rotation.x = Math.PI / 2;
       clock.position.set(0, 4.72, 1.85);
       const clockFace = tag(new THREE.Mesh(new THREE.CircleGeometry(0.34, 16), this.windowMat));
+      clockFace.castShadow = false;
       clockFace.position.set(0, 4.72, 1.91);
 
       // Double civic entrance doors + flanking faction banners
@@ -3405,6 +3446,7 @@ export class SettlementRenderer {
       // Hanging river lanterns on front canopy corners
       for (const lx of [-1.12, 1.12]) {
         const glow = tag(new THREE.Mesh(new THREE.SphereGeometry(0.13, 8, 8), this.windowMat), marketFloat);
+        glow.castShadow = false;
         glow.position.set(lx, 2.02, 0.98);
       }
     } else if (b.type === 'aquatic_sanctuary') {
@@ -3518,6 +3560,7 @@ export class SettlementRenderer {
         pad.position.set(Math.cos(a) * 2.48, 0.06, Math.sin(a) * 2.48);
         pad.userData.buildPhase = 'exterior';
         const lantern = tag(new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 8), this.lotusPinkMat));
+        lantern.castShadow = false;
         lantern.position.set(Math.cos(a) * 2.48, 0.22, Math.sin(a) * 2.48);
         lantern.userData.buildPhase = 'exterior';
       }
@@ -3541,6 +3584,7 @@ export class SettlementRenderer {
         garland.rotation.x = Math.PI / 2 + 0.35;
         garland.position.set(px, 2.4, pz);
         const blossom = tag(new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 6), this.flowerGoldMat));
+        blossom.castShadow = false;
         blossom.position.set(px * 0.88, 2.52, pz * 0.88);
       }
 
@@ -4150,6 +4194,7 @@ export class SettlementRenderer {
       const [nx, nz] = corners[(i + 1) % corners.length];
       const span = Math.hypot(nx - cx, nz - cz);
       const twine = addKit(new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, span, 5), this.ropeMat), clearingGroup);
+      twine.castShadow = false;
       twine.position.set((cx + nx) * 0.5, 0.54, (cz + nz) * 0.5);
       twine.rotation.z = Math.PI / 2;
       twine.rotation.y = -Math.atan2(nz - cz, nx - cx);
@@ -4594,6 +4639,11 @@ export class SettlementRenderer {
   }
 
   dispose(): void {
+    this.rootGroup.parent?.remove(this.rootGroup);
+    for (const light of this.hearthLightPool) {
+      light.dispose();
+    }
+    this.hearthLightPool.length = 0;
     const sharedGeos = new Set<THREE.BufferGeometry>([
       this.bellRoofGeo,
       this.acornSiloGeo,
