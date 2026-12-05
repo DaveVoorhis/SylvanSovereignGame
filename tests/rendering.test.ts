@@ -74,6 +74,7 @@ import {
   ALL_MUSHROOM_ARCHETYPES,
   MUSHROOM_ARCHETYPE_COUNT,
   createProceduralMushroomVariant,
+  selectMushroomVariantIndex,
 } from '@rendering/ProceduralMushroomBuilder';
 import { nextPaintFrame, SplashScreen, WHIMSICAL_HINTS } from '@ui/SplashScreen';
 import {
@@ -117,8 +118,13 @@ function assertValidGeometry(geo: THREE.BufferGeometry, requireColor = false): v
 }
 
 function createStubTextureLibrary(): TextureLibrary {
-  const dummyTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1) as unknown as THREE.CanvasTexture;
-  const pbr = (): PbrTextureSet => ({ map: dummyTex, bumpMap: dummyTex, roughnessMap: dummyTex });
+  const created: THREE.DataTexture[] = [];
+  const makeTex = (): THREE.CanvasTexture => {
+    const tex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+    created.push(tex);
+    return tex as unknown as THREE.CanvasTexture;
+  };
+  const pbr = (): PbrTextureSet => ({ map: makeTex(), bumpMap: makeTex(), roughnessMap: makeTex() });
   return {
     forestFloor: pbr(),
     oakBark: pbr(),
@@ -127,16 +133,18 @@ function createStubTextureLibrary(): TextureLibrary {
     timber: pbr(),
     thatch: pbr(),
     stone: pbr(),
-    waterNormal: dummyTex,
-    furBump: dummyTex,
-    fabricBump: dummyTex,
-    toadstoolCap: dummyTex,
-    softParticle: dummyTex,
-    oakLeafCluster: dummyTex,
-    birchLeafCluster: dummyTex,
-    pineNeedleSpray: dummyTex,
+    waterNormal: makeTex(),
+    furBump: makeTex(),
+    fabricBump: makeTex(),
+    toadstoolCap: makeTex(),
+    softParticle: makeTex(),
+    oakLeafCluster: makeTex(),
+    birchLeafCluster: makeTex(),
+    pineNeedleSpray: makeTex(),
     dispose() {
-      dummyTex.dispose();
+      for (const tex of created) {
+        tex.dispose();
+      }
     },
   };
 }
@@ -2496,6 +2504,9 @@ describe('High-Resolution Whimsical Procedural Models', () => {
 
   it('renders ephemeral mushrooms dynamically through sprouting, full growth, rotting slump/darkening, and disappearance', () => {
     const world = new WorldState(new EventBus(), { seed: 334455 });
+    world.day = 1 + world.config.daysPerSeason * 2;
+    world.season = 'autumn';
+    world.mushrooms.seedInitialPatches(world);
     const scene = new THREE.Scene();
     const textures = createStubTextureLibrary();
     const flora = new FloraRenderer(scene, world, textures, 0.75);
@@ -2507,8 +2518,11 @@ describe('High-Resolution Whimsical Procedural Models', () => {
     expect(flora.getRenderedMushroomCount()).toBe(world.mushrooms.patches.length);
     expect(flora.getRenderedMushroomCount()).toBeGreaterThan(200);
 
-    // Inspect the first mushroom across sprouting -> mature -> rotting stages
-    const target = world.mushrooms.patches[0];
+    // Inspect the first mushroom assigned to bucket 0 ('dynamic-mushroom-caps') across sprouting -> mature -> rotting stages
+    const target = world.mushrooms.patches.find(
+      (m) => selectMushroomVariantIndex(m.id, MUSHROOM_ARCHETYPE_COUNT) === 0,
+    )!;
+    expect(target).toBeDefined();
     const mat = new THREE.Matrix4();
     const pos = new THREE.Vector3();
     const quat = new THREE.Quaternion();
@@ -4257,6 +4271,9 @@ describe('High-Resolution Whimsical Procedural Models', () => {
 
     // 3. FloraRenderer wires multi-variant original plants & all 12 ephemeral mushroom archetypes cleanly
     const world = new WorldState(new EventBus(), { seed: 616263 });
+    world.day = 1 + world.config.daysPerSeason * 2;
+    world.season = 'autumn';
+    world.mushrooms.seedInitialPatches(world);
     const scene = new THREE.Scene();
     const textures = createStubTextureLibrary();
     const flora = new FloraRenderer(scene, world, textures, 0.85);

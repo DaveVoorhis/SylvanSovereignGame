@@ -246,7 +246,7 @@ describe('WorldState persistence & IndexedDB SaveStore', () => {
     expect(restoredNode!.amount).toBeCloseTo(sampleNode.amount, 2);
 
     expect(restored.mushrooms.patches.length).toBe(world.mushrooms.patches.length);
-    expect(restored.mushrooms.patches.length).toBeGreaterThan(100);
+    expect(restored.mushrooms.patches.length).toBeGreaterThan(15);
     expect(restored.mushrooms.patches[0].id).toBe(world.mushrooms.patches[0].id);
     expect(restored.mushrooms.patches[0].ageDays).toBeCloseTo(world.mushrooms.patches[0].ageDays, 3);
     expect(restored.mushrooms.patches[0].lifespanDays).toBeCloseTo(world.mushrooms.patches[0].lifespanDays, 3);

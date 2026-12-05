@@ -45,6 +45,7 @@ import {
   MUSHROOM_MAX_LIFESPAN_DAYS,
   MUSHROOM_MIN_LIFESPAN_DAYS,
   MUSHROOM_NEAR_TREE_RADIUS,
+  MUSHROOM_SEASON_MULTIPLIERS,
   evaluateMushroomVisualState,
   resolveMushroomStage,
 } from '@simulation/terrain/MushroomSystem';
@@ -2073,6 +2074,9 @@ describe('Forest Procedural God Game — Headless Simulation', () => {
       dayLengthSeconds: 20, // fast calendar days for lifecycle verification
       deityDecisionIntervalSec: 999,
     });
+    world.day = 1 + world.config.daysPerSeason * 2;
+    world.season = 'autumn';
+    world.mushrooms.seedInitialPatches(world);
 
     // Static terrain undergrowth should no longer contain permanent toadstools (variant === 2)
     expect(world.terrain.undergrowth.some((u) => u.variant === 2)).toBe(false);
@@ -2089,7 +2093,10 @@ describe('Forest Procedural God Game — Headless Simulation', () => {
     }
 
     // Verify single-mushroom stage progression through sprouting -> growing -> mature -> rotting -> gone
-    const fresh = world.mushrooms.trySpawnPatch(world, 0);
+    let fresh = world.mushrooms.trySpawnPatch(world, 0);
+    for (let attempt = 0; attempt < 8 && !fresh; attempt++) {
+      fresh = world.mushrooms.trySpawnPatch(world, 0);
+    }
     expect(fresh).not.toBeNull();
     const freshId = fresh!.id;
     const observedStages = new Set<string>();
@@ -2146,6 +2153,9 @@ describe('Forest Procedural God Game — Headless Simulation', () => {
       initialCreaturesPerSettlement: 4,
       deityDecisionIntervalSec: 999,
     });
+    world.day = 1 + world.config.daysPerSeason * 2;
+    world.season = 'autumn';
+    world.mushrooms.seedInitialPatches(world);
 
     // 1. Direct habitat probability comparison across inland near-tree, inland open, and near-sea land
     let nearTreeWeightSum = 0;
@@ -2218,6 +2228,74 @@ describe('Forest Procedural God Game — Headless Simulation', () => {
     expect(nearTreeCount / all.length).toBeGreaterThan(0.65);
     expect(nearSeaCount / all.length).toBeLessThan(0.03);
     expect(nearSeaCount).toBeLessThan(inlandOpenCount);
+  });
+
+  it('models mushrooms as an autumn growth: rare in spring, sometimes in summer, often in autumn, and dormant in winter', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 778899,
+      initialSettlements: 1,
+      initialCreaturesPerSettlement: 4,
+      dayLengthSeconds: 18,
+      daysPerSeason: 4,
+      deityDecisionIntervalSec: 999,
+    });
+
+    // 1. Check seasonal abundance ordering under identical calm weather
+    world.weather = 'clear';
+    expect(MUSHROOM_SEASON_MULTIPLIERS.winter).toBe(0);
+    expect(MUSHROOM_SEASON_MULTIPLIERS.spring).toBeGreaterThan(0);
+    expect(MUSHROOM_SEASON_MULTIPLIERS.spring).toBeLessThan(MUSHROOM_SEASON_MULTIPLIERS.summer * 0.35);
+    expect(MUSHROOM_SEASON_MULTIPLIERS.summer).toBeLessThan(MUSHROOM_SEASON_MULTIPLIERS.autumn * 0.45);
+
+    world.season = 'spring';
+    const springTarget = world.mushrooms.computeTargetCount(world);
+    world.season = 'summer';
+    const summerTarget = world.mushrooms.computeTargetCount(world);
+    world.season = 'autumn';
+    const autumnTarget = world.mushrooms.computeTargetCount(world);
+    world.season = 'winter';
+    const winterTarget = world.mushrooms.computeTargetCount(world);
+
+    expect(springTarget).toBeGreaterThanOrEqual(15);
+    expect(springTarget).toBeLessThanOrEqual(60);
+    expect(summerTarget).toBeGreaterThanOrEqual(springTarget * 3);
+    expect(summerTarget).toBeLessThanOrEqual(240);
+    expect(autumnTarget).toBeGreaterThanOrEqual(450);
+    expect(autumnTarget).toBeGreaterThan(summerTarget * 2.5);
+    expect(winterTarget).toBe(0);
+
+    // 2. Step through a full 4-season year and verify live mushroom populations rise and fall accordingly
+    world.season = 'spring';
+    world.day = 1;
+    world.mushrooms.seedInitialPatches(world);
+
+    const countsBySeason: Record<'spring' | 'summer' | 'autumn' | 'winter', number[]> = {
+      spring: [],
+      summer: [],
+      autumn: [],
+      winter: [],
+    };
+    while (world.day <= 17) {
+      world.step(0.1);
+      if (world.day <= 16) {
+        countsBySeason[world.season].push(world.mushrooms.patches.length);
+      }
+    }
+    // By day 17 (start of second spring), winter has cleared autumn mushrooms and spring starts sparse again
+    const avg = (arr: number[]) => arr.reduce((a, b) => a + b, 0) / Math.max(1, arr.length);
+    const avgSpring = avg(countsBySeason.spring);
+    const avgSummer = avg(countsBySeason.summer);
+    const avgAutumn = avg(countsBySeason.autumn);
+    const lateWinterCount = countsBySeason.winter[countsBySeason.winter.length - 1];
+
+    expect(avgSpring).toBeGreaterThan(10);
+    expect(avgSpring).toBeLessThan(65);
+    expect(avgSummer).toBeGreaterThan(avgSpring * 2.5);
+    expect(avgAutumn).toBeGreaterThan(avgSummer * 2.2);
+    expect(avgAutumn).toBeGreaterThan(400);
+    expect(lateWinterCount).toBe(0);
+    expect(world.season).toBe('spring');
+    expect(world.mushrooms.patches.length).toBeLessThan(65);
   });
 
   it('clears aerial birds over bridges, syncs species lifespans to world days, logs shrine whispers, and runs woodland sports matches', () => {

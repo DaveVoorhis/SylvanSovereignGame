@@ -1,4 +1,5 @@
 import { SeededRandom } from '@core/SeededRandom';
+import type { Season } from '@core/Types';
 import { BUILDING_CATALOG } from '@simulation/settlements/BuildingCatalog';
 import type { WorldState } from '@simulation/WorldState';
 import { isPointNearBridge } from './Bridge';
@@ -18,6 +19,17 @@ export const MUSHROOM_COAST_SUPPRESSION_DISTANCE = 95.0;
 export const DEFAULT_MAX_MUSHROOMS = 680;
 /** Baseline steady-state mushroom patch count across the continent. */
 const BASE_TARGET_MUSHROOMS = 520;
+
+/**
+ * Seasonal abundance multipliers: mushrooms are primarily an autumn growth
+ * (rare in spring, sometimes in summer, often in autumn, dormant in winter).
+ */
+export const MUSHROOM_SEASON_MULTIPLIERS: Readonly<Record<Season, number>> = {
+  spring: 0.07,
+  summer: 0.34,
+  autumn: 1.2,
+  winter: 0,
+};
 
 export interface MushroomPatch {
   readonly id: number;
@@ -176,6 +188,7 @@ function treeGridKey(cx: number, cz: number): number {
 /**
  * Headless dynamic woodland mushroom ecology:
  * - Mushrooms are ephemeral: each patch sprouts, grows, matures, and rots away within 1-2 days.
+ * - Seasonally driven as an autumn growth: rare in spring, sometimes in summer, often in autumn, and dormant in winter.
  * - Spatially weighted so mushrooms appear most readily near trees and least readily near the sea.
  */
 export class MushroomSystem {
@@ -341,6 +354,7 @@ export class MushroomSystem {
   /** Seeds a natural initial population staggered across sprouting, growing, mature, and rotting phases. */
   seedInitialPatches(world: WorldState): void {
     this.patches.length = 0;
+    this.spawnAccumulator = 0;
     this.lastStructureRevision = world.structureRevision;
     const target = Math.min(this.maxPatches, Math.round(this.computeTargetCount(world) * 0.92));
 
@@ -380,14 +394,16 @@ export class MushroomSystem {
       }
     }
 
-    // Continuously sprout fresh mushrooms to sustain a cycling woodland fungal population
+    // Continuously sprout fresh mushrooms scaled by seasonal growth (autumn peak, summer moderate, spring rare, winter dormant)
     const target = this.computeTargetCount(world);
-    const avgLifespan = (MUSHROOM_MIN_LIFESPAN_DAYS + MUSHROOM_MAX_LIFESPAN_DAYS) * 0.5;
-    const baseRatePerDay = target / avgLifespan;
-    const shortfall = Math.max(0, target - this.patches.length);
-    const spawnRatePerDay = baseRatePerDay + shortfall * 1.4;
+    if (target <= 0) {
+      this.spawnAccumulator = 0;
+    } else if (this.patches.length < this.maxPatches) {
+      const avgLifespan = (MUSHROOM_MIN_LIFESPAN_DAYS + MUSHROOM_MAX_LIFESPAN_DAYS) * 0.5;
+      const baseRatePerDay = target / avgLifespan;
+      const shortfall = Math.max(0, target - this.patches.length);
+      const spawnRatePerDay = baseRatePerDay + shortfall * 1.4;
 
-    if (this.patches.length < this.maxPatches) {
       this.spawnAccumulator += dayFraction * spawnRatePerDay;
       // Keep per-frame spawns bounded while honoring coarse simulation steps accurately
       const maxSpawnsThisTick = Math.max(12, Math.ceil(dayFraction * this.maxPatches));
@@ -464,16 +480,11 @@ export class MushroomSystem {
     return null;
   }
 
-  private computeTargetCount(world: WorldState): number {
+  computeTargetCount(world: WorldState): number {
+    const seasonMult = MUSHROOM_SEASON_MULTIPLIERS[world.season];
+    if (seasonMult <= 0) return 0;
+
     const scaleFactor = clamp(world.config.undergrowthCount / 3200, 0.25, 1.5);
-    const seasonMult =
-      world.season === 'autumn'
-        ? 1.2
-        : world.season === 'spring'
-          ? 1.1
-          : world.season === 'summer'
-            ? 0.95
-            : 0.65;
     const weatherMult =
       world.weather === 'rain' || world.weather === 'storm' || world.weather === 'mist'
         ? 1.15
@@ -486,7 +497,7 @@ export class MushroomSystem {
       (1 + clamp(world.rewildingBoost, 0, 1) * 0.25);
 
     const raw = BASE_TARGET_MUSHROOMS * scaleFactor * seasonMult * weatherMult * climateMult;
-    return clamp(Math.round(raw), Math.min(80, this.maxPatches), this.maxPatches);
+    return clamp(Math.round(raw), 0, this.maxPatches);
   }
 
   private isBlockedByWorldStructures(world: WorldState, x: number, z: number): boolean {
