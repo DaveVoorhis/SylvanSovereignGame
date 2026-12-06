@@ -155,9 +155,9 @@ body,
 /* Top bar */
 .hud-topbar {
   position: absolute;
-  top: 8px;
-  left: 10px;
-  right: 10px;
+  top: max(8px, env(safe-area-inset-top));
+  left: max(10px, env(safe-area-inset-left));
+  right: max(10px, env(safe-area-inset-right));
   z-index: 12;
   padding: 6px 12px;
   display: flex;
@@ -3847,4 +3847,20 @@ button.eco-chip.clickable:active {
 .pov-speech.tone-helpful {
   background: rgba(74, 198, 168, 0.16);
   border-left-color: #6ce0bf;
+}
+
+/* PWA Install & Settings App/Offline Row */
+.settings-row-divider {
+  padding-top: 12px;
+  border-top: 1px solid rgba(176, 212, 172, 0.16);
+}
+
+.settings-app-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.install-btn {
+  white-space: nowrap;
 }

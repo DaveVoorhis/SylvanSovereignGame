@@ -32,6 +32,7 @@ export interface TopBarCallbacks {
   onFocusSettlement: (settlementId: string) => void;
   onFocusPosition: (pos: Vec2, distance?: number) => void;
   onCloseInspector: () => void;
+  onInstallApp?: () => void;
 }
 
 interface TelemetrySlotNodes {
@@ -114,6 +115,7 @@ export class TopBar {
   private readonly fullscreenBtn: HTMLButtonElement;
   private readonly zenBtn: HTMLButtonElement;
   private readonly soundBtn: HTMLButtonElement;
+  private readonly installBtn: HTMLButtonElement;
   private readonly saveBtn: HTMLButtonElement;
   private readonly settingsBtn: HTMLButtonElement;
 
@@ -404,6 +406,14 @@ export class TopBar {
     const worldGroup = document.createElement('div');
     worldGroup.className = 'control-group';
 
+    this.installBtn = document.createElement('button');
+    this.installBtn.type = 'button';
+    this.installBtn.className = 'hud-btn accent install-btn hidden';
+    this.installBtn.textContent = '📲 Install';
+    this.installBtn.title = 'Install Sylvan Sovereign as an app';
+    this.installBtn.setAttribute('aria-label', 'Install Sylvan Sovereign app');
+    this.installBtn.addEventListener('click', () => this.callbacks.onInstallApp?.());
+
     this.settingsBtn = document.createElement('button');
     this.settingsBtn.type = 'button';
     this.settingsBtn.className = 'hud-btn';
@@ -436,7 +446,7 @@ export class TopBar {
     seedBtn.title = 'Generate a brand-new world';
     seedBtn.addEventListener('click', () => this.callbacks.onNewWorld());
 
-    worldGroup.append(this.settingsBtn, this.saveBtn, seedBtn);
+    worldGroup.append(this.installBtn, this.settingsBtn, this.saveBtn, seedBtn);
     controls.append(speedGroup, viewGroup, worldGroup);
 
     mainRow.append(leftZone, telemetry, controls);
@@ -737,6 +747,10 @@ export class TopBar {
 
   setCinematicActive(active: boolean): void {
     this.cinematicBtn.classList.toggle('active', active);
+  }
+
+  setInstallAvailable(available: boolean): void {
+    this.installBtn.classList.toggle('hidden', !available);
   }
 
   /** Synchronizes every dialog-opening pill's active, ARIA, and tooltip state. */

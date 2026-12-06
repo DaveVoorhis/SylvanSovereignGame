@@ -1,5 +1,6 @@
 import type { FpsCap, QualityPreset } from './Config';
 import { EventBus } from './EventBus';
+import type { PwaManager } from './PwaManager';
 import { AudioEngine } from '@audio/AudioEngine';
 import {
   buildSaveRecord,
@@ -98,6 +99,8 @@ export class GameEngine {
   private readonly audio: AudioEngine;
   private readonly hud: HudManager;
   private readonly splash: SplashScreen | null;
+  private readonly pwaManager: PwaManager | null;
+  private readonly unsubscribePwa: (() => void) | null = null;
   private readonly saveStore: SaveStore;
 
   private simSpeed = 1;
@@ -145,6 +148,7 @@ export class GameEngine {
     canvas: HTMLCanvasElement,
     hudRoot: HTMLElement,
     splash?: SplashScreen | null,
+    pwaManager?: PwaManager | null,
   ): Promise<GameEngine> {
     const bus = new EventBus();
     const saveStore = new SaveStore();
@@ -191,6 +195,7 @@ export class GameEngine {
       saveStore,
       deferSceneBuild: true,
       splash: splash ?? null,
+      pwaManager: pwaManager ?? null,
       initialQuality,
       initialFpsCap,
     });
@@ -217,12 +222,14 @@ export class GameEngine {
       saveStore?: SaveStore;
       deferSceneBuild?: boolean;
       splash?: SplashScreen | null;
+      pwaManager?: PwaManager | null;
       initialQuality?: QualityPreset;
       initialFpsCap?: FpsCap;
     },
   ) {
     this.bus = init?.bus ?? new EventBus();
     this.splash = init?.splash ?? null;
+    this.pwaManager = init?.pwaManager ?? null;
     this.saveStore = init?.saveStore ?? new SaveStore();
     this.world = init?.world ?? new WorldState(this.bus, { seed: resolveInitialSeed(), initialWaterwaySettlements: 1 });
     const initialQuality = init?.initialQuality ?? 'high';
@@ -376,11 +383,22 @@ export class GameEngine {
       onPanelPositionsChange: () => {
         this.schedulePeriodicAutosave();
       },
+      onInstallApp: () => {
+        void this.pwaManager?.promptInstall();
+      },
+      onUpdateApp: () => {
+        this.pwaManager?.applyUpdate();
+      },
     });
     this.hud.setQualityPreset(initialQuality);
     this.hud.setFpsCap(this.fpsCap);
     this.hud.setFullscreenActive(this.isDocumentFullscreen());
     this.hud.setMuted(this.audio.isMuted());
+    if (this.pwaManager) {
+      this.unsubscribePwa = this.pwaManager.subscribe((state) => {
+        this.hud.setPwaState(state);
+      });
+    }
 
     this.bus.on('selection:changed', (target) => {
       // If already in Creature Eye View and the user clicks another creature, jump right into its eyes!
@@ -1160,6 +1178,7 @@ export class GameEngine {
   }
 
   dispose(): void {
+    this.unsubscribePwa?.();
     this.cancelScheduledAutosave();
     window.removeEventListener('keydown', this.onKeyDownBound);
     document.removeEventListener('fullscreenchange', this.onFullscreenChangeBound);

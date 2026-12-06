@@ -1,10 +1,13 @@
 import { FPS_CAP_OPTIONS, type FpsCap, type QualityPreset } from '@core/Config';
+import type { PwaState } from '@core/PwaManager';
 import { isFpsCap, isQualityPreset } from '@core/SaveStore';
 
 export interface SettingsModalCallbacks {
   onClose: () => void;
   onChangeQuality: (preset: QualityPreset) => void;
   onChangeFpsCap?: (cap: FpsCap) => void;
+  onInstallApp?: () => void;
+  onUpdateApp?: () => void;
 }
 
 const QUALITY_OPTIONS: readonly {
@@ -41,8 +44,9 @@ const FPS_HINTS: Record<FpsCap, string> = {
 };
 
 /**
- * Glass-panel dialog for adjusting graphics quality preset and frame rate cap,
- * opened from the TopBar Settings button and dismissible via button, backdrop, or Esc.
+ * Glass-panel dialog for adjusting graphics quality preset, frame rate cap,
+ * and PWA installation/offline status, opened from the TopBar Settings button
+ * and dismissible via button, backdrop, or Esc.
  */
 export class SettingsModal {
   readonly element: HTMLElement;
@@ -50,6 +54,9 @@ export class SettingsModal {
   private readonly fpsSelect: HTMLSelectElement;
   private readonly qualityHintEl: HTMLElement;
   private readonly fpsHintEl: HTMLElement;
+  private readonly installBtn: HTMLButtonElement;
+  private readonly updateBtn: HTMLButtonElement;
+  private readonly appStatusEl: HTMLElement;
   private readonly closeBtn: HTMLButtonElement;
   private readonly doneBtn: HTMLButtonElement;
 
@@ -87,7 +94,7 @@ export class SettingsModal {
     title.textContent = '⚙️ Settings';
     const summary = document.createElement('div');
     summary.className = 'cmodal-summary';
-    summary.textContent = 'Graphics quality & frame rate preferences';
+    summary.textContent = 'Graphics quality, frame rate & app preferences';
     titleWrap.append(title, summary);
 
     this.closeBtn = document.createElement('button');
@@ -179,7 +186,42 @@ export class SettingsModal {
     this.updateFpsHint(0);
     fpsRow.append(fpsHead, this.fpsHintEl);
 
-    body.append(qualityRow, fpsRow);
+    // 3. App & Offline PWA Status
+    const appRow = document.createElement('div');
+    appRow.className = 'settings-row settings-row-divider';
+
+    const appHead = document.createElement('div');
+    appHead.className = 'settings-row-head';
+    const appLabel = document.createElement('span');
+    appLabel.className = 'settings-label';
+    appLabel.textContent = 'App & Offline';
+
+    const appActions = document.createElement('div');
+    appActions.className = 'settings-app-actions';
+
+    this.installBtn = document.createElement('button');
+    this.installBtn.type = 'button';
+    this.installBtn.className = 'hud-btn accent hidden';
+    this.installBtn.textContent = '📲 Install App';
+    this.installBtn.title = 'Install Sylvan Sovereign on your device';
+    this.installBtn.addEventListener('click', () => this.callbacks.onInstallApp?.());
+
+    this.updateBtn = document.createElement('button');
+    this.updateBtn.type = 'button';
+    this.updateBtn.className = 'hud-btn accent hidden';
+    this.updateBtn.textContent = '🔄 Reload Update';
+    this.updateBtn.title = 'Reload to apply the newest app update';
+    this.updateBtn.addEventListener('click', () => this.callbacks.onUpdateApp?.());
+
+    appActions.append(this.installBtn, this.updateBtn);
+    appHead.append(appLabel, appActions);
+
+    this.appStatusEl = document.createElement('div');
+    this.appStatusEl.className = 'settings-hint';
+    this.appStatusEl.textContent = 'Browser session · Offline support checks on load.';
+    appRow.append(appHead, this.appStatusEl);
+
+    body.append(qualityRow, fpsRow, appRow);
 
     // Footer actions
     const actions = document.createElement('div');
@@ -228,6 +270,42 @@ export class SettingsModal {
       this.fpsSelect.value = str;
     }
     this.updateFpsHint(cap);
+  }
+
+  setPwaState(state: PwaState): void {
+    const showInstall = !state.isStandalone && state.canPromptInstall;
+    const showUpdate = state.swStatus === 'update-available';
+    this.installBtn.classList.toggle('hidden', !showInstall);
+    this.updateBtn.classList.toggle('hidden', !showUpdate);
+
+    const parts: string[] = [];
+    if (state.isStandalone) {
+      parts.push('Running as installed app');
+    } else if (state.canPromptInstall) {
+      parts.push('Ready to install on this device');
+    } else if (state.isIosSafari) {
+      parts.push('Tap Share → Add to Home Screen to install');
+    } else {
+      parts.push('Browser session');
+    }
+
+    if (state.swStatus === 'update-available') {
+      parts.push('New update ready to reload');
+    } else if (state.swStatus === 'ready') {
+      parts.push('Cached for offline play');
+    } else if (state.swStatus === 'dev') {
+      parts.push('Offline cache active in production builds');
+    } else if (state.swStatus === 'registering') {
+      parts.push('Preparing offline cache…');
+    } else if (state.swStatus === 'error') {
+      parts.push('Offline cache unavailable');
+    }
+
+    if (state.isOffline) {
+      parts.push('Currently offline');
+    }
+
+    this.appStatusEl.textContent = parts.join(' · ');
   }
 
   private updateQualityHint(preset: QualityPreset): void {

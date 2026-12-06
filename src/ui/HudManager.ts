@@ -1,4 +1,5 @@
 import type { FpsCap, QualityPreset } from '@core/Config';
+import type { PwaState } from '@core/PwaManager';
 import type { HudPanelPositions, SaveGameRecord, SaveSlotMeta } from '@core/SaveStore';
 import type { PrayerIntent, SelectionTarget, Vec2 } from '@core/Types';
 import type { WorldState } from '@simulation/WorldState';
@@ -48,6 +49,8 @@ export interface HudCallbacks {
   onExportSaveRecord: () => SaveGameRecord;
   onImportSaveRecord: (record: SaveGameRecord) => Promise<boolean>;
   onPanelPositionsChange?: (positions: HudPanelPositions) => void;
+  onInstallApp?: () => void;
+  onUpdateApp?: () => void;
 }
 
 /**
@@ -148,6 +151,8 @@ export class HudManager {
       },
       onChangeQuality: callbacks.onChangeQuality,
       onChangeFpsCap: callbacks.onChangeFpsCap,
+      onInstallApp: callbacks.onInstallApp,
+      onUpdateApp: callbacks.onUpdateApp,
     });
 
     this.confirmModal = new ConfirmModal();
@@ -186,6 +191,7 @@ export class HudManager {
       onFocusSettlement: callbacks.onFocusSettlement,
       onFocusPosition: callbacks.onFocusPosition,
       onCloseInspector: callbacks.onClearSelection,
+      onInstallApp: callbacks.onInstallApp,
     });
 
     this.footerHint = document.createElement('div');
@@ -279,6 +285,11 @@ export class HudManager {
 
   setFpsCap(cap: FpsCap): void {
     this.settingsModal.setFpsCap(cap);
+  }
+
+  setPwaState(state: PwaState): void {
+    this.topBar.setInstallAvailable(!state.isStandalone && state.canPromptInstall);
+    this.settingsModal.setPwaState(state);
   }
 
   setFullscreenActive(active: boolean): void {
