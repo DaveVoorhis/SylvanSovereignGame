@@ -161,6 +161,8 @@ export class SceneManager {
   private readonly onResizeBound: () => void;
   private readonly onPointerDownBound: (e: PointerEvent) => void;
   private readonly onPointerUpBound: (e: PointerEvent) => void;
+  private readonly onContextLostBound: (e: Event) => void;
+  private readonly onContextRestoredBound: () => void;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -185,9 +187,11 @@ export class SceneManager {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     this.scene = new THREE.Scene();
+    const initW = Math.max(1, window.innerWidth);
+    const initH = Math.max(1, window.innerHeight);
     this.camera = new THREE.PerspectiveCamera(
       46,
-      window.innerWidth / window.innerHeight,
+      initW / initH,
       0.22,
       16000,
     );
@@ -210,10 +214,20 @@ export class SceneManager {
       }
       this.handleClickPick(e);
     };
+    this.onContextLostBound = (e: Event) => {
+      e.preventDefault();
+    };
+    this.onContextRestoredBound = () => {
+      if (this.isDisposed) return;
+      this.handleResize();
+      this.renderCurrentOutput();
+    };
 
     window.addEventListener('resize', this.onResizeBound);
     canvas.addEventListener('pointerdown', this.onPointerDownBound);
     canvas.addEventListener('pointerup', this.onPointerUpBound);
+    canvas.addEventListener('webglcontextlost', this.onContextLostBound);
+    canvas.addEventListener('webglcontextrestored', this.onContextRestoredBound);
   }
 
   private applyPixelRatio(): void {
@@ -848,9 +862,11 @@ export class SceneManager {
     this.disposePostProcessing();
     const q = QUALITY_PRESETS[this.quality];
 
+    const viewportW = Math.max(1, window.innerWidth);
+    const viewportH = Math.max(1, window.innerHeight);
     const pixelRatio = this.renderer.getPixelRatio();
-    const rtWidth = Math.max(1, Math.floor(window.innerWidth * pixelRatio));
-    const rtHeight = Math.max(1, Math.floor(window.innerHeight * pixelRatio));
+    const rtWidth = Math.max(1, Math.floor(viewportW * pixelRatio));
+    const rtHeight = Math.max(1, Math.floor(viewportH * pixelRatio));
 
     const createDepthRenderTarget = () => {
       const depthTexture = new THREE.DepthTexture(rtWidth, rtHeight, THREE.UnsignedIntType);
@@ -871,7 +887,7 @@ export class SceneManager {
     composer.readBuffer = composer.renderTarget2;
     composer.writeBuffer = composer.renderTarget1;
     composer.setPixelRatio(pixelRatio);
-    composer.setSize(window.innerWidth, window.innerHeight);
+    composer.setSize(viewportW, viewportH);
 
     composer.addPass(new RenderPass(this.scene, this.camera));
 
@@ -888,7 +904,7 @@ export class SceneManager {
     if (q.enableBloom) {
       // Restrained physical HDR bloom so only bright glints, flames, and beams glow
       bloom = new UnrealBloomPass(
-        new THREE.Vector2(window.innerWidth, window.innerHeight),
+        new THREE.Vector2(viewportW, viewportH),
         0.14,
         0.45,
         1.05,
@@ -944,6 +960,7 @@ export class SceneManager {
   private handleResize(): void {
     const w = window.innerWidth;
     const h = window.innerHeight;
+    if (w <= 0 || h <= 0) return;
     this.applyPixelRatio();
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
@@ -981,6 +998,8 @@ export class SceneManager {
     window.removeEventListener('resize', this.onResizeBound);
     this.canvas.removeEventListener('pointerdown', this.onPointerDownBound);
     this.canvas.removeEventListener('pointerup', this.onPointerUpBound);
+    this.canvas.removeEventListener('webglcontextlost', this.onContextLostBound);
+    this.canvas.removeEventListener('webglcontextrestored', this.onContextRestoredBound);
 
     this.disposePostProcessing();
     this.disposeWorldScene();

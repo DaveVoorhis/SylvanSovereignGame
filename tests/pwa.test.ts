@@ -50,6 +50,7 @@ describe('PWA Manifest, Icons, Service Worker & HTML Metadata', () => {
       start_url: string;
       scope: string;
       display: string;
+      display_override?: string[];
       background_color: string;
       theme_color: string;
       icons: Array<{ src: string; sizes: string; type: string; purpose?: string }>;
@@ -61,6 +62,8 @@ describe('PWA Manifest, Icons, Service Worker & HTML Metadata', () => {
     expect(manifest.start_url).toBe('./');
     expect(manifest.scope).toBe('./');
     expect(manifest.display).toBe('standalone');
+    expect(manifest.display_override).toEqual(['standalone', 'minimal-ui']);
+    expect(manifest.display_override).not.toContain('fullscreen');
     expect(manifest.background_color).toMatch(/^#[0-9a-fA-F]{6}$/);
     expect(manifest.theme_color).toMatch(/^#[0-9a-fA-F]{6}$/);
 
@@ -116,26 +119,59 @@ describe('PWA Manifest, Icons, Service Worker & HTML Metadata', () => {
     expect(swSource).toContain('./icons/icon-maskable-512.png');
     expect(swSource).toContain('./icons/apple-touch-icon.png');
     expect(swSource).toContain('SKIP_WAITING');
+    expect(swSource).toContain('NAVIGATION_TIMEOUT_MS');
 
-    const registeredEvents: string[] = [];
+    const registeredListeners = new Map<string, (ev: unknown) => void>();
+    const cachedShell = { ok: true, status: 200, body: 'cached-shell' };
+    const fakeCache = {
+      match: async (key: unknown) => (key === './index.html' ? cachedShell : undefined),
+      put: async () => {},
+    };
     const sandbox = {
       self: {
         location: { origin: 'https://example.org' },
         registration: { scope: 'https://example.org/', active: null },
-        addEventListener: (type: string) => {
-          registeredEvents.push(type);
+        addEventListener: (type: string, fn: (ev: unknown) => void) => {
+          registeredListeners.set(type, fn);
         },
         skipWaiting: async () => {},
         clients: { claim: async () => {} },
       },
-      caches: {},
-      fetch: async () => {},
+      caches: {
+        open: async () => fakeCache,
+      },
+      fetch: () => new Promise(() => {}),
+      setTimeout: (fn: () => void) => {
+        queueMicrotask(fn);
+        return 1;
+      },
+      clearTimeout: () => {},
       URL,
       Request,
       Response,
     };
     vm.runInNewContext(swSource, sandbox);
-    expect(registeredEvents).toEqual(['install', 'activate', 'message', 'fetch']);
+    expect([...registeredListeners.keys()]).toEqual(['install', 'activate', 'message', 'fetch']);
+
+    let respondedPromise: Promise<unknown> | undefined;
+    const waitedPromises: Promise<unknown>[] = [];
+    registeredListeners.get('fetch')!({
+      request: {
+        method: 'GET',
+        mode: 'navigate',
+        url: 'https://example.org/',
+      },
+      respondWith: (p: Promise<unknown>) => {
+        respondedPromise = p;
+      },
+      waitUntil: (p: Promise<unknown>) => {
+        waitedPromises.push(p);
+      },
+    });
+
+    expect(respondedPromise).toBeDefined();
+    expect(await respondedPromise).toBe(cachedShell);
+    expect(waitedPromises.length).toBe(1);
   });
 });
 

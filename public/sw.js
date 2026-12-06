@@ -1,6 +1,7 @@
 const CACHE_PREFIX = 'sylvan-sovereign-';
 const CACHE_VERSION = '__SW_CACHE_VERSION__';
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
+const NAVIGATION_TIMEOUT_MS = 1200;
 
 const PRECACHE_URLS = [
   './',
@@ -47,6 +48,7 @@ const PRECACHE_URLS = [
  * @typedef {Object} SwFetchEvent
  * @property {Request} request
  * @property {(response: Promise<Response> | Response) => void} respondWith
+ * @property {(promise: Promise<unknown>) => void} [waitUntil]
  */
 
 /** @type {SwScope} */
@@ -77,6 +79,19 @@ async function toCleanCacheResponse(response) {
     statusText: response.statusText,
     headers: response.headers,
   });
+}
+
+/**
+ * @param {Cache} cache
+ * @param {Request} request
+ * @returns {Promise<Response | undefined>}
+ */
+async function matchCachedShell(cache, request) {
+  return (
+    (await cache.match('./index.html')) ||
+    (await cache.match('./')) ||
+    (await cache.match(request, { ignoreSearch: true }))
+  );
 }
 
 sw.addEventListener('install', (/** @type {SwExtendableEvent} */ event) => {
@@ -130,10 +145,12 @@ sw.addEventListener('fetch', (/** @type {SwFetchEvent} */ event) => {
   if (request.mode === 'navigate') {
     event.respondWith(
       (async () => {
-        try {
+        const cache = await caches.open(CACHE_NAME);
+        const cached = await matchCachedShell(cache, request);
+
+        const networkPromise = (async () => {
           const networkResponse = await fetch(request);
           if (networkResponse && networkResponse.ok && !networkResponse.redirected) {
-            const cache = await caches.open(CACHE_NAME);
             const scopePath = new URL('./', sw.registration.scope).pathname;
             if (url.pathname === scopePath || url.pathname === `${scopePath}index.html`) {
               await cache.put('./index.html', networkResponse.clone());
@@ -141,14 +158,34 @@ sw.addEventListener('fetch', (/** @type {SwFetchEvent} */ event) => {
             }
           }
           return networkResponse;
-        } catch {
-          const cache = await caches.open(CACHE_NAME);
-          const cached =
-            (await cache.match('./index.html')) ||
-            (await cache.match('./')) ||
-            (await cache.match(request, { ignoreSearch: true }));
-          if (cached) return cached;
-          throw new Error('Offline and no cached shell available.');
+        })();
+
+        if (!cached) {
+          return networkPromise;
+        }
+
+        if (typeof event.waitUntil === 'function') {
+          event.waitUntil(networkPromise.catch(() => {}));
+        }
+
+        let timeoutId = null;
+        const timeoutPromise = new Promise((resolve) => {
+          timeoutId = setTimeout(() => resolve(null), NAVIGATION_TIMEOUT_MS);
+        });
+
+        try {
+          const response = await Promise.race([
+            networkPromise.catch(() => null),
+            timeoutPromise,
+          ]);
+          if (response && (response.ok || response.status < 500)) {
+            return response;
+          }
+          return cached;
+        } finally {
+          if (timeoutId !== null) {
+            clearTimeout(timeoutId);
+          }
         }
       })(),
     );
