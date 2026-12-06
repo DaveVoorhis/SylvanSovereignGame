@@ -19,7 +19,7 @@ function pwaServiceWorkerVersionPlugin(): Plugin {
 
       const hash = createHash('sha256');
       hash.update(readFileSync(indexPath));
-      const manifestPath = resolve(outDir, 'manifest.webmanifest');
+      const manifestPath = resolve(outDir, 'manifest.json');
       if (existsSync(manifestPath)) {
         hash.update(readFileSync(manifestPath));
       }

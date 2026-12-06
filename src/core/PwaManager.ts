@@ -11,6 +11,7 @@ export interface PwaState {
   readonly isStandalone: boolean;
   readonly canPromptInstall: boolean;
   readonly isIosSafari: boolean;
+  readonly isMacSafari: boolean;
   readonly isOffline: boolean;
   readonly swStatus: ServiceWorkerStatus;
 }
@@ -53,6 +54,13 @@ export function detectIosSafari(nav: Navigator | undefined = typeof navigator !=
   return /Safari/i.test(ua) && !/CriOS|FxiOS|EdgiOS|OPiOS/i.test(ua);
 }
 
+export function detectMacSafari(nav: Navigator | undefined = typeof navigator !== 'undefined' ? navigator : undefined): boolean {
+  if (!nav) return false;
+  const ua = nav.userAgent ?? '';
+  if (!/Macintosh/i.test(ua) || detectIosSafari(nav)) return false;
+  return /Safari/i.test(ua) && !/Chrome|Chromium|Edg|OPR|Firefox|FxiOS/i.test(ua);
+}
+
 /**
  * Coordinates Progressive Web App installation prompts, Service Worker lifecycle,
  * offline status, and update notifications without assuming browser globals in tests.
@@ -84,6 +92,7 @@ export class PwaManager {
       isStandalone: detectStandaloneDisplayMode(),
       canPromptInstall: false,
       isIosSafari: detectIosSafari(),
+      isMacSafari: detectMacSafari(),
       isOffline: hasNavigator && typeof navigator.onLine === 'boolean' ? !navigator.onLine : false,
       swStatus: supportsSw ? 'idle' : 'unsupported',
     };
@@ -265,6 +274,7 @@ export class PwaManager {
       next.isStandalone === this.state.isStandalone &&
       next.canPromptInstall === this.state.canPromptInstall &&
       next.isIosSafari === this.state.isIosSafari &&
+      next.isMacSafari === this.state.isMacSafari &&
       next.isOffline === this.state.isOffline &&
       next.swStatus === this.state.swStatus
     ) {

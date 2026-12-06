@@ -284,9 +284,11 @@ export class SettingsModal {
     } else if (state.canPromptInstall) {
       parts.push('Ready to install on this device');
     } else if (state.isIosSafari) {
-      parts.push('Tap Share → Add to Home Screen to install');
+      parts.push('In Safari, tap Share → Add to Home Screen to install');
+    } else if (state.isMacSafari) {
+      parts.push('In Safari, choose File → Add to Dock to install');
     } else {
-      parts.push('Browser session');
+      parts.push('Use your browser’s Install icon or menu to install');
     }
 
     if (state.swStatus === 'update-available') {

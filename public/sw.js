@@ -5,7 +5,7 @@ const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
 const PRECACHE_URLS = [
   './',
   './index.html',
-  './manifest.webmanifest',
+  './manifest.json',
   './favicon.svg',
   './icons/icon-192.png',
   './icons/icon-512.png',

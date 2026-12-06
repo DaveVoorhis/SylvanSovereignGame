@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   detectIosSafari,
+  detectMacSafari,
   detectStandaloneDisplayMode,
   PwaManager,
 } from '@core/PwaManager';
@@ -39,7 +40,7 @@ function startsWithPngMagic(bytes: Uint8Array): boolean {
 describe('PWA Manifest, Icons, Service Worker & HTML Metadata', () => {
   it('provides a valid relative-scoped Web App Manifest with existing PNG and SVG icons', async () => {
     const fs = await loadNodeFs();
-    const manifestUrl = new URL('../public/manifest.webmanifest', import.meta.url);
+    const manifestUrl = new URL('../public/manifest.json', import.meta.url);
     expect(fs.existsSync(manifestUrl)).toBe(true);
 
     const manifest = JSON.parse(fs.readFileSync(manifestUrl, 'utf-8')) as {
@@ -93,7 +94,7 @@ describe('PWA Manifest, Icons, Service Worker & HTML Metadata', () => {
   it('links manifest, theme-color, and touch icons in index.html', async () => {
     const fs = await loadNodeFs();
     const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf-8');
-    expect(html).toMatch(/<link\s+rel="manifest"\s+href="\.\/manifest\.webmanifest"\s*\/>/);
+    expect(html).toMatch(/<link\s+rel="manifest"\s+href="\.\/manifest\.json"\s*\/>/);
     expect(html).toMatch(/<meta\s+name="theme-color"\s+content="#0e1c16"\s*\/>/);
     expect(html).toMatch(/<meta\s+name="apple-mobile-web-app-capable"\s+content="yes"\s*\/>/);
     expect(html).toMatch(/<link\s+rel="apple-touch-icon"\s+sizes="180x180"\s+href="\.\/icons\/apple-touch-icon\.png"\s*\/>/);
@@ -109,7 +110,7 @@ describe('PWA Manifest, Icons, Service Worker & HTML Metadata', () => {
     const swSource = fs.readFileSync(swUrl, 'utf-8');
 
     expect(swSource).toContain('__SW_CACHE_VERSION__');
-    expect(swSource).toContain('./manifest.webmanifest');
+    expect(swSource).toContain('./manifest.json');
     expect(swSource).toContain('./icons/icon-192.png');
     expect(swSource).toContain('./icons/icon-512.png');
     expect(swSource).toContain('./icons/icon-maskable-512.png');
@@ -147,6 +148,7 @@ describe('PwaManager', () => {
     expect(state.swStatus).toBe('unsupported');
     expect(detectStandaloneDisplayMode(undefined)).toBe(false);
     expect(detectIosSafari(undefined)).toBe(false);
+    expect(detectMacSafari(undefined)).toBe(false);
 
     expect(
       detectIosSafari({
@@ -161,6 +163,22 @@ describe('PwaManager', () => {
         userAgent:
           'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/130.0.0.0 Mobile/15E148 Safari/604.1',
         maxTouchPoints: 5,
+      } as unknown as Navigator),
+    ).toBe(false);
+
+    expect(
+      detectMacSafari({
+        userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
+        maxTouchPoints: 0,
+      } as unknown as Navigator),
+    ).toBe(true);
+
+    expect(
+      detectMacSafari({
+        userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
+        maxTouchPoints: 0,
       } as unknown as Navigator),
     ).toBe(false);
 
@@ -495,8 +513,19 @@ describe('PWA UI Controls (TopBar & SettingsModal)', () => {
 
       modal.setPwaState({
         isStandalone: false,
+        canPromptInstall: false,
+        isIosSafari: false,
+        isMacSafari: true,
+        isOffline: false,
+        swStatus: 'ready',
+      });
+      expect(appStatusEl.textContent).toContain('File → Add to Dock');
+
+      modal.setPwaState({
+        isStandalone: false,
         canPromptInstall: true,
         isIosSafari: false,
+        isMacSafari: false,
         isOffline: false,
         swStatus: 'ready',
       });
@@ -512,6 +541,7 @@ describe('PWA UI Controls (TopBar & SettingsModal)', () => {
         isStandalone: true,
         canPromptInstall: false,
         isIosSafari: false,
+        isMacSafari: false,
         isOffline: true,
         swStatus: 'update-available',
       });
