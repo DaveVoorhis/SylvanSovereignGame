@@ -1,4 +1,4 @@
-import type { ResourceType } from '@core/Types';
+import type { ResourceType, SpeciesId } from '@core/Types';
 import { BUILDING_CATALOG } from '@simulation/settlements/BuildingCatalog';
 import {
   computeDoorTransitElevation,
@@ -123,6 +123,81 @@ function getCreatureTurnRate(creature: Creature): number {
     return 5.2;
   }
   return 4.3;
+}
+
+/** Species-tailored [mediumCruise, highCruise] flight altitude bands (meters above ground). */
+const SPECIES_FLIGHT_ALTITUDE: Partial<Record<SpeciesId, readonly [number, number]>> = {
+  crow: [6.0, 10.6],
+  owl: [5.8, 10.0],
+  pigeon: [5.6, 9.8],
+  magpie: [5.2, 8.8],
+  robin: [4.5, 7.4],
+  sparrow: [4.3, 7.0],
+};
+
+function smoothstep01(t: number): number {
+  const u = t <= 0 ? 0 : t >= 1 ? 1 : t;
+  return u * u * (3 - 2 * u);
+}
+
+/**
+ * Computes a bird's natural target flight altitude (meters above terrain/water) based on
+ * species, remaining trip distance, activity context, life stage, and water clearance:
+ * - Short hops (<= 3.5 m) & doorway approaches stay near ground level for clean landing & socializing.
+ * - Medium trips climb to 4.3–6.0 m to clear cottages (4.2 m) and hearth fires (3.0 m).
+ * - Long-distance flights soar to 7.0–10.6 m across woodland canopies.
+ */
+export function computeTargetFlightAltitude(
+  creature: Pick<
+    Creature,
+    'id' | 'species' | 'activity' | 'lifeStage' | 'sleepPhase' | 'animPhase' | 'warWeapon' | 'sportTeam'
+  >,
+  distToTarget: number,
+  overWater: boolean,
+): number {
+  const [medCruise, highCruise] = SPECIES_FLIGHT_ALTITUDE[creature.species] ?? [5.0, 8.5];
+  const isLongTravelActivity =
+    creature.activity === 'trading' ||
+    creature.activity === 'emigrating' ||
+    creature.activity === 'marching' ||
+    creature.activity === 'fleeing';
+  const medEnd = isLongTravelActivity ? 10.5 : 13.0;
+  const highEnd = isLongTravelActivity ? 26.0 : 34.0;
+
+  let baseAlt: number;
+  if (distToTarget <= 3.5) {
+    baseAlt = creature.sleepPhase === 'heading_home' ? 0 : 0.12;
+  } else if (distToTarget <= medEnd) {
+    const tMed = smoothstep01((distToTarget - 3.5) / (medEnd - 3.5));
+    baseAlt = 0.12 + (medCruise - 0.12) * tMed;
+  } else {
+    const tHigh = smoothstep01((distToTarget - medEnd) / (highEnd - medEnd));
+    baseAlt = medCruise + (highCruise - medCruise) * tHigh;
+  }
+
+  if (creature.lifeStage === 'young') {
+    baseAlt = Math.min(baseAlt, 1.35);
+  } else if (creature.lifeStage === 'juvenile') {
+    baseAlt *= 0.74;
+  }
+
+  if (creature.activity === 'fighting' && creature.warWeapon !== 'bow') {
+    baseAlt = Math.min(baseAlt, distToTarget < 8.0 ? 1.35 : 2.6);
+  } else if (creature.activity === 'playing_sport' && creature.sportTeam !== 'spectator') {
+    baseAlt = Math.min(baseAlt, 2.2);
+  } else if (creature.sleepPhase === 'heading_home' && distToTarget <= 4.5) {
+    baseAlt = 0;
+  }
+
+  const seed = (creature.id.charCodeAt(creature.id.length - 1) || 0) * 0.73;
+  const waveAmp = 0.12 + Math.min(0.65, baseAlt * 0.065);
+  const wave = baseAlt > 0.8 ? Math.sin(creature.animPhase * 0.35 + seed) * waveAmp : 0;
+  let targetAlt = Math.max(0, baseAlt + wave);
+
+  if (overWater) {
+    targetAlt = Math.max(targetAlt, 1.65);
+  }
+  return targetAlt;
 }
 
 const CREATURE_CELL_SIZE = 4.0;
@@ -4841,11 +4916,23 @@ export class CreatureAI {
       if (creature.def.aerial) {
         const overWater =
           terrain.getRenderedSurfaceHeightAt(creature.x, creature.z) < effectiveWaterLevel - 0.02;
-        let targetAlt = dist > 5 ? 2.4 + Math.sin(creature.animPhase * 0.4) * 0.5 : 0.2;
-        if (overWater) {
-          targetAlt = Math.max(targetAlt, 1.45);
+        let targetAlt = computeTargetFlightAltitude(creature, dist, overWater);
+        // Keep birds cleanly above any cottage roof, hearth, or tree they are currently flying directly over
+        if (creature.flightAltitude > 2.2) {
+          world.obstacles.queryNearby(creature.x, creature.z, 3.8, this.nearbyObstacles);
+          for (let i = 0; i < this.nearbyObstacles.length; i++) {
+            const obs = this.nearbyObstacles[i];
+            if (creature.flightAltitude <= obs.height * 0.72) continue;
+            const minR = world.obstacles.getEffectiveRadius(obs, creatureR) + 0.55;
+            const odx = creature.x - obs.x;
+            const odz = creature.z - obs.z;
+            if (odx * odx + odz * odz < minR * minR) {
+              targetAlt = Math.max(targetAlt, obs.height + 0.65);
+            }
+          }
         }
-        creature.flightAltitude += (targetAlt - creature.flightAltitude) * (1 - Math.exp(-3.2 * dt));
+        const altRate = targetAlt > creature.flightAltitude ? 1.45 : 3.6;
+        creature.flightAltitude += (targetAlt - creature.flightAltitude) * (1 - Math.exp(-altRate * dt));
       }
 
       // Goal-distance progress & loop detection (catches both pinned stalls and orbiting loops of any radius)

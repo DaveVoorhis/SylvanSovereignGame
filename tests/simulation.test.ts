@@ -5,6 +5,7 @@ import { generateRandomSeed } from '@core/SeededRandom';
 import type { ConstructionStage, ConversationKind, CreatureSpeechEvent } from '@core/Types';
 import { getCreatureFloatDraft } from '@simulation/creatures/Creature';
 import {
+  computeTargetFlightAltitude,
   getCreatureObstacleRadius,
   getCreaturePersonalRadius,
   getCreatureStandingHeight,
@@ -4594,5 +4595,79 @@ describe('Forest Procedural God Game — Headless Simulation', () => {
     const movedFromWater = Math.hypot(swimmer.x - strandedWater!.x, swimmer.z - strandedWater!.z);
     expect(movedFromWater).toBeGreaterThan(2.0);
     expect(reachedWalkableLand || minDistToShore < startDistToShore - 1.5).toBe(true);
+  });
+
+  it('scales aerial bird flight altitude by trip distance, species, and context while clearing rooftops cleanly', () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 112358,
+      initialSettlements: 1,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 6,
+      deityDecisionIntervalSec: 999,
+    });
+    const home = world.settlements[0];
+    const crow = world.spawnCreature(home, 'crow', 'merchant', { ageDays: 5 });
+    const sparrow = world.spawnCreature(home, 'sparrow', 'forager', { ageDays: 5 });
+    const chick = world.spawnCreature(home, 'crow', 'forager', { ageDays: 0.2 });
+
+    // 1. Short hops and doorway approaches stay near ground level
+    expect(computeTargetFlightAltitude(crow, 2.0, false)).toBeLessThan(0.25);
+    expect(computeTargetFlightAltitude({ ...crow, sleepPhase: 'heading_home' }, 3.0, false)).toBe(0);
+
+    // 2. Medium & long flights climb well above buildings (4.2m) and into/above woodland canopies,
+    //    with corvids/owls/pigeons cruising higher than small songbirds and chicks staying low
+    const crowMed = computeTargetFlightAltitude(crow, 14, false);
+    const sparrowMed = computeTargetFlightAltitude(sparrow, 14, false);
+    const crowLong = computeTargetFlightAltitude(crow, 40, false);
+    const sparrowLong = computeTargetFlightAltitude(sparrow, 40, false);
+    const chickLong = computeTargetFlightAltitude(chick, 40, false);
+
+    expect(crowMed).toBeGreaterThan(4.8);
+    expect(sparrowMed).toBeGreaterThan(3.8);
+    expect(crowLong).toBeGreaterThan(8.5);
+    expect(sparrowLong).toBeGreaterThan(5.8);
+    expect(crowLong).toBeGreaterThan(sparrowLong);
+    expect(chickLong).toBeLessThan(2.0);
+
+    // 3. Over open water never drops below safe wave clearance
+    expect(computeTargetFlightAltitude(sparrow, 1.0, true)).toBeGreaterThanOrEqual(1.65);
+
+    // 4. Live flight across a building climbs smoothly over the roof (4.2m) and lands cleanly upon arrival
+    const bld = home.buildings[0];
+    const bldR = getBuildingCollisionRadius(bld.type, home.adaptation);
+    const startX = bld.position.x - (bldR + 12);
+    const startZ = bld.position.z;
+    const endX = bld.position.x + (bldR + 8);
+    const endZ = bld.position.z;
+
+    crow.x = startX;
+    crow.z = startZ;
+    crow.y = world.terrain.getRenderedSurfaceHeightAt(startX, startZ);
+    crow.flightAltitude = 0;
+    crow.heading = Math.atan2(endX - startX, endZ - startZ);
+    crow.steerHeading = crow.heading;
+    crow.activity = 'trading';
+    crow.energy = 95;
+    crow.sleepDebt = 0;
+
+    let peakAlt = 0;
+    let sawHighOverBuilding = false;
+    for (let i = 0; i < 160; i++) {
+      crow.activity = 'trading';
+      crow.actionTimer = 30;
+      crow.targetX = endX;
+      crow.targetZ = endZ;
+      world.step(0.05);
+      if (crow.flightAltitude > peakAlt) peakAlt = crow.flightAltitude;
+      if (Math.hypot(crow.x - bld.position.x, crow.z - bld.position.z) < bldR && crow.flightAltitude > 4.2) {
+        sawHighOverBuilding = true;
+      }
+      if (Math.hypot(crow.x - endX, crow.z - endZ) < 0.5 && crow.flightAltitude < 0.35) {
+        break;
+      }
+    }
+    expect(peakAlt).toBeGreaterThan(5.0);
+    expect(sawHighOverBuilding).toBe(true);
+    expect(crow.flightAltitude).toBeLessThan(0.5);
   });
 });
