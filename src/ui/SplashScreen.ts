@@ -19,14 +19,22 @@ export function nextPaintFrame(): Promise<void> {
   }
   return new Promise((resolve) => {
     let settled = false;
+    let raf1 = 0;
+    let raf2 = 0;
     const done = () => {
       if (settled) return;
       settled = true;
       resolve();
     };
-    const timer = window.setTimeout(done, 45);
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
+    const timer = window.setTimeout(() => {
+      if (typeof cancelAnimationFrame === 'function') {
+        if (raf1) cancelAnimationFrame(raf1);
+        if (raf2) cancelAnimationFrame(raf2);
+      }
+      done();
+    }, 45);
+    raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
         window.clearTimeout(timer);
         done();
       });

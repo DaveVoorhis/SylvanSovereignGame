@@ -168,7 +168,7 @@ export class GameEngine {
       );
       await nextPaintFrame();
       world = WorldState.fromSnapshot(bus, loadedAutosave.world);
-      splash?.setProgress(22, 'Rebuilding villages, kin & living memories…');
+      splash?.setProgress(20, 'Rebuilding villages, kin & living memories…');
       await nextPaintFrame();
     } else {
       splash?.setProgress(10, 'Carving alpine peaks, watersheds & sunlit shores…');
@@ -177,7 +177,7 @@ export class GameEngine {
         seed: explicitSeed ?? generateRandomSeed(),
         initialWaterwaySettlements: 1,
       });
-      splash?.setProgress(22, 'Awakening the woodland sovereign & setting the stage…');
+      splash?.setProgress(20, 'Awakening the woodland sovereign & setting the stage…');
       await nextPaintFrame();
     }
 

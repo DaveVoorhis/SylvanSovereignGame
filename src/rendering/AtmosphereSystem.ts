@@ -1589,6 +1589,59 @@ export class AtmosphereSystem {
     visual.dispose();
   }
 
+  /**
+   * Non-blocking variant of divine shader pre-compilation used during the startup splash
+   * screen so parallel shader linking completes before the first live render.
+   */
+  async prewarmDivineShadersAsync(
+    renderer: THREE.WebGLRenderer,
+    camera: THREE.Camera,
+    renderTarget: THREE.WebGLRenderTarget | null = null,
+  ): Promise<void> {
+    const dummy: DivineEffectVisual = {
+      id: -1,
+      type: 'sunlit_blessing',
+      position: { x: 0, z: 0 },
+      radius: 14,
+      colorHex: 0xffd56b,
+      createdAt: 0,
+      duration: 1,
+    };
+    const visual = createDivineBeamVisual(
+      dummy,
+      0,
+      this.beamOuterGeo,
+      this.beamInnerGeo,
+      this.beamRingGeo,
+      this.beamWallGeo,
+      this.beamHaloGeo,
+      this.divineDepthUniforms,
+    );
+    this.divineGroup.add(visual.group);
+    const canBindTarget =
+      typeof renderer.getRenderTarget === 'function' && typeof renderer.setRenderTarget === 'function';
+    const prevTarget = canBindTarget ? renderer.getRenderTarget() : null;
+    try {
+      if (canBindTarget) renderer.setRenderTarget(renderTarget);
+      const compileAsync = (
+        renderer as THREE.WebGLRenderer & {
+          compileAsync?: (scene: THREE.Object3D, cam: THREE.Camera) => Promise<unknown>;
+        }
+      ).compileAsync;
+      if (typeof compileAsync === 'function') {
+        const promise = compileAsync.call(renderer, this.divineOverlayScene, camera);
+        if (canBindTarget) renderer.setRenderTarget(prevTarget);
+        await promise;
+      } else {
+        renderer.compile(this.divineOverlayScene, camera);
+      }
+    } finally {
+      if (canBindTarget) renderer.setRenderTarget(prevTarget);
+      this.divineGroup.remove(visual.group);
+      visual.dispose();
+    }
+  }
+
   spawnDivineVisual(effect: DivineEffectVisual, groundY: number): void {
     const visual = createDivineBeamVisual(
       effect,

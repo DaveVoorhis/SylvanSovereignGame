@@ -521,6 +521,20 @@ export class DistanceFocusBlurPass extends Pass {
     }
   }
 
+  /** Returns pass ShaderMaterials (including active half-res AO/DOF shaders) for startup warmup. */
+  getWarmupMaterials(width = 1280, height = 720): THREE.Material[] {
+    if (this.aoHalfRes && this.enableAo) {
+      this.ensureHalfResAoResources(width, height);
+    }
+    if (this.dofHalfRes && this.enableDof) {
+      this.ensureHalfResDofResources(width, height, THREE.HalfFloatType);
+    }
+    const mats: THREE.Material[] = [this.material];
+    if (this.aoMaterial) mats.push(this.aoMaterial);
+    if (this.dofMaterial) mats.push(this.dofMaterial);
+    return mats;
+  }
+
   updateParams(params: DistanceFocusParams): void {
     const u = this.material.uniforms;
     u.uFocusDistance.value = params.focusDistance;

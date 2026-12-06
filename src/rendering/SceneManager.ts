@@ -140,6 +140,7 @@ export class SceneManager {
   };
 
   private quality: QualityPreset = 'high';
+  private isDisposed = false;
   private selection: SelectionTarget = null;
   private povCreatureId: string | null = null;
   private pointerDownPos = new THREE.Vector2();
@@ -316,6 +317,7 @@ export class SceneManager {
     onProgress?: LoadProgressCallback,
     immediateFocus = true,
   ): Promise<void> {
+    this.world = world;
     const q = QUALITY_PRESETS[this.quality];
     this.cameraController.setWorldSize(world.config.worldSize);
     this.cameraController.setTerrainHeightProvider((x, z) =>
@@ -324,15 +326,15 @@ export class SceneManager {
 
     if (!this.textures || this.loadedTextureResolution !== q.textureResolution) {
       this.textures?.dispose();
-      onProgress?.(30, 'Mixing moss, granite, bark & timber pigments…');
+      onProgress?.(26, 'Mixing moss, granite, bark & timber pigments…');
       await nextPaintFrame();
       this.textures = createTextureLibrary(q.textureResolution);
       this.loadedTextureResolution = q.textureResolution;
     } else {
-      onProgress?.(36, 'Reusing handcrafted forest pigments…');
+      onProgress?.(32, 'Reusing handcrafted forest pigments…');
     }
 
-    onProgress?.(44, 'Raising the sky dome & brewing drifting clouds…');
+    onProgress?.(36, 'Raising the sky dome & brewing drifting clouds…');
     await nextPaintFrame();
     this.atmosphere = new AtmosphereSystem(
       this.scene,
@@ -346,22 +348,22 @@ export class SceneManager {
       },
     );
 
-    onProgress?.(60, 'Pouring the rivers & rolling the endless sea…');
+    onProgress?.(48, 'Pouring the rivers & rolling the endless sea…');
     await nextPaintFrame();
     this.terrainRenderer = new TerrainRenderer(this.scene, world, this.textures, q.shaderDetail);
 
-    onProgress?.(76, 'Growing every pine, bough & blade of grass uniquely…');
+    onProgress?.(62, 'Growing every pine, bough & blade of grass uniquely…');
     await nextPaintFrame();
     this.floraRenderer = new FloraRenderer(this.scene, world, this.textures, q.grassMultiplier, {
       floraShadowLevel: q.floraShadowLevel,
       shaderDetail: q.shaderDetail,
     });
 
-    onProgress?.(86, 'Thatching cottages & lighting the founding hearth…');
+    onProgress?.(71, 'Thatching cottages & lighting the founding hearth…');
     await nextPaintFrame();
     this.settlementRenderer = new SettlementRenderer(this.scene, world, this.textures);
 
-    onProgress?.(92, 'Tailoring cloaks for foxes, ducks, otters & river koi…');
+    onProgress?.(77, 'Tailoring cloaks for foxes, ducks, otters & river koi…');
     await nextPaintFrame();
     this.creatureRenderer = new CreatureRenderer(this.scene, world, this.textures, {
       usePhysicalMaterials: q.usePhysicalCreatureMaterials,
@@ -374,47 +376,251 @@ export class SceneManager {
     this.bindWorldEvents(world);
     this.focusFoundingVillage(world, immediateFocus);
 
-    onProgress?.(98, 'Opening the canopy to morning light…');
+    onProgress?.(80, 'Opening the canopy to morning light…');
     await nextPaintFrame();
-    // Pre-compile all runtime PBR & divine shaders and paint the first live frame behind the splash
-    this.prewarmRuntimeShaders();
-    this.renderFrame(0.016);
+    if (this.isDisposed) return;
+
+    // Pre-compile all runtime PBR, post-processing & divine shaders in time-sliced batches
+    // so progress continues smoothly from 80% to 100% without blocking the browser UI thread.
+    await this.prewarmRuntimeShadersAsync(onProgress);
+    if (this.isDisposed) return;
+
+    onProgress?.(98, 'Aligning dawn shadows & woodland life…');
+    await nextPaintFrame();
+    if (this.isDisposed) return;
+    this.updateSceneForFrame(0.016);
+
+    onProgress?.(99, 'Painting the first morning light…');
+    await nextPaintFrame();
+    if (this.isDisposed) return;
+    this.renderCurrentOutput();
 
     onProgress?.(100, 'The realm awaits.');
   }
 
   /**
    * Pre-compiles distinct architectural, species, and divine shader permutations once behind
-   * the loading splash so pioneering new biomes, species, or miracles never causes mid-game hitches.
+   * the loading splash in time-sliced, browser-yielding batches so pioneering new biomes,
+   * species, or miracles never causes mid-game hitches or slow-machine browser stall warnings.
    */
-  private prewarmRuntimeShaders(): void {
+  private async prewarmRuntimeShadersAsync(onProgress?: LoadProgressCallback): Promise<void> {
     if (!this.settlementRenderer || !this.creatureRenderer || !this.atmosphere) return;
-    const warmupGroup = new THREE.Group();
+
     const proxyGeo = new THREE.PlaneGeometry(0.01, 0.01);
-    const seen = new Set<THREE.Material>();
-    const allMats = [
-      ...this.settlementRenderer.getWarmupMaterials(),
-      ...this.creatureRenderer.getWarmupMaterials(),
-      ...(this.ambientCritterRenderer?.getWarmupMaterials() ?? []),
-      ...(this.waterfowlRenderer?.getWarmupMaterials() ?? []),
-      ...(this.sportsRenderer?.getWarmupMaterials() ?? []),
-      ...(this.raindropPass ? [this.raindropPass.material] : []),
-    ];
-    for (const mat of allMats) {
-      if (seen.has(mat)) continue;
-      seen.add(mat);
-      const proxy = new THREE.Mesh(proxyGeo, mat);
-      proxy.frustumCulled = false;
-      warmupGroup.add(proxy);
-    }
-    this.scene.add(warmupGroup);
     try {
-      this.renderer.compile(this.scene, this.camera);
-      this.atmosphere.prewarmDivineShaders(this.renderer, this.camera);
+      const seenObjectProgramKeys = new Set<string>();
+      const sceneCompileObjects: THREE.Object3D[] = [];
+      const customDepthMaterials: THREE.Material[] = [];
+      const seenCustomDepthIds = new Set<number>();
+
+      this.scene.traverse((obj) => {
+        const renderObj = obj as THREE.Object3D & {
+          isMesh?: boolean;
+          isPoints?: boolean;
+          isLine?: boolean;
+          isSprite?: boolean;
+          isInstancedMesh?: boolean;
+          isSkinnedMesh?: boolean;
+          instanceColor?: THREE.InstancedBufferAttribute | null;
+          material?: THREE.Material | THREE.Material[];
+          geometry?: THREE.BufferGeometry;
+          customDepthMaterial?: THREE.Material;
+        };
+        if (!renderObj.isMesh && !renderObj.isPoints && !renderObj.isLine && !renderObj.isSprite) {
+          return;
+        }
+        if (renderObj.customDepthMaterial && !seenCustomDepthIds.has(renderObj.customDepthMaterial.id)) {
+          seenCustomDepthIds.add(renderObj.customDepthMaterial.id);
+          customDepthMaterials.push(renderObj.customDepthMaterial);
+        }
+        const mat = renderObj.material;
+        if (!mat) return;
+        const attrs = renderObj.geometry?.attributes;
+        const morphs = renderObj.geometry?.morphAttributes;
+        const objSig = [
+          renderObj.isInstancedMesh ? 1 : 0,
+          renderObj.isInstancedMesh && renderObj.instanceColor ? 1 : 0,
+          renderObj.isSkinnedMesh ? 1 : 0,
+          renderObj.isPoints ? 1 : 0,
+          renderObj.isLine ? 1 : 0,
+          renderObj.isSprite ? 1 : 0,
+          renderObj.receiveShadow ? 1 : 0,
+          attrs?.color ? 1 : 0,
+          attrs?.tangent ? 1 : 0,
+          attrs?.uv1 ? 1 : 0,
+          morphs?.position ? morphs.position.length : 0,
+        ].join(':');
+        const mats = Array.isArray(mat) ? mat : [mat];
+        let needsCompile = false;
+        for (const m of mats) {
+          if (!m) continue;
+          const key = `${m.id}|${objSig}`;
+          if (!seenObjectProgramKeys.has(key)) {
+            seenObjectProgramKeys.add(key);
+            needsCompile = true;
+          }
+        }
+        if (needsCompile) {
+          sceneCompileObjects.push(obj);
+        }
+      });
+
+      const seenWarmupMats = new Set<THREE.Material>();
+      const worldWarmupMats = [
+        ...this.settlementRenderer.getWarmupMaterials(),
+        ...this.creatureRenderer.getWarmupMaterials(),
+        ...(this.ambientCritterRenderer?.getWarmupMaterials() ?? []),
+        ...(this.waterfowlRenderer?.getWarmupMaterials() ?? []),
+        ...(this.sportsRenderer?.getWarmupMaterials() ?? []),
+        ...customDepthMaterials,
+      ];
+      const worldWarmupMeshes: THREE.Mesh[] = [];
+      for (const mat of worldWarmupMats) {
+        if (seenWarmupMats.has(mat)) continue;
+        seenWarmupMats.add(mat);
+        const proxy = new THREE.Mesh(proxyGeo, mat);
+        proxy.frustumCulled = false;
+        worldWarmupMeshes.push(proxy);
+      }
+
+      const compileObjects = [...sceneCompileObjects, ...worldWarmupMeshes];
+      const total = compileObjects.length;
+      const BATCH_SIZE = 4;
+      const YIELD_INTERVAL_MS = 14;
+      let lastPaintMs = typeof performance !== 'undefined' ? performance.now() : 0;
+      let lastReportedPct = 80;
+
+      for (let i = 0; i < total; i += BATCH_SIZE) {
+        if (this.isDisposed) return;
+        const batch = compileObjects.slice(i, i + BATCH_SIZE);
+        await this.compileBatchAsync(batch, Boolean(this.composer));
+
+        const completed = Math.min(total, i + batch.length);
+        const pct = 80 + Math.round((completed / total) * 14);
+        const nowMs = typeof performance !== 'undefined' ? performance.now() : 0;
+        const shouldYield =
+          completed === total || pct > lastReportedPct || nowMs - lastPaintMs >= YIELD_INTERVAL_MS;
+        if (shouldYield) {
+          lastReportedPct = pct;
+          const label =
+            pct < 85
+              ? 'Opening the canopy to morning light…'
+              : pct < 90
+                ? 'Teaching sunlight to dance across bark & water…'
+                : 'Blending fur sheen, feathers & hearthlight…';
+          onProgress?.(pct, label);
+          await nextPaintFrame();
+          lastPaintMs = typeof performance !== 'undefined' ? performance.now() : 0;
+        }
+      }
+
+      if (this.isDisposed) return;
+      onProgress?.(95, 'Kindling sunbeams & celestial blessings…');
+      await nextPaintFrame();
+      if (this.isDisposed) return;
+      await this.atmosphere.prewarmDivineShadersAsync(
+        this.renderer,
+        this.camera,
+        this.composer?.writeBuffer ?? null,
+      );
+
+      if (this.isDisposed) return;
+      const postMats: THREE.Material[] = [
+        ...(this.dofPass
+          ? this.dofPass.getWarmupMaterials(
+              this.composer?.writeBuffer.width ?? window.innerWidth,
+              this.composer?.writeBuffer.height ?? window.innerHeight,
+            )
+          : []),
+        ...this.getBloomWarmupMaterials(),
+        ...(this.raindropPass ? [this.raindropPass.material] : []),
+      ];
+      const postMeshes: THREE.Mesh[] = [];
+      for (const mat of postMats) {
+        if (seenWarmupMats.has(mat)) continue;
+        seenWarmupMats.add(mat);
+        const proxy = new THREE.Mesh(proxyGeo, mat);
+        proxy.frustumCulled = false;
+        postMeshes.push(proxy);
+      }
+      if (postMeshes.length > 0) {
+        onProgress?.(97, 'Polishing mist, bloom & morning lens…');
+        await nextPaintFrame();
+        for (let i = 0; i < postMeshes.length; i += BATCH_SIZE) {
+          if (this.isDisposed) return;
+          await this.compileBatchAsync(postMeshes.slice(i, i + BATCH_SIZE), Boolean(this.composer));
+        }
+      }
     } finally {
-      this.scene.remove(warmupGroup);
       proxyGeo.dispose();
     }
+  }
+
+  private async compileBatchAsync(
+    objects: readonly THREE.Object3D[],
+    bindComposerTarget: boolean,
+  ): Promise<void> {
+    if (objects.length === 0) return;
+    const batchScene = {
+      traverseVisible: () => {},
+      traverse: (cb: (obj: THREE.Object3D) => void) => {
+        for (const obj of objects) {
+          cb(obj);
+        }
+      },
+    } as unknown as THREE.Scene;
+
+    const canBindTarget =
+      bindComposerTarget &&
+      this.composer !== null &&
+      typeof this.renderer.getRenderTarget === 'function' &&
+      typeof this.renderer.setRenderTarget === 'function';
+    const prevTarget = canBindTarget ? this.renderer.getRenderTarget() : null;
+    let compilePromise: Promise<unknown> | null = null;
+    try {
+      if (canBindTarget && this.composer) {
+        this.renderer.setRenderTarget(this.composer.writeBuffer);
+      }
+      const compileAsync = (
+        this.renderer as THREE.WebGLRenderer & {
+          compileAsync?: (
+            scene: THREE.Object3D,
+            camera: THREE.Camera,
+            targetScene?: THREE.Scene | null,
+          ) => Promise<unknown>;
+        }
+      ).compileAsync;
+      if (typeof compileAsync === 'function') {
+        compilePromise = compileAsync.call(this.renderer, batchScene, this.camera, this.scene);
+      } else {
+        this.renderer.compile(batchScene, this.camera, this.scene);
+      }
+    } finally {
+      if (canBindTarget) {
+        this.renderer.setRenderTarget(prevTarget);
+      }
+    }
+    if (compilePromise) {
+      await compilePromise;
+    }
+  }
+
+  private getBloomWarmupMaterials(): THREE.Material[] {
+    if (!this.bloomPass) return [];
+    const bloom = this.bloomPass as unknown as {
+      materialHighPassFilter?: THREE.Material;
+      separableBlurMaterials?: THREE.Material[];
+      compositeMaterial?: THREE.Material;
+      blendMaterial?: THREE.Material;
+    };
+    const mats: THREE.Material[] = [];
+    if (bloom.materialHighPassFilter) mats.push(bloom.materialHighPassFilter);
+    if (Array.isArray(bloom.separableBlurMaterials)) {
+      mats.push(...bloom.separableBlurMaterials);
+    }
+    if (bloom.compositeMaterial) mats.push(bloom.compositeMaterial);
+    if (bloom.blendMaterial) mats.push(bloom.blendMaterial);
+    return mats;
   }
 
   private focusFoundingVillage(world: WorldState, immediate: boolean): void {
@@ -434,6 +640,11 @@ export class SceneManager {
   }
 
   renderFrame(dt: number): void {
+    this.updateSceneForFrame(dt);
+    this.renderCurrentOutput();
+  }
+
+  private updateSceneForFrame(dt: number): void {
     if (!this.atmosphere || !this.terrainRenderer || !this.floraRenderer || !this.settlementRenderer || !this.creatureRenderer) {
       return;
     }
@@ -524,8 +735,6 @@ export class SceneManager {
       rp.isUnderwater = this.povUnderwaterNear;
       this.raindropPass.update(rp);
     }
-
-    this.renderCurrentOutput();
   }
 
   /**
@@ -768,6 +977,7 @@ export class SceneManager {
   }
 
   dispose(): void {
+    this.isDisposed = true;
     window.removeEventListener('resize', this.onResizeBound);
     this.canvas.removeEventListener('pointerdown', this.onPointerDownBound);
     this.canvas.removeEventListener('pointerup', this.onPointerUpBound);

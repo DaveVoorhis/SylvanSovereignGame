@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
+import { QUALITY_PRESETS } from '@core/Config';
 import { EventBus } from '@core/EventBus';
 import type { BiomeType, ConstructionStage, CreatureRole } from '@core/Types';
 import { AtmosphereSystem, createDivineBeamVisual, DIVINE_BEAM_HEIGHT } from '@rendering/AtmosphereSystem';
@@ -83,6 +84,7 @@ import {
   ScreenRaindropPass,
 } from '@rendering/ScreenRaindropPass';
 import type { PbrTextureSet, TextureLibrary } from '@rendering/ProceduralTextures';
+import { SceneManager } from '@rendering/SceneManager';
 import { SettlementRenderer, computeHouseWindowLit } from '@rendering/SettlementRenderer';
 import { TerrainRenderer } from '@rendering/TerrainRenderer';
 import { createRealisticWaterSurface } from '@rendering/WaterShader';
@@ -5507,6 +5509,132 @@ describe('High-Resolution Whimsical Procedural Models', () => {
     } finally {
       pmremSpy.mockRestore();
       dummyEnvTex.dispose();
+    }
+  }, 15000);
+
+  it('prewarms shaders in small composer-targeted batches with smooth 80%–100% progress', async () => {
+    const world = new WorldState(new EventBus(), {
+      seed: 424242,
+      initialSettlements: 1,
+      initialWaterwaySettlements: 0,
+      initialCreaturesPerSettlement: 3,
+    });
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(46, 1.6, 0.22, 16000);
+    const textures = createStubTextureLibrary();
+    const composerTarget = new THREE.WebGLRenderTarget(640, 360);
+    let activeTarget: THREE.WebGLRenderTarget | null = null;
+    const batchSizes: number[] = [];
+    const boundTargetsAtCompile: Array<THREE.WebGLRenderTarget | null> = [];
+
+    const dummyRenderer = {
+      capabilities: { isWebGL2: true },
+      renderLists: { dispose: () => {} },
+      getRenderTarget: () => activeTarget,
+      setRenderTarget: (t: THREE.WebGLRenderTarget | null) => {
+        activeTarget = t;
+      },
+      compile: () => {},
+      compileAsync: async (compileScene: THREE.Object3D) => {
+        let count = 0;
+        compileScene.traverse((obj) => {
+          if ('material' in obj && (obj as THREE.Mesh).material) count++;
+        });
+        batchSizes.push(count);
+        boundTargetsAtCompile.push(activeTarget);
+      },
+    } as unknown as THREE.WebGLRenderer;
+
+    const dofPass = new DistanceFocusBlurPass(camera, 8, {
+      enableDof: true,
+      enableAo: true,
+      aoHalfRes: true,
+      dofHalfRes: true,
+    });
+    expect(dofPass.getWarmupMaterials(640, 360).length).toBe(3);
+
+    const sceneManager = Object.create(SceneManager.prototype) as SceneManager & Record<string, unknown>;
+    Object.assign(sceneManager, {
+      renderer: dummyRenderer,
+      world,
+      scene,
+      camera,
+      quality: 'low',
+      isDisposed: false,
+      selection: null,
+      povCreatureId: null,
+      povUnderwaterNear: false,
+      loadedTextureResolution: QUALITY_PRESETS.low.textureResolution,
+      textures,
+      composer: { writeBuffer: composerTarget, render: vi.fn() },
+      dofPass,
+      bloomPass: null,
+      raindropPass: null,
+      unsubscribes: [],
+      focusTargetScratch: new THREE.Vector3(),
+      dofParamsScratch: {
+        horizonColor: new THREE.Color(),
+        sunDirection: new THREE.Vector3(0, 1, 0),
+        sunColor: new THREE.Color(),
+      },
+      raindropParamsScratch: {
+        skyColor: new THREE.Color(),
+        sunColor: new THREE.Color(),
+        sunDirection: new THREE.Vector3(0, 1, 0),
+      },
+      cameraController: {
+        setWorldSize: () => {},
+        setTerrainHeightProvider: () => {},
+        resetOverview: () => {},
+        controls: { target: new THREE.Vector3(), update: () => {} },
+        enforceGroundClearance: () => {},
+        update: () => {},
+        getFocusTarget: (out: THREE.Vector3) => out,
+        isInCreaturePov: () => false,
+        getFocusDistance: () => 30,
+        computeSafeNearPlane: (n: number) => n,
+      },
+    });
+
+    const dummyEnvTex = new THREE.DataTexture(new Uint8Array([128, 128, 128, 255]), 1, 1);
+    const pmremSpy = vi
+      .spyOn(THREE.PMREMGenerator.prototype, 'fromScene')
+      .mockReturnValue({ texture: dummyEnvTex, dispose: () => {} } as unknown as THREE.WebGLRenderTarget);
+
+    const progressEvents: Array<{ pct: number; label: string }> = [];
+    try {
+      await sceneManager.buildWorldSceneAsync(
+        world,
+        (pct, label) => progressEvents.push({ pct, label }),
+        true,
+      );
+      const pcts = progressEvents.map((e) => e.pct);
+      expect(pcts[0]).toBeLessThan(40);
+      expect(pcts.some((p) => p >= 75 && p <= 80)).toBe(true);
+      // Smooth progression across 80%..100% with multiple shader warmup milestones
+      const warmupPcts = pcts.filter((p) => p >= 80 && p < 100);
+      expect(warmupPcts.length).toBeGreaterThanOrEqual(8);
+      expect(pcts[pcts.length - 1]).toBe(100);
+      for (let i = 1; i < pcts.length; i++) {
+        expect(pcts[i]).toBeGreaterThanOrEqual(pcts[i - 1]);
+      }
+
+      // Batch compilation never dumps all materials in one monolithic call and binds composer target
+      expect(batchSizes.length).toBeGreaterThan(10);
+      for (const size of batchSizes) {
+        expect(size).toBeGreaterThan(0);
+        expect(size).toBeLessThanOrEqual(8);
+      }
+      for (const target of boundTargetsAtCompile) {
+        expect(target).toBe(composerTarget);
+      }
+      expect(activeTarget).toBeNull();
+    } finally {
+      pmremSpy.mockRestore();
+      dummyEnvTex.dispose();
+      composerTarget.dispose();
+      dofPass.dispose();
+      (sceneManager as unknown as { disposeWorldScene: (preserveTextures?: boolean) => void }).disposeWorldScene(false);
     }
   }, 15000);
 });
